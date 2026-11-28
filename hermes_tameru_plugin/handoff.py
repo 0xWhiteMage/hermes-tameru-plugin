@@ -65,6 +65,43 @@ def _delimited_end(text: str, start: int, delimiter: str) -> int | None:
     return None
 
 
+def _shell_fragmented_end(text: str, start: int, opener: str, *, skip_fragment_quote: bool = False) -> int | None:
+    """End of a quoted shell word whose credential is split across adjacent fragments.
+
+    ``-H"Authorization:""Basic token"`` reaches the shell as one header even though the raw
+    command contains several quoted fragments. The first closing quote is therefore not a safe
+    redaction boundary when another fragment starts immediately. Structural punctuation still
+    terminates the scan so JSON/YAML strings do not swallow following fields.
+    """
+    end = _delimited_end(text, start + 1 if skip_fragment_quote else start, opener)
+    if end is None:
+        return None
+    resume = end
+    pos = end + 1
+    breaks = set(" \t\r\n|&;()<>,}])")
+    while pos < len(text) and text[pos] not in breaks:
+        char = text[pos]
+        if char == "\\":
+            pos += 2
+            resume = pos
+            continue
+        if char in "\"'`":
+            close = _delimited_end(text, pos + 1, char)
+            if close is None:
+                line_end = len(text)
+                for newline in ("\r", "\n"):
+                    found = text.find(newline, pos + 1)
+                    if found != -1:
+                        line_end = min(line_end, found)
+                return line_end
+            resume = close
+            pos = close + 1
+            continue
+        pos += 1
+        resume = pos
+    return resume
+
+
 def _parameterised_credential_size(rest: str) -> int:
     """Length of a comma-separated ``key=value`` credential list after its auth scheme.
 
@@ -173,7 +210,9 @@ def _redact_authorization_headers(text: str) -> str:
             if quote_at is not None:
                 opener = prefix[quote_at]
         if opener:
-            end = _delimited_end(text, start, opener)
+            empty_fragment = bool(value_quote and start < len(text) and text[start] == value_quote
+                                  and match.start() > 0 and text[match.start() - 1] in "\"'`")
+            end = _shell_fragmented_end(text, start, opener, skip_fragment_quote=empty_fragment)
         else:
             end = None
         if end is None:

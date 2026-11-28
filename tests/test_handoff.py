@@ -207,6 +207,10 @@ def test_digest_proofs_are_redacted_and_the_next_instruction_survives():
     assert compact_curl == 'curl -H"Proxy-Authorization: ***" https://api.example.test'
     inline_yaml = _redact("{require_authorization: true, timeout: 30}")
     assert inline_yaml == "{require_authorization: true, timeout: 30}"
+    split_header = _redact('curl -H"Authorization:""Basic abc123XYZ" https://api.example.test')
+    assert "abc123XYZ" not in split_header and "https://api.example.test" in split_header
+    split_scheme = _redact('curl -H"Authorization: Basic"" abc123XYZ" https://api.example.test')
+    assert "abc123XYZ" not in split_scheme and "https://api.example.test" in split_scheme
 
 
 def test_handoff_command_exports_paths_without_putting_the_ledger_in_chat(tmp_path):
