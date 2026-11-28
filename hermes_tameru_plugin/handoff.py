@@ -199,13 +199,19 @@ def _redact_authorization_headers(text: str) -> str:
         start = match.end()
         key_quote, value_quote = match.groups()
         opener = value_quote
-        if not opener and not key_quote and match.start() > 0 and text[match.start() - 1] in "\"'`":
-            opener = text[match.start() - 1]
-        if not opener and not key_quote:
+        container_quote = None
+        if not key_quote:
             token_start = match.start()
             while token_start > 0 and not text[token_start - 1].isspace():
                 token_start -= 1
             prefix = text[token_start:match.start()]
+            if match.start() > 0 and text[match.start() - 1] in "\"'":
+                container_quote = text[match.start() - 1]
+            else:
+                container_quote = next((char for char in prefix if char in "\"'"), None)
+        if not opener and not key_quote and match.start() > 0 and text[match.start() - 1] in "\"'`":
+            opener = text[match.start() - 1]
+        if not opener and not key_quote:
             quote_at = next((index for index, char in enumerate(prefix) if char in "\"'`"), None)
             if quote_at is not None:
                 opener = prefix[quote_at]
@@ -213,7 +219,7 @@ def _redact_authorization_headers(text: str) -> str:
             probe = start + 1
             while probe < len(text) and text[probe] in " \t":
                 probe += 1
-            empty_fragment = bool(value_quote and start < len(text) and text[start] == value_quote
+            empty_fragment = bool(container_quote and value_quote and start < len(text) and text[start] == value_quote
                                   and probe < len(text) and (text[probe].isalnum() or text[probe] in "_-+/"))
             if value_quote and start < len(text) and text[start] == value_quote and not empty_fragment:
                 continue
