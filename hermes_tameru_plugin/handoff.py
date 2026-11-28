@@ -210,8 +210,13 @@ def _redact_authorization_headers(text: str) -> str:
             if quote_at is not None:
                 opener = prefix[quote_at]
         if opener:
-            empty_fragment = bool(value_quote and start + 1 < len(text) and text[start] == value_quote
-                                  and text[start + 1] not in " \t\r\n|&;()<>,}])`")
+            probe = start + 1
+            while probe < len(text) and text[probe] in " \t":
+                probe += 1
+            empty_fragment = bool(value_quote and start < len(text) and text[start] == value_quote
+                                  and probe < len(text) and (text[probe].isalnum() or text[probe] in "_-"))
+            if value_quote and start < len(text) and text[start] == value_quote and not empty_fragment:
+                continue
             end = _shell_fragmented_end(text, start, opener, skip_fragment_quote=empty_fragment)
         else:
             end = None
