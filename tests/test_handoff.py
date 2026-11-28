@@ -205,6 +205,8 @@ def test_digest_proofs_are_redacted_and_the_next_instruction_survives():
     assert "deadbeef" not in padded_commas and "then Never delete" in padded_commas
     compact_curl = _redact('curl -H"Proxy-Authorization: Bearer abc123XYZ" https://api.example.test')
     assert compact_curl == 'curl -H"Proxy-Authorization: ***" https://api.example.test'
+    inline_yaml = _redact("{require_authorization: true, timeout: 30}")
+    assert inline_yaml == "{require_authorization: true, timeout: 30}"
 
 
 def test_handoff_command_exports_paths_without_putting_the_ledger_in_chat(tmp_path):
