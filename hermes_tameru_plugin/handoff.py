@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable
 
-from .hermes_compat import is_compaction_summary as hermes_compaction_summary, redact_compaction_text
+from .hermes_compat import _local_is_compaction_summary, is_compaction_summary as hermes_compaction_summary, redact_compaction_text
 from .ledger import build_ledger
 
 SCHEMA = "tameru-handoff/1"
@@ -347,7 +347,10 @@ def read_session(db_path: Path, session_id: str) -> tuple[dict[str, Any], list[d
 
 def is_compaction_summary(row: dict[str, Any]) -> bool:
     content = (row.get("content") or "").lstrip()
-    return bool(row.get("compressed_summary")) or hermes_compaction_summary(content)
+    # Hermes' live classifier only accepts complete current/historical handoff prefixes. A database
+    # extraction also has to recognize truncated or older marker-led rows, so keep the local superset.
+    return (bool(row.get("compressed_summary")) or hermes_compaction_summary(content)
+            or _local_is_compaction_summary(content))
 
 
 def _call_id(call: Any) -> str:
