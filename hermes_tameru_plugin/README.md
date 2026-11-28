@@ -88,7 +88,8 @@ context:
 ```
 
 Catalog installations use the version pinned by Hermes; a source checkout can
-be ahead of that pin. Desktop also uses its normal plugin-enable control.
+be ahead of that pin. Desktop also uses its normal plugin-enable control. For a manual directory copy, run
+`hermes plugins enable tameru` as the repository README shows: selecting `context.engine` alone lazy-loads the engine for a turn, so `/tameru` is not registered in a fresh pre-turn CLI after restart.
 
 To have Desktop's Settings list the engine as "Tameru (ためる)", run `scripts/use_display_name.ps1` from the
 repository (it renames the plugin folder and `context.engine` together; `-Revert` undoes it).

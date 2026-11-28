@@ -42,7 +42,10 @@ Or directly from this repository, as a user plugin directory:
 ```bash
 git clone https://github.com/0xWhiteMage/hermes-tameru-plugin
 cp -r hermes-tameru-plugin/hermes_tameru_plugin ~/.hermes/plugins/tameru
+hermes plugins enable tameru
 ```
+
+The explicit enable step matters for disaster recovery: `context.engine: tameru` alone is loaded lazily for a chat turn, so `/tameru` is not registered yet in a fresh pre-turn CLI after a gateway restart.
 
 Or with pip (Hermes loads pip-installed plugins once enabled):
 
