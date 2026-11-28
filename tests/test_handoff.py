@@ -227,6 +227,8 @@ def test_digest_proofs_are_redacted_and_the_next_instruction_survives():
     assert empty_header == 'Authorization: "". Never delete the backups "quoted" instructions'
     empty_assignment = _redact('Authorization="" /usr/bin/curl "arg" Never delete')
     assert empty_assignment == 'Authorization="" /usr/bin/curl "arg" Never delete'
+    unquoted_fragment = _redact('Authorization=""abc123XYZ /usr/bin/curl')
+    assert "abc123XYZ" not in unquoted_fragment and "/usr/bin/curl" in unquoted_fragment
 
 
 def test_handoff_command_exports_paths_without_putting_the_ledger_in_chat(tmp_path):
