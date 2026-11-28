@@ -195,6 +195,10 @@ def test_digest_proofs_are_redacted_and_the_next_instruction_survives():
     assert "deadbeef" not in digest_with_prose and "then Never delete" in digest_with_prose
     aws = _redact("Authorization: AWS4-HMAC-SHA256 Credential=abc, Signature=deadbeef then use endpoint")
     assert "deadbeef" not in aws and "then use endpoint" in aws
+    padded_digest = _redact('Authorization: Digest username="u", response = "deadbeef" then Never delete')
+    assert "deadbeef" not in padded_digest and "then Never delete" in padded_digest
+    setting = _redact("require_authorization: true\nkeep this setting")
+    assert setting == "require_authorization: true\nkeep this setting"
 
 
 def test_handoff_command_exports_paths_without_putting_the_ledger_in_chat(tmp_path):

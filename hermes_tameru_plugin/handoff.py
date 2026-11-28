@@ -88,9 +88,13 @@ def _parameterised_credential_size(rest: str) -> int:
         if not key:
             break
         pos += key.end()
+        equals_padding = re.match(r"\s*", rest[pos:])
+        pos += equals_padding.end()
         if pos >= len(rest) or rest[pos] != "=":
             break
         pos += 1
+        value_padding = re.match(r"\s*", rest[pos:])
+        pos += value_padding.end()
         if pos < len(rest) and rest[pos] in "\"'":
             quote = rest[pos]
             pos += 1
@@ -173,7 +177,7 @@ def _redact_authorization_headers(text: str) -> str:
                 if found != -1:
                     line_end = min(line_end, found)
             line = text[start:line_end]
-            if re.match(r"(?i)(?:null|true|false)(?=\s*[,}\]])", line):
+            if re.match(r"(?i)(?:null|true|false|yes|no|on|off)(?=\s*[,}\]]|$)", line):
                 continue
             size = _plain_credential_size(line)
             if not size:
