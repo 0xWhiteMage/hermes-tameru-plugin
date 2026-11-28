@@ -210,8 +210,8 @@ def _redact_authorization_headers(text: str) -> str:
             if quote_at is not None:
                 opener = prefix[quote_at]
         if opener:
-            empty_fragment = bool(value_quote and start < len(text) and text[start] == value_quote
-                                  and match.start() > 0 and text[match.start() - 1] in "\"'`")
+            empty_fragment = bool(value_quote and start + 1 < len(text) and text[start] == value_quote
+                                  and text[start + 1] not in " \t\r\n|&;()<>,}])`")
             end = _shell_fragmented_end(text, start, opener, skip_fragment_quote=empty_fragment)
         else:
             end = None

@@ -209,6 +209,8 @@ def test_digest_proofs_are_redacted_and_the_next_instruction_survives():
     assert inline_yaml == "{require_authorization: true, timeout: 30}"
     split_header = _redact('curl -H"Authorization:""Basic abc123XYZ" https://api.example.test')
     assert "abc123XYZ" not in split_header and "https://api.example.test" in split_header
+    split_proxy = _redact('curl -H"Proxy-Authorization:""Basic abc123XYZ" https://api.example.test')
+    assert "abc123XYZ" not in split_proxy and "https://api.example.test" in split_proxy
     split_scheme = _redact('curl -H"Authorization: Basic"" abc123XYZ" https://api.example.test')
     assert "abc123XYZ" not in split_scheme and "https://api.example.test" in split_scheme
     markdown_command = _redact("`curl -H 'Authorization: Bearer abc123XYZ'` then Never delete")
