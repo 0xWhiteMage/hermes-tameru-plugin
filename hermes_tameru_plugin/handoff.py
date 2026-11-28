@@ -113,10 +113,14 @@ def _parameterised_credential_size(rest: str) -> int:
                 break
             pos += value.end()
         end = pos
-        if pos < len(rest) and rest[pos] == ",":
-            pos += 1
+        after_value = pos
+        padding = re.match(r"\s*", rest[pos:])
+        comma = pos + padding.end()
+        if comma < len(rest) and rest[comma] == ",":
+            pos = comma + 1
             first = False
             continue
+        pos = after_value
         break
     return end
 
@@ -164,8 +168,10 @@ def _redact_authorization_headers(text: str) -> str:
             token_start = match.start()
             while token_start > 0 and not text[token_start - 1].isspace():
                 token_start -= 1
-            if token_start < match.start() and text[token_start] in "\"'`":
-                opener = text[token_start]
+            prefix = text[token_start:match.start()]
+            quote_at = next((index for index, char in enumerate(prefix) if char in "\"'`"), None)
+            if quote_at is not None:
+                opener = prefix[quote_at]
         if opener:
             end = _delimited_end(text, start, opener)
         else:

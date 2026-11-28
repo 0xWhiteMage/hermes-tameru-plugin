@@ -201,6 +201,10 @@ def test_digest_proofs_are_redacted_and_the_next_instruction_survives():
     assert setting == "require_authorization: true\nkeep this setting"
     boolean_prefixed = _redact("Authorization: off]abc123XYZ\nNever delete")
     assert "abc123XYZ" not in boolean_prefixed and "Never delete" in boolean_prefixed
+    padded_commas = _redact('Authorization: Digest username = "u" , response = "deadbeef" then Never delete')
+    assert "deadbeef" not in padded_commas and "then Never delete" in padded_commas
+    compact_curl = _redact('curl -H"Proxy-Authorization: Bearer abc123XYZ" https://api.example.test')
+    assert compact_curl == 'curl -H"Proxy-Authorization: ***" https://api.example.test'
 
 
 def test_handoff_command_exports_paths_without_putting_the_ledger_in_chat(tmp_path):
