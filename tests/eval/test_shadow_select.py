@@ -90,3 +90,16 @@ def test_missing_baseline_seeds_reject_an_incomplete_candidate():
     cell = shadow_select.select(rows)["cells"][0]
     assert cell["action"] == "hold_baseline"
     assert "missing baseline seed 1" in cell["candidates"]["adaptive_save"]["rejected"]
+
+
+
+def test_an_unpaired_candidate_reports_no_cost_or_savings():
+    rows = [row(seed=0), row("adaptive_save", seed=1, cost=0.0)]
+    detail = shadow_select.select(rows)["cells"][0]["candidates"]["adaptive_save"]
+    assert detail["paired_runs"] == 0 and detail["cost"] is None and detail["improvement"] is None
+
+
+def test_an_incomplete_candidate_is_compared_with_the_paired_baseline_only():
+    rows = [row(seed=0, cost=100.0), row(seed=1, cost=200.0), row("adaptive_save", seed=0, cost=80.0)]
+    detail = shadow_select.select(rows)["cells"][0]["candidates"]["adaptive_save"]
+    assert detail["paired_runs"] == 1 and detail["improvement"] == 0.2

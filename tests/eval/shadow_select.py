@@ -104,11 +104,21 @@ def select(rows: list[dict[str, Any]], *, baseline: str = BASELINE, candidates: 
             safe, rejected = _paired_safety(base_rows, arm_rows)
             paired_seeds = {row["seed"] for row in arm_rows} & {row["seed"] for row in base_rows}
             paired_arm_rows = [row for row in arm_rows if row["seed"] in paired_seeds]
-            cost = _mean(paired_arm_rows, cost_field)
-            improvement = 1.0 - cost / base_cost if base_cost else 0.0
-            details[arm] = {"runs": len(arm_rows), "cost": round(cost, 3), "improvement": round(improvement, 6),
-                            "safe": safe, "rejected": rejected}
-            if safe and cost < base_cost * (1.0 - min_improvement) and cost < winner_cost:
+            paired_base_rows = [row for row in base_rows if row["seed"] in paired_seeds]
+            if paired_seeds:
+                cost = _mean(paired_arm_rows, cost_field)
+                paired_base_cost = _mean(paired_base_rows, cost_field)
+                improvement = 1.0 - cost / paired_base_cost if paired_base_cost else 0.0
+                cost_out = round(cost, 3)
+                improvement_out = round(improvement, 6)
+            else:
+                cost = None
+                cost_out = None
+                improvement_out = None
+            details[arm] = {"runs": len(arm_rows), "paired_runs": len(paired_arm_rows), "cost": cost_out,
+                            "improvement": improvement_out, "safe": safe, "rejected": rejected}
+            if (safe and cost is not None and cost < base_cost * (1.0 - min_improvement)
+                    and cost < winner_cost):
                 winner, winner_cost = arm, cost
         improved = winner != baseline
         out.append({
