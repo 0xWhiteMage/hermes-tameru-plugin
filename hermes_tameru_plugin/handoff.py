@@ -313,7 +313,7 @@ def _redact(text: str) -> str:
 
     def protect(match: re.Match[str]) -> str:
         protected.append(match.group(0))
-        return f"TameruAuthWord{len(protected) - 1}"
+        return f"TameruShield{len(protected) - 1}"
 
     redacted = _AUTH_WORD.sub(protect, redacted)
     try:
@@ -323,7 +323,7 @@ def _redact(text: str) -> str:
     redacted = _CREDENTIAL_ASSIGNMENT.sub(lambda match: match.group(1) + match.group(2) + "***", redacted)
     redacted = _BEARER.sub(lambda match: match.group(1) + "***", redacted)
     for index in range(len(protected) - 1, -1, -1):
-        redacted = redacted.replace(f"TameruAuthWord{index}", protected[index])
+        redacted = redacted.replace(f"TameruShield{index}", protected[index])
     return redacted
 
 
