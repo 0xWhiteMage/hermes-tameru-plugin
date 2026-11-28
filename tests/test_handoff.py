@@ -199,6 +199,8 @@ def test_digest_proofs_are_redacted_and_the_next_instruction_survives():
     assert "deadbeef" not in padded_digest and "then Never delete" in padded_digest
     setting = _redact("require_authorization: true\nkeep this setting")
     assert setting == "require_authorization: true\nkeep this setting"
+    boolean_prefixed = _redact("Authorization: off]abc123XYZ\nNever delete")
+    assert "abc123XYZ" not in boolean_prefixed and "Never delete" in boolean_prefixed
 
 
 def test_handoff_command_exports_paths_without_putting_the_ledger_in_chat(tmp_path):

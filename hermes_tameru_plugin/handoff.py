@@ -177,7 +177,9 @@ def _redact_authorization_headers(text: str) -> str:
                 if found != -1:
                     line_end = min(line_end, found)
             line = text[start:line_end]
-            if re.match(r"(?i)(?:null|true|false|yes|no|on|off)(?=\s*[,}\]]|$)", line):
+            scalar = re.match(r"(?i)(?:null|true|false|yes|no|on|off)\s*$", line)
+            json_scalar = key_quote and re.match(r"(?i)(?:null|true|false)(?=\s*[,}\]])", line)
+            if scalar or json_scalar:
                 continue
             size = _plain_credential_size(line)
             if not size:
