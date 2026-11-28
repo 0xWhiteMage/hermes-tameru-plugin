@@ -219,6 +219,10 @@ def test_digest_proofs_are_redacted_and_the_next_instruction_survives():
     assert "abc123XYZ" not in markdown_header and "then Never delete" in markdown_header
     leading_split = _redact('curl -H"Authorization:"" Basic abc123XYZ" https://api.example.test')
     assert "abc123XYZ" not in leading_split and "https://api.example.test" in leading_split
+    opaque_split = _redact('curl -H"Authorization:""+abc123XYZ" https://api.example.test')
+    assert "abc123XYZ" not in opaque_split and "https://api.example.test" in opaque_split
+    slash_split = _redact('curl -H"Authorization:""/abc123XYZ" https://api.example.test')
+    assert "abc123XYZ" not in slash_split and "https://api.example.test" in slash_split
     empty_header = _redact('Authorization: "". Never delete the backups "quoted" instructions')
     assert empty_header == 'Authorization: "". Never delete the backups "quoted" instructions'
 

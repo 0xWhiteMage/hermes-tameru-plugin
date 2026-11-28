@@ -214,7 +214,7 @@ def _redact_authorization_headers(text: str) -> str:
             while probe < len(text) and text[probe] in " \t":
                 probe += 1
             empty_fragment = bool(value_quote and start < len(text) and text[start] == value_quote
-                                  and probe < len(text) and (text[probe].isalnum() or text[probe] in "_-"))
+                                  and probe < len(text) and (text[probe].isalnum() or text[probe] in "_-+/"))
             if value_quote and start < len(text) and text[start] == value_quote and not empty_fragment:
                 continue
             end = _shell_fragmented_end(text, start, opener, skip_fragment_quote=empty_fragment)
