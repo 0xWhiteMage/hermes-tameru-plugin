@@ -74,18 +74,18 @@ def _shell_fragmented_end(text: str, start: int, opener: str, *, skip_fragment_q
     terminates the scan so JSON/YAML strings do not swallow following fields.
     """
     end = _delimited_end(text, start + 1 if skip_fragment_quote else start, opener)
-    if end is None:
-        return None
+    if end is None or opener == "`":
+        return end
     resume = end
     pos = end + 1
-    breaks = set(" \t\r\n|&;()<>,}])")
+    breaks = set(" \t\r\n|&;()<>,}])`")
     while pos < len(text) and text[pos] not in breaks:
         char = text[pos]
         if char == "\\":
             pos += 2
             resume = pos
             continue
-        if char in "\"'`":
+        if char in "\"'":
             close = _delimited_end(text, pos + 1, char)
             if close is None:
                 line_end = len(text)

@@ -211,6 +211,10 @@ def test_digest_proofs_are_redacted_and_the_next_instruction_survives():
     assert "abc123XYZ" not in split_header and "https://api.example.test" in split_header
     split_scheme = _redact('curl -H"Authorization: Basic"" abc123XYZ" https://api.example.test')
     assert "abc123XYZ" not in split_scheme and "https://api.example.test" in split_scheme
+    markdown_command = _redact("`curl -H 'Authorization: Bearer abc123XYZ'` then Never delete")
+    assert "abc123XYZ" not in markdown_command and "then Never delete" in markdown_command
+    markdown_header = _redact("`Authorization: Bearer abc123XYZ`then Never delete")
+    assert "abc123XYZ" not in markdown_header and "then Never delete" in markdown_header
 
 
 def test_handoff_command_exports_paths_without_putting_the_ledger_in_chat(tmp_path):
