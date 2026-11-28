@@ -183,6 +183,18 @@ def test_digest_proofs_are_redacted_and_the_next_instruction_survives():
     assert null_json == '{"headers":{"Authorization":null,"method":"GET"}}'
     prose = _redact("For reauthorization: ask first")
     assert prose == "For reauthorization: ask first"
+    alias = _redact("HTTP_AUTHORIZATION=Bearer abcdef123456\nNever delete")
+    assert "abcdef123456" not in alias and "Never delete" in alias
+    proxy = _redact("curl -H 'Proxy-Authorization: Basic abc123XYZ' https://api.example.test")
+    assert proxy == "curl -H 'Proxy-Authorization: ***' https://api.example.test"
+    nested = _redact('Authorization: "Bearer abc Authorization: token123"')
+    assert "token123" not in nested and "abc" not in nested
+    many_words = " ".join(["reauthorization"] * 11) + ": ask first"
+    assert _redact(many_words) == many_words
+    digest_with_prose = _redact('Authorization: Digest username="u", response="deadbeef" then Never delete')
+    assert "deadbeef" not in digest_with_prose and "then Never delete" in digest_with_prose
+    aws = _redact("Authorization: AWS4-HMAC-SHA256 Credential=abc, Signature=deadbeef then use endpoint")
+    assert "deadbeef" not in aws and "then use endpoint" in aws
 
 
 def test_handoff_command_exports_paths_without_putting_the_ledger_in_chat(tmp_path):

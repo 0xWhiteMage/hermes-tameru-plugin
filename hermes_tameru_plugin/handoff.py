@@ -40,7 +40,7 @@ _CREDENTIAL_ASSIGNMENT = re.compile(
 )
 _BEARER = re.compile(r"(?i)\b(bearer\s+)[A-Za-z0-9._~+/=-]{8,}")
 _AUTHORIZATION_START = re.compile(
-    r"(?i)(?<![a-z0-9_])authorization([\"']?)\s*[:=]\s*([\"']?)"
+    r"(?i)(?<![a-z0-9])authorization([\"']?)\s*[:=]\s*([\"']?)"
 )
 _AUTH_WORD = re.compile(r"(?i)\b[a-z0-9_-]*authorization[a-z0-9_-]*\b")
 
@@ -65,12 +65,64 @@ def _delimited_end(text: str, start: int, delimiter: str) -> int | None:
     return None
 
 
+def _parameterised_credential_size(rest: str) -> int:
+    """Length of a comma-separated ``key=value`` credential list after its auth scheme.
+
+    The parser consumes complete parameters only, so prose after the final parameter survives.
+    Malformed or unterminated input is treated as credential-shaped by the caller rather than
+    guessed at token by token.
+    """
+    pos = 0
+    end = 0
+    first = True
+    while pos < len(rest):
+        if first:
+            whitespace = re.match(r"\s+", rest[pos:])
+            if not whitespace:
+                return 0
+            pos += whitespace.end()
+        else:
+            whitespace = re.match(r"\s*", rest[pos:])
+            pos += whitespace.end()
+        key = re.match(r"[A-Za-z0-9_-]+", rest[pos:])
+        if not key:
+            break
+        pos += key.end()
+        if pos >= len(rest) or rest[pos] != "=":
+            break
+        pos += 1
+        if pos < len(rest) and rest[pos] in "\"'":
+            quote = rest[pos]
+            pos += 1
+            while pos < len(rest):
+                if rest[pos] in "\r\n":
+                    return len(rest)
+                if rest[pos] == quote and _unescaped(rest, pos):
+                    pos += 1
+                    break
+                pos += 1
+            else:
+                return len(rest)
+        else:
+            value = re.match(r"[^,\s]+", rest[pos:])
+            if not value:
+                break
+            pos += value.end()
+        end = pos
+        if pos < len(rest) and rest[pos] == ",":
+            pos += 1
+            first = False
+            continue
+        break
+    return end
+
+
 def _plain_credential_size(line: str) -> int:
     """Length of the credential part of an unwrapped header line.
 
     Token schemes carry exactly one credential token, so later prose survives. Parameterised
-    schemes (Digest, AWS signatures, and similar ``key=value`` credentials) cannot be separated
-    reliably from prose and are masked to end of line: leaking their proof is worse.
+    schemes (Digest, AWS signatures, and similar ``key=value`` credentials) are parsed as complete
+    parameters; malformed input is masked conservatively because leaking a proof is worse.
     """
     match = re.match(r"\S+", line)
     if not match:
@@ -82,7 +134,8 @@ def _plain_credential_size(line: str) -> int:
         second = re.match(r"\s+\S+", rest)
         return match.end() + (second.end() if second else 0)
     if scheme == "digest" or re.match(r"\s+[A-Za-z0-9_-]+=", rest):
-        return len(line)
+        size = _parameterised_credential_size(rest)
+        return match.end() + size if size else len(line)
     second = re.match(r"\s+\S+", rest)
     if not second:
         return match.end()
@@ -96,11 +149,19 @@ def _redact_authorization_headers(text: str) -> str:
     out: list[str] = []
     pos = 0
     for match in _AUTHORIZATION_START.finditer(text):
+        if match.start() < pos:
+            continue
         start = match.end()
         key_quote, value_quote = match.groups()
         opener = value_quote
         if not opener and not key_quote and match.start() > 0 and text[match.start() - 1] in "\"'`":
             opener = text[match.start() - 1]
+        if not opener and not key_quote:
+            token_start = match.start()
+            while token_start > 0 and not text[token_start - 1].isspace():
+                token_start -= 1
+            if token_start < match.start() and text[token_start] in "\"'`":
+                opener = text[token_start]
         if opener:
             end = _delimited_end(text, start, opener)
         else:
@@ -196,8 +257,8 @@ def _redact(text: str) -> str:
         pass
     redacted = _CREDENTIAL_ASSIGNMENT.sub(lambda match: match.group(1) + match.group(2) + "***", redacted)
     redacted = _BEARER.sub(lambda match: match.group(1) + "***", redacted)
-    for index, word in enumerate(protected):
-        redacted = redacted.replace(f"TameruAuthWord{index}", word)
+    for index in range(len(protected) - 1, -1, -1):
+        redacted = redacted.replace(f"TameruAuthWord{index}", protected[index])
     return redacted
 
 
