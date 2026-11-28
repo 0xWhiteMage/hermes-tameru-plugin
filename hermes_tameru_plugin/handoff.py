@@ -39,30 +39,85 @@ _CREDENTIAL_ASSIGNMENT = re.compile(
     r"(\s*[:=]\s*)([\"']?)[^\s\"']{6,}\3"
 )
 _BEARER = re.compile(r"(?i)\b(bearer\s+)[A-Za-z0-9._~+/=-]{8,}")
-_AUTHORIZATION_START = re.compile(r"(?i)(authorization[\"']?\s*:\s*[\"']?)")
+_AUTHORIZATION_START = re.compile(
+    r"(?i)(?<![a-z0-9_])authorization([\"']?)\s*[:=]\s*([\"']?)"
+)
+_AUTH_WORD = re.compile(r"(?i)\b[a-z0-9_-]*authorization[a-z0-9_-]*\b")
+
+
+def _unescaped(text: str, index: int) -> bool:
+    slashes = 0
+    index -= 1
+    while index >= 0 and text[index] == "\\":
+        slashes += 1
+        index -= 1
+    return slashes % 2 == 0
+
+
+def _delimited_end(text: str, start: int, delimiter: str) -> int | None:
+    end = start
+    while end < len(text):
+        if text[end] in "\r\n":
+            return None
+        if text[end] == delimiter and _unescaped(text, end):
+            return end
+        end += 1
+    return None
+
+
+def _plain_credential_size(line: str) -> int:
+    """Length of the credential part of an unwrapped header line.
+
+    Token schemes carry exactly one credential token, so later prose survives. Parameterised
+    schemes (Digest, AWS signatures, and similar ``key=value`` credentials) cannot be separated
+    reliably from prose and are masked to end of line: leaking their proof is worse.
+    """
+    match = re.match(r"\S+", line)
+    if not match:
+        return 0
+    first = match.group(0)
+    rest = line[match.end():]
+    scheme = first.lower()
+    if scheme in {"basic", "bearer", "token"}:
+        second = re.match(r"\s+\S+", rest)
+        return match.end() + (second.end() if second else 0)
+    if scheme == "digest" or re.match(r"\s+[A-Za-z0-9_-]+=", rest):
+        return len(line)
+    second = re.match(r"\s+\S+", rest)
+    if not second:
+        return match.end()
+    if re.fullmatch(r"[A-Za-z][A-Za-z0-9+._-]*", first):
+        return match.end() + second.end()
+    return match.end()
 
 
 def _redact_authorization_headers(text: str) -> str:
-    """Mask one header value without crossing its closing quote, backtick, or line ending."""
+    """Mask Authorization credentials while preserving quotes, JSON structure, and trailing prose."""
     out: list[str] = []
     pos = 0
     for match in _AUTHORIZATION_START.finditer(text):
         start = match.end()
-        opener = match.group(0)[-1] if match.group(0)[-1] in "\"'`" else ""
-        if not opener and match.start() > 0 and text[match.start() - 1] in "\"'`":
+        key_quote, value_quote = match.groups()
+        opener = value_quote
+        if not opener and not key_quote and match.start() > 0 and text[match.start() - 1] in "\"'`":
             opener = text[match.start() - 1]
-        end = start
-        while end < len(text):
-            char = text[end]
-            if char in "\r\n":
-                break
-            escaped = end > 0 and text[end - 1] == "\\"
-            if opener and char == opener and not escaped:
-                break
-            if not opener and (char == "`" or (char in "\"'" and not escaped and
-                               (end + 1 == len(text) or text[end + 1].isspace() or text[end + 1] in ",}])"))):
-                break
-            end += 1
+        if opener:
+            end = _delimited_end(text, start, opener)
+        else:
+            end = None
+        if end is None:
+            line_end = len(text)
+            for newline in ("\r", "\n"):
+                found = text.find(newline, start)
+                if found != -1:
+                    line_end = min(line_end, found)
+            line = text[start:line_end]
+            if re.match(r"(?i)(?:null|true|false)(?=\s*[,}\]])", line):
+                continue
+            size = _plain_credential_size(line)
+            if not size:
+                continue
+            end = start + size
         out += [text[pos:start], "***"]
         pos = end
     out.append(text[pos:])
@@ -123,15 +178,26 @@ def _json(value: Any) -> Any:
 
 
 def _redact(text: str) -> str:
-    # Mask authorization values before the host redactor sees them: Hermes' assignment redactor is
-    # intentionally broad and may otherwise continue into the next line after a one-token value.
+    # Mask authorization credentials first, then hide every authorization-shaped word while the
+    # broader host redactor runs. Hermes intentionally treats those words as secret keys, but it
+    # cannot tell a header apart from prose such as "reauthorization:"; restoring placeholders
+    # afterwards keeps both the credential masking and the instruction text precise.
     redacted = _redact_authorization_headers(text)
+    protected: list[str] = []
+
+    def protect(match: re.Match[str]) -> str:
+        protected.append(match.group(0))
+        return f"TameruAuthWord{len(protected) - 1}"
+
+    redacted = _AUTH_WORD.sub(protect, redacted)
     try:
         redacted = redact_compaction_text(redacted)
     except Exception:
         pass
     redacted = _CREDENTIAL_ASSIGNMENT.sub(lambda match: match.group(1) + match.group(2) + "***", redacted)
     redacted = _BEARER.sub(lambda match: match.group(1) + "***", redacted)
+    for index, word in enumerate(protected):
+        redacted = redacted.replace(f"TameruAuthWord{index}", word)
     return redacted
 
 
