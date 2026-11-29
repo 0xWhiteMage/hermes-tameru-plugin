@@ -181,6 +181,10 @@ def test_context_states_track_the_live_snapshot():
     assert snap["context_state"] == "present" and snap["live"] is True
     assert engine.inspect_original(item["ref"])["content"]  # record still viewable
 
+    engine.on_turn_complete([None, "not-a-message", *live_rows])
+    snap = engine.activity_snapshot()["items"][0]
+    assert snap["context_state"] == "present" and snap["live"] is True
+
 
 class _Archive:
     """Minimal session-owned archive: rows look like SessionDB history."""

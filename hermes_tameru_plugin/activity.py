@@ -152,6 +152,11 @@ class Change:
         return max(0, self.before_chars - self.after_chars)
 
 
+def live_tool_rows(messages: list[dict]) -> list[dict]:
+    """The dict-shaped tool rows of a live snapshot; malformed rows are ignored."""
+    return [row for row in messages if isinstance(row, dict) and row.get("role") == "tool"]
+
+
 def context_state(change: Change, tool_rows: list[dict]) -> str:
     matching = [row for row in tool_rows if same_occurrence(change.identity, row)]
     if not matching:
@@ -262,7 +267,7 @@ class ActivityState:
             return list(reversed(self._rows.values()))
 
     def confirm(self, changes, messages: list[dict], *, allow_missing: bool = False) -> int:
-        tool_rows = [row for row in messages if row.get("role") == "tool"]
+        tool_rows = live_tool_rows(messages)
         count = 0
         with self._lock:
             for change in changes:
@@ -286,7 +291,7 @@ class ActivityState:
 
     def refresh(self, messages: list[dict]) -> None:
         """Recompute every tracked row's context state from the latest live message list."""
-        tool_rows = [row for row in messages if row.get("role") == "tool"]
+        tool_rows = live_tool_rows(messages)
         with self._lock:
             for ref, change in self._rows.items():
                 self._rows[ref] = replace(change, context_state=context_state(change, tool_rows))
