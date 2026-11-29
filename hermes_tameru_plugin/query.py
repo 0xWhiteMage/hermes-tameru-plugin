@@ -132,9 +132,15 @@ def usable_query(parts: list[str], text: str) -> list[str]:
     and the output rarely contains them. A part whose distinctive terms are all absent from ``text``
     is dropped; a part with none, or with one that appears, stays.
     """
+    if isinstance(parts, str) or not isinstance(parts, Iterable):
+        raise TypeError(f"parts must be a list of str, got {type(parts).__name__}")
+    if not isinstance(text, str):
+        raise TypeError(f"text must be str, got {type(text).__name__}")
     folded = text.casefold()
     kept = []
     for part in parts:
+        if not isinstance(part, str):
+            raise TypeError(f"parts must be a list of str, got {type(part).__name__}")
         terms = [t for t in distinctive_query_terms(part) if not t.startswith("script:")]
         if not terms or any(t in folded for t in terms):
             kept.append(part)

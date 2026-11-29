@@ -335,6 +335,22 @@ def test_usable_query_keeps_parts_with_nothing_distinctive_and_is_case_blind():
     assert usable_query(["Read MyService.Config"], "see myservice.config here") == ["Read MyService.Config"]
 
 
+def test_usable_query_rejects_wrong_types():
+    """``text.casefold()`` on a non-str text crashed with AttributeError, and a non-str
+    ``parts`` or part crashed inside the engine; both now raise TypeError."""
+    from hermes_tameru_plugin.query import usable_query
+
+    with pytest.raises(TypeError, match="parts must be a list of str"):
+        usable_query(42, "text")
+    with pytest.raises(TypeError, match="parts must be a list of str"):
+        usable_query("a part", "text")
+    with pytest.raises(TypeError, match="text must be str"):
+        usable_query(["continue"], None)
+    with pytest.raises(TypeError, match="parts must be a list of str"):
+        usable_query(["continue", 5], "text")
+    assert usable_query(iter(["continue"]), "text") == ["continue"]
+
+
 def test_build_query_rejects_non_dict_cache():
     """build_query read ``cache.get`` directly — an int crashed with
     AttributeError; a non-dict cache now raises TypeError."""
