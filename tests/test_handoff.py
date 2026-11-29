@@ -230,6 +230,21 @@ def test_digest_proofs_are_redacted_and_the_next_instruction_survives():
     unquoted_fragment = _redact('Authorization=""abc123XYZ /usr/bin/curl')
     assert "abc123XYZ" not in unquoted_fragment and "/usr/bin/curl" in unquoted_fragment
 
+    quoted_space_fragment = _redact('curl -H"Authorization:"Basic" abc123XYZ" https://api.example.test')
+    assert "abc123XYZ" not in quoted_space_fragment and "https://api.example.test" in quoted_space_fragment
+    late_quote_fragment = _redact('curl -H"Authorization: "Basic" abc123XYZ" https://api.example.test')
+    assert "abc123XYZ" not in late_quote_fragment and "https://api.example.test" in late_quote_fragment
+    completed_fragment = _redact('curl -H"Authorization: "Bearer abc123XYZ" https://api.example.test')
+    assert "abc123XYZ" not in completed_fragment and "https://api.example.test" in completed_fragment
+    yaml_neighbor = _redact('- "Authorization: Bearer abc123XYZ", "X-Test: keep"')
+    assert "abc123XYZ" not in yaml_neighbor and '"X-Test: keep"' in yaml_neighbor
+    markdown_boundary = _redact("`curl -H 'Authorization: Bearer abc123XYZ'` then Never delete")
+    assert markdown_boundary == "`curl -H 'Authorization: ***'` then Never delete"
+    split_digest = _redact('curl -H\'Authorization: Digest username="u"\',response="deadbeef" https://x')
+    assert "deadbeef" not in split_digest and "https://x" in split_digest
+    split_digest_quoted = _redact('curl -H\'Authorization: Digest username="u"\',"response=deadbeef" https://x')
+    assert "deadbeef" not in split_digest_quoted and "https://x" in split_digest_quoted
+
 
 def test_handoff_command_exports_paths_without_putting_the_ledger_in_chat(tmp_path):
     db = make_db(tmp_path / "state.db")
