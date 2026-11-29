@@ -61,7 +61,7 @@ def _unquoted_option(text: str) -> str:
 
 def _credential_password_span(text: str, start: int, end: int) -> tuple[int, int] | None:
     colon = text.find(":", start, end)
-    if colon <= start or colon + 1 >= end:
+    if colon < start or colon + 1 >= end:
         return None
     password_end = end
     if text[end - 1] in "\"'" and password_end - 1 > colon + 1:
@@ -176,6 +176,10 @@ def _shell_word_end(text: str, start: int) -> int:
             if char in breaks or (char == "," and just_closed):
                 break
             if char == "\\":
+                if pos + 1 >= len(text):
+                    pos += 1
+                    end = pos
+                    break
                 pos += 2
                 end = pos
                 just_closed = False

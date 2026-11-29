@@ -341,3 +341,15 @@ def test_json_array_neighbour_survives_authorization_redaction():
     from hermes_tameru_plugin.handoff import _redact
     out = _redact('data: ["Authorization: Bearer abcdef123456", "unrelated-value"]')
     assert "abcdef123456" not in out and '"unrelated-value"]' in out
+
+
+def test_trailing_backslash_curl_command_does_not_crash_redaction():
+    from hermes_tameru_plugin.handoff import _redact
+    out = _redact("curl -u user:pass12345\\")
+    assert "pass12345" not in out
+
+
+def test_empty_username_curl_credential_is_redacted():
+    from hermes_tameru_plugin.handoff import _redact
+    out = _redact("curl -u :pass12345 https://x")
+    assert "pass12345" not in out and ":***" in out
