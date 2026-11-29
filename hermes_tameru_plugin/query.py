@@ -95,6 +95,8 @@ def build_query(
     ``cache`` is a dict the caller keeps for one pass of one message list and hands to every call
     of it; without it every call computes everything.
     """
+    if not isinstance(messages, list):
+        raise TypeError(f"messages must be a list, got {type(messages).__name__}")
     if not isinstance(max_chars, int) or isinstance(max_chars, bool) or max_chars < 0:
         raise TypeError(f"max_chars must be a positive int, got {max_chars!r}")
     if cache is not None and not isinstance(cache, dict):

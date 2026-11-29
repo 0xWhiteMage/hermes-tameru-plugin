@@ -13,6 +13,7 @@ All notable changes to this project are documented here. The format follows
 - **The vendored engine tracks the current 1.10.0-line source at `6ea331c`.** Since the `v0.1.0` tag (`d37fd43`, the engine release commit) the copy has picked up the post-release pin/ANSI alignment fixes, huge-input sampling hardening and dense-log performance work. The plugin version is unchanged because this line has not been released; `/tameru stats` continues to report engine `1.10.0` plus the vendored commit.
 
 ### Fixed
+- **`build_query` rejects a non-list transcript with `TypeError`.** A mapping or other non-list passed as `messages` used to reach `messages[idx]` and crash with `KeyError`; it now raises `TypeError` naming the expected type, like the seam's other argument checks.
 - **Activity tracking ignores malformed transcript rows.** A non-dict row in a live snapshot no longer crashes activity refresh, restore or commit preparation; dict-shaped tool rows are still matched and shown as before.
 - **Current Hermes archive and prune seams are tracked.** Cold prune rows stay recoverable, archive links survive demotion (including spaced home paths and trailing archive pointers), plan-mode prune activity rows are retargeted, and Hermes-owned cold-prune gates stay host-owned.
 - **Large outputs fail safely.** Over-budget tool output is not decoded into memory a second time, pinned huge inputs honour the engine's fail-open floor, and fixed-budget extraction can retry after a savings-driven fail-open.
