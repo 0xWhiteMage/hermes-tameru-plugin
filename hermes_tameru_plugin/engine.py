@@ -156,6 +156,7 @@ _MEMO_ENTRIES = 2048
 _TOO_LARGE_CHARS = 8_000_000
 _MEMO_MAX_TEXT = 50_000       # a bigger extract is recomputed rather than held
 _MEMO_MAX_CHARS = 4_000_000   # ...and the memo as a whole holds at most this many chars of extracts
+_SCREENED_WITHHELD = "[§] (flagged block withheld)"
 _LINE_BREAK_RE = re.compile(r"\r\n|\r|\n")
 _SPILL_PATH_RE = re.compile(r"^Full output saved to: (\S[^\n]*)$", re.MULTILINE)   # Hermes' <persisted-output> block
 _VERSION_RE = re.compile(r"^version:\s*(\S+)", re.MULTILINE)
@@ -165,12 +166,20 @@ def _base() -> type:
     return _Base if _Base is not None else object
 
 
+class _ScreenedDecline:
+    """No screened replacement or withholding row fits the host limit; leave the original unchanged."""
+
+
+_SCREENED_DECLINE = _ScreenedDecline()
+
+
 class _Extract(NamedTuple):
     """What ``compress_context`` returned that the ladder looks at."""
 
     text: str
     fail_open: bool
     risk: str | None
+    screened: bool = False
 
     # The attribute names ``decide`` reads on a ``CompressResult``.
     @property
@@ -1670,6 +1679,8 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
             ("brief", lambda: self._brief_row(line, pl, ref, query, own_limit) if own_limit > 0 else None),
         ):
             rendered = build()   # lazily: the brief is only computed when the extract was refused
+            if rendered is _SCREENED_DECLINE:
+                return False
             if rendered is not None:
                 scope.room -= len(rendered)
                 return self._commit(result, idx, content, tool, ref, pl, scope, rung, rendered)
@@ -1820,7 +1831,8 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
         holder = _SCOPE.get()
         if holder is not None and holder.owner is self:
             holder.compress_results[_digest(inner)] = res
-        out = _Extract(res.compressed_text, bool(res.fail_open), res.compression_risk)
+        out = _Extract(res.compressed_text, bool(res.fail_open), res.compression_risk,
+                       bool(getattr(res, "screened", False)))
         if len(out.text) <= _MEMO_MAX_TEXT:
             self._working_memo().put(key, out)
         return out
@@ -1877,7 +1889,7 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
     def _extract_row(
         self, parent_line: str, pl: HermesPayload, ref: str, query: list[str], hint: str | None,
         limit: int,
-    ) -> str | None:
+    ) -> str | None | _ScreenedDecline:
         """The query-aware extract row, within ``limit`` chars; fixed-budget retries if too big."""
         if limit <= 0:
             return None
@@ -1892,6 +1904,9 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
         rendered = self._body_row(parent_line, pl, ref, "extract", out.text)
         if acceptable and len(rendered) <= limit:
             return rendered
+        if out.screened:
+            withheld = self._body_row(parent_line, pl, ref, "extract", _SCREENED_WITHHELD)
+            return withheld if len(withheld) <= limit else _SCREENED_DECLINE
         room = limit - (len(rendered) - len(out.text))
         if room <= 0:
             return None
