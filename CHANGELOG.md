@@ -14,7 +14,6 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 - **`unpin` rejects a non-integer pin number with `TypeError`.** `PinState.drop(True)` used to drop pin 1 (`True == 1`), an in-range float passed the range check then crashed inside `list.pop`, and `pin_change`'s `int(value)` coercion truncated `1.9` to pin 1. `drop` now requires a real `int` and `pin_change` accepts only `int`/`str` (bool excluded), so the argument is rejected before any pin is removed.
-||||||| parent of 282d342 (fix(plugin): skip non-dict transcript rows in the bodyless-originals scan)
 - **A malformed transcript row no longer drops the summary ledger.** The scan for header-only originals read `msg.get("role")` without a dict check, so one non-dict row raised `AttributeError` and the whole ledger merge fell back to a plain lean summary; such rows are now skipped, matching the summary view.
 - **`build_query` rejects a non-list transcript with `TypeError`.** A mapping or other non-list passed as `messages` used to reach `messages[idx]` and crash with `KeyError`; it now raises `TypeError` naming the expected type, like the seam's other argument checks.
 - **Split-shell authorization credentials stay masked.** Handoff export now follows concatenated shell quoting after the header key even when a later quoted fragment contains whitespace, instead of stopping at the first quote-like boundary and leaking the credential tail.
