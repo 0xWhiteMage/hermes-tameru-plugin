@@ -5,6 +5,7 @@ import json
 import random
 
 import pytest
+from types import SimpleNamespace
 from conftest import REAL_HERMES
 from engine_support import (
     Chat, demote, in_scope, make_engine, pytest_failure, pytest_failure_with_passes, server_log,
@@ -44,6 +45,66 @@ def test_extract_rung_keeps_the_lines_the_query_names():
     assert "test_reserve_stock_rollback" in row
     assert json.loads(row.split("\n")[1]) == {"exit_code": 1, "error": None}   # meta line
     assert classify_render(row) == "v1"
+
+
+
+
+@pytest.mark.parametrize("screened,expected", [(True, "extract"), (False, "brief")])
+def test_host_entrypoint_distinguishes_screened_and_ordinary_fail_open(monkeypatch, screened, expected):
+    from hermes_tameru_plugin import engine as engine_module
+
+    def fake_compress(*args, **kwargs):
+        return SimpleNamespace(
+            compressed_text="[§] (flagged block withheld)", fail_open=True,
+            compression_risk="high", screened=screened,
+        )
+
+    monkeypatch.setattr(engine_module, "compress_context", fake_compress)
+    engine, msgs, idx = _one(TASK_NAMING_THE_TEST, "terminal", {"command": "pytest -q"}, pytest_failure())
+    changed, out = demote(engine, msgs, idx)
+    row = out[idx]["content"]
+    assert changed and _rung(row) == expected
+    assert ("[§] (flagged block withheld)" in row) is screened
+
+
+
+
+def test_host_entrypoint_bounds_a_screened_replacement_to_the_host_limit(monkeypatch):
+    from hermes_tameru_plugin import engine as engine_module
+
+    def fake_compress(*args, **kwargs):
+        return SimpleNamespace(
+            compressed_text="x" * 1000, fail_open=True,
+            compression_risk="high", screened=True,
+        )
+
+    monkeypatch.setattr(engine_module, "compress_context", fake_compress)
+    settings = TameruSettings(small_window_threshold_tokens=0, policy_mode="legacy", max_extract_chars=240)
+    engine, msgs, idx = _one(TASK_NAMING_THE_TEST, "terminal", {"command": "pytest -q"}, pytest_failure(),
+                             settings=settings)
+    changed, out = demote(engine, msgs, idx)
+    row = out[idx]["content"]
+    assert changed and _rung(row) == "extract"
+    assert len(row) <= 240
+    assert "[§] (flagged block withheld)" in row
+    assert "x" * 100 not in row
+
+
+def test_host_entrypoint_declines_when_even_screened_withholding_cannot_fit(monkeypatch):
+    from hermes_tameru_plugin import engine as engine_module
+
+    def fake_compress(*args, **kwargs):
+        return SimpleNamespace(
+            compressed_text="x" * 1000, fail_open=True,
+            compression_risk="high", screened=True,
+        )
+
+    monkeypatch.setattr(engine_module, "compress_context", fake_compress)
+    settings = TameruSettings(small_window_threshold_tokens=0, policy_mode="legacy", max_extract_chars=100)
+    engine, msgs, idx = _one(TASK_NAMING_THE_TEST, "terminal", {"command": "pytest -q"}, pytest_failure(),
+                             settings=settings)
+    changed, out = demote(engine, msgs, idx)
+    assert not changed and out[idx]["content"] == msgs[idx]["content"]
 
 
 def test_brief_rung_when_the_extract_is_not_acceptable():
