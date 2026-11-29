@@ -65,7 +65,124 @@ def _delimited_end(text: str, start: int, delimiter: str) -> int | None:
     return None
 
 
-def _shell_fragmented_end(text: str, start: int, opener: str, *, skip_fragment_quote: bool = False) -> int | None:
+def _shell_word_start(text: str, index: int) -> int:
+    start = index
+    while start > 0 and text[start - 1] not in " \t\r\n|&;()<>,}])`":
+        start -= 1
+    return start
+
+
+def _shell_word_end(text: str, start: int) -> int:
+    """End of the shell word beginning at ``start``, tracking quote state.
+
+    The index is exclusive except that a final closing quote is preserved for the
+    caller, matching the redaction scanner's existing contract.
+    """
+    pos = start
+    end = start
+    quote = None
+    breaks = set(" \t\r\n|&;()<>,}])`")
+    while pos < len(text):
+        char = text[pos]
+        if quote is None:
+            if char in breaks:
+                break
+            if char == "\\":
+                pos += 2
+                end = pos
+                continue
+            if char in "\"'":
+                quote = char
+                pos += 1
+                end = pos
+                continue
+            pos += 1
+            end = pos
+            continue
+        if char in "\r\n":
+            break
+        if quote == '"' and char == "\\" and pos + 1 < len(text) and text[pos + 1] in '"\\`$\n':
+            pos += 2
+            end = pos
+            continue
+        if char == quote:
+            quote = None
+            end = pos
+            pos += 1
+            continue
+        pos += 1
+        end = pos
+    return end
+
+
+def _split_scheme_credential_end(text: str, start: int, end: int) -> int:
+    """Conservatively include a credential split into the next shell argument.
+
+    Handoff redaction is not a shell executor. When quoting makes the scheme the
+    end of one argument but the raw text still reads as ``Authorization: scheme
+    credential``, leaking that next token is worse than masking one extra word.
+    """
+    fragment = text[start:end].strip()
+    scheme = re.match(r"[A-Za-z][A-Za-z0-9+._-]*", fragment)
+    if scheme and (scheme.group(0).lower() == "digest" or re.search(r"[A-Za-z0-9_-]\s*=", fragment)):
+        parameter = re.compile(
+            "[\"']?,[\"']?[A-Za-z0-9_-]+\\s*=\\s*"
+            "(?:\"[^\"\\r\\n]*\"|'[^'\\r\\n]*'|[^\\s,]+)"
+        )
+        while True:
+            continuation = parameter.match(text, end)
+            if not continuation:
+                break
+            end = continuation.end()
+        return end
+    if not scheme or scheme.end() != len(fragment):
+        return end
+    if end >= len(text) or text[end] not in " \t":
+        return end
+    probe = end
+    while probe < len(text) and text[probe] in " \t":
+        probe += 1
+    credential = re.match(r"[A-Za-z0-9._~+/=-]{6,}", text[probe:])
+    if not credential:
+        return end
+    return probe + credential.end()
+
+
+def _shell_concat_end(text: str, start: int) -> int:
+    """End of a shell word already continuing unquoted at ``start``.
+
+    Quote characters after that point may open fragments rather than close the
+    initial one, so whitespace inside them is still part of the same shell word.
+    The returned index preserves a final closing quote, matching the delimited
+    scanner's contract.
+    """
+    pos = start
+    end = start
+    breaks = set(" \t\r\n|&;()<>,}])`")
+    while pos < len(text) and text[pos] not in breaks:
+        char = text[pos]
+        if char == "\\":
+            pos += 2
+            end = pos
+            continue
+        if char in "\"'":
+            close = _delimited_end(text, pos + 1, char)
+            if close is None:
+                line_end = len(text)
+                for newline in ("\r", "\n"):
+                    found = text.find(newline, pos + 1)
+                    if found != -1:
+                        line_end = min(line_end, found)
+                return line_end
+            end = close
+            pos = close + 1
+            continue
+        pos += 1
+        end = pos
+    return end
+
+
+def _shell_fragmented_end(text: str, start: int, opener: str, *, skip_fragment_quote: bool = False, start_unquoted: bool = False) -> int | None:
     """End of a quoted shell word whose credential is split across adjacent fragments.
 
     ``-H"Authorization:""Basic token"`` reaches the shell as one header even though the raw
@@ -73,6 +190,8 @@ def _shell_fragmented_end(text: str, start: int, opener: str, *, skip_fragment_q
     redaction boundary when another fragment starts immediately. Structural punctuation still
     terminates the scan so JSON/YAML strings do not swallow following fields.
     """
+    if start_unquoted:
+        return _shell_concat_end(text, start)
     end = _delimited_end(text, start + 1 if skip_fragment_quote else start, opener)
     if end is None or opener == "`":
         return end
@@ -225,7 +344,18 @@ def _redact_authorization_headers(text: str) -> str:
                                   and ((container_quote and credential_start) or (not container_quote and direct_start)))
             if value_quote and start < len(text) and text[start] == value_quote and not empty_fragment:
                 continue
-            end = _shell_fragmented_end(text, start, opener, skip_fragment_quote=empty_fragment)
+            start_unquoted = bool(
+                start > 0 and text[start - 1] == opener
+                and (not value_quote or (container_quote and container_quote == value_quote))
+            )
+            if key_quote or opener == "`" or not container_quote:
+                end = _shell_fragmented_end(
+                    text, start, opener,
+                    skip_fragment_quote=empty_fragment, start_unquoted=start_unquoted,
+                )
+            else:
+                word_end = _shell_word_end(text, _shell_word_start(text, match.start()))
+                end = _split_scheme_credential_end(text, start, word_end)
         else:
             end = None
         if end is None:
