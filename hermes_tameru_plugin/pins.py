@@ -62,6 +62,8 @@ class PinState:
         return line
 
     def drop(self, number: int) -> str:
+        if not isinstance(number, int) or isinstance(number, bool):
+            raise TypeError(f"number must be int, got {type(number).__name__}")
         if not 1 <= number <= len(self.items):
             raise PolicyError("There is no pin with that number. /tameru pins lists them.")
         return self.items.pop(number - 1)
