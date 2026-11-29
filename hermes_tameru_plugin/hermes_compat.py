@@ -283,6 +283,8 @@ def _local_drop_stale_api_content(msg: dict) -> None:
 
 def drop_stale_api_content(msg: dict) -> None:
     """Drop the ``api_content`` sidecar from a row whose content was rewritten, in place."""
+    if not isinstance(msg, dict):
+        raise TypeError(f"msg must be a dict, got {type(msg).__name__}")
     found = _hermes("session_rules.turns", "drop_stale_api_content")
     if not callable(found):
         # Hermes before the session_rules split kept the helper in agent.turn_context.
@@ -442,6 +444,10 @@ def _local_collect_protected_skill_names(messages: list[dict], prune_boundary: i
 
 def collect_protected_skill_names(messages: list[dict], prune_boundary: int) -> set[str]:
     """Skill names Hermes' proactive prune protects; the local mirror when Hermes is absent."""
+    # Same contract as ``tool_calls_by_id``: reject malformed rows before delegation so a
+    # host bug surfaces as a clean TypeError, not an AttributeError inside Hermes.
+    if isinstance(messages, str) or not all(isinstance(m, dict) for m in messages):
+        raise TypeError("messages must be a sequence of dicts")
     collect = _prefer(
         "agent.context_compressor", "_collect_protected_skill_names",
         _local_collect_protected_skill_names,
