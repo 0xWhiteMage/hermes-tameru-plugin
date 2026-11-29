@@ -135,6 +135,10 @@ class EditsMixin:
                 line = self._pins.add(value)
                 message = "Pinned. It stays word for word in every Hermes summary of this chat."
             else:
+                # `int(value)` lets `True` and `1.9` through as pin 1; only ints and digit
+                # strings name a pin, anything else is a wrong type
+                if not isinstance(value, (int, str)) or isinstance(value, bool):
+                    raise TypeError(f"unpin number must be int, got {type(value).__name__}")
                 line = self._pins.drop(int(value))
                 message = "Unpinned."
             from .session_pins import save

@@ -68,6 +68,17 @@ def test_unpin_by_number():
         state.drop(5)
 
 
+def test_unpin_rejects_a_non_int_number():
+    # `True` used to drop pin 1 (`True == 1`), and `1.5` passed the range check then
+    # crashed inside `list.pop` with a cryptic TypeError
+    state = PinState()
+    state.add("one")
+    for bad in [True, 1.5, "1", None]:
+        with pytest.raises(TypeError, match="number must be int"):
+            state.drop(bad)
+    assert state.items == ["one"]
+
+
 # ---- the summary ------------------------------------------------------------------------------------------
 def test_pins_are_added_to_a_summary_that_forgot_them_and_never_duplicated():
     state = PinState()
@@ -107,6 +118,16 @@ def test_pin_unpin_and_list_over_the_command():
     assert "1. keep the API stable" in listing and "2. run the tests first" in listing
     assert _run(engine, "unpin 1")["pin"]["items"] == ["run the tests first"]
     assert _run(engine, "unpin 9")["ok"] is False
+
+
+def test_unpin_rejects_a_non_int_argument():
+    # `int(True)` is 1 and `int(1.9)` truncates: a bool or float used to unpin pin 1
+    engine = _engine()
+    _run(engine, "pin keep the API stable")
+    for bad in [True, 1.9, None]:
+        with pytest.raises(TypeError, match="unpin number must be int"):
+            engine.pin_change("unpin", bad)
+    assert engine._pins.items == ["keep the API stable"]
 
 
 def test_pins_are_refused_from_a_shared_chat():
