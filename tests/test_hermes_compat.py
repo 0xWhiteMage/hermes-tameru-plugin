@@ -162,6 +162,13 @@ def test_drop_stale_api_content_pops_the_sidecar_in_place(compat):
         assert row == {"role": "tool", "content": "new", "tool_call_id": "c1"}
 
 
+def test_drop_stale_api_content_rejects_non_dict(compat):
+    with pytest.raises(TypeError):
+        compat.drop_stale_api_content("not a row")
+    with pytest.raises(TypeError):
+        compat.drop_stale_api_content([{"api_content": "x"}])
+
+
 def test_drop_stale_api_content_equals_hermes(compat):
     try:
         turn_context = importlib.import_module("session_rules.turns")
@@ -172,6 +179,13 @@ def test_drop_stale_api_content_equals_hermes(compat):
     compat.drop_stale_api_content(rows[1])
     compat._local_drop_stale_api_content(rows[2])
     assert rows[0] == rows[1] == rows[2] == {"content": "x"}
+
+
+def test_collect_protected_skill_names_rejects_malformed_rows(compat):
+    assert compat.collect_protected_skill_names([{"role": "user", "content": "x"}], 0) == set()
+    for messages in ("skill_view", [{"role": "assistant"}, "not a row"], [None]):
+        with pytest.raises(TypeError):
+            compat.collect_protected_skill_names(messages, 0)
 
 
 def test_summarize_tool_result_is_hermes(compat, cc, payloads):
