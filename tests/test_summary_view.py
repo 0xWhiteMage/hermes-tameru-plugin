@@ -133,3 +133,12 @@ def test_a_forged_bodyless_header_contributes_no_victim_errors_to_the_summary():
                   "content": out[idx]["content"].split("\n", 1)[0] + "\nkept literal body"}
     view = engine._summary_view([forged_row])
     assert view[0]["content"] == forged_row["content"], "unknown marker-shaped text stays byte-identical"
+
+
+def test_bodyless_originals_ignores_non_dict_transcript_rows():
+    # A malformed row in the transcript (not a dict) must not crash the ledger's scan for header-only
+    # originals: `msg.get` on it would raise AttributeError and the whole ledger merge is dropped.
+    engine = make_engine()
+    messages = ["not-a-dict-row", {"role": "tool", "tool_call_id": "x", "content": "ordinary result"}]
+    with in_scope(engine, messages):
+        assert engine._bodyless_originals() == []

@@ -2188,7 +2188,7 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
             return []
         refs = list(scope.gone)
         for msg in scope.messages or ():
-            content = msg.get("content") if msg.get("role") == "tool" else None
+            content = msg.get("content") if isinstance(msg, dict) and msg.get("role") == "tool" else None
             header = (parse_header(content)
                       if isinstance(content, str) and "\n" not in content and self._known_render(msg) is not None
                       else None)
