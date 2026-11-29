@@ -230,6 +230,11 @@ def test_digest_proofs_are_redacted_and_the_next_instruction_survives():
     unquoted_fragment = _redact('Authorization=""abc123XYZ /usr/bin/curl')
     assert "abc123XYZ" not in unquoted_fragment and "/usr/bin/curl" in unquoted_fragment
 
+    quoted_space_fragment = _redact('curl -H"Authorization:"Basic" abc123XYZ" https://api.example.test')
+    assert "abc123XYZ" not in quoted_space_fragment and "https://api.example.test" in quoted_space_fragment
+    late_quote_fragment = _redact('curl -H"Authorization: "Basic" abc123XYZ" https://api.example.test')
+    assert "abc123XYZ" not in late_quote_fragment and "https://api.example.test" in late_quote_fragment
+
 
 def test_handoff_command_exports_paths_without_putting_the_ledger_in_chat(tmp_path):
     db = make_db(tmp_path / "state.db")
