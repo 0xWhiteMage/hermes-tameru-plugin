@@ -246,6 +246,38 @@ def test_digest_proofs_are_redacted_and_the_next_instruction_survives():
     assert "deadbeef" not in split_digest_quoted and "https://x" in split_digest_quoted
 
 
+def test_exported_handoff_redacts_curl_inline_user_passwords(tmp_path):
+    db = make_db(tmp_path / "state.db")
+    conn = sqlite3.connect(db)
+    conn.execute("UPDATE messages SET content=? WHERE id=1", ("curl -u user:secretpass123 https://api.example.test",))
+    conn.commit()
+    conn.close()
+    result = export_handoff(db, "old-session", tmp_path / "curl-auth-export")
+    text = result.handoff_path.read_text()
+    assert "user:***" in text and "secretpass123" not in text
+
+
+def test_curl_inline_user_passwords_are_redacted_without_touching_other_units():
+    from hermes_tameru_plugin.handoff import _redact
+
+    cases = (
+        "curl -u user:secretpass123 https://x",
+        "curl --user user:secretpass123 https://x",
+        "curl --user=user:secretpass123 https://x",
+        "curl -uuser:secretpass123 https://x",
+        "curl -u 'user:secretpass123' https://x",
+    )
+    for command in cases:
+        redacted = _redact(command)
+        assert "secretpass123" not in redacted
+        assert "https://x" in redacted
+
+    spaced = _redact('curl -u user:"secret pass123" https://x')
+    assert "secret pass123" not in spaced and spaced == 'curl -u user:"***" https://x'
+    assert _redact("journalctl -u shop-worker@* --since today") == "journalctl -u shop-worker@* --since today"
+    assert _redact("curl -u user https://x") == "curl -u user https://x"
+
+
 def test_handoff_command_exports_paths_without_putting_the_ledger_in_chat(tmp_path):
     db = make_db(tmp_path / "state.db")
     engine = _live()
@@ -285,3 +317,39 @@ def test_cli_exports_without_python_api(tmp_path, capsys):
     assert main([str(db), "old-session", "--out", str(tmp_path / "cli")]) == 0
     out = capsys.readouterr().out
     assert "handoff:" in out and "digest:" in out and "rows: 5" in out
+
+
+def test_curl_grouped_flags_are_redacted():
+    from hermes_tameru_plugin.handoff import _redact
+    out = _redact("curl -su user:pass12345 https://x")
+    assert "pass12345" not in out and "user:***" in out
+
+
+def test_curl_path_invocation_is_redacted():
+    from hermes_tameru_plugin.handoff import _redact
+    out = _redact("/usr/bin/curl -u user:pass12345 https://x")
+    assert "pass12345" not in out
+
+
+def test_curl_unquoted_comma_password_is_redacted_whole():
+    from hermes_tameru_plugin.handoff import _redact
+    out = _redact("curl -u user:pa,ss12345 https://x")
+    assert "ss12345" not in out and "pa,ss12345" not in out
+
+
+def test_json_array_neighbour_survives_authorization_redaction():
+    from hermes_tameru_plugin.handoff import _redact
+    out = _redact('data: ["Authorization: Bearer abcdef123456", "unrelated-value"]')
+    assert "abcdef123456" not in out and '"unrelated-value"]' in out
+
+
+def test_trailing_backslash_curl_command_does_not_crash_redaction():
+    from hermes_tameru_plugin.handoff import _redact
+    out = _redact("curl -u user:pass12345\\")
+    assert "pass12345" not in out
+
+
+def test_empty_username_curl_credential_is_redacted():
+    from hermes_tameru_plugin.handoff import _redact
+    out = _redact("curl -u :pass12345 https://x")
+    assert "pass12345" not in out and ":***" in out
