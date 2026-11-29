@@ -122,8 +122,20 @@ def _split_scheme_credential_end(text: str, start: int, end: int) -> int:
     end of one argument but the raw text still reads as ``Authorization: scheme
     credential``, leaking that next token is worse than masking one extra word.
     """
-    scheme = text[start:end].strip()
-    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9+._-]*", scheme):
+    fragment = text[start:end].strip()
+    scheme = re.match(r"[A-Za-z][A-Za-z0-9+._-]*", fragment)
+    if scheme and (scheme.group(0).lower() == "digest" or re.search(r"[A-Za-z0-9_-]\s*=", fragment)):
+        parameter = re.compile(
+            "[\"']?,[\"']?[A-Za-z0-9_-]+\\s*=\\s*"
+            "(?:\"[^\"\\r\\n]*\"|'[^'\\r\\n]*'|[^\\s,]+)"
+        )
+        while True:
+            continuation = parameter.match(text, end)
+            if not continuation:
+                break
+            end = continuation.end()
+        return end
+    if not scheme or scheme.end() != len(fragment):
         return end
     if end >= len(text) or text[end] not in " \t":
         return end

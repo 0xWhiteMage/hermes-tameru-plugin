@@ -240,6 +240,10 @@ def test_digest_proofs_are_redacted_and_the_next_instruction_survives():
     assert "abc123XYZ" not in yaml_neighbor and '"X-Test: keep"' in yaml_neighbor
     markdown_boundary = _redact("`curl -H 'Authorization: Bearer abc123XYZ'` then Never delete")
     assert markdown_boundary == "`curl -H 'Authorization: ***'` then Never delete"
+    split_digest = _redact('curl -H\'Authorization: Digest username="u"\',response="deadbeef" https://x')
+    assert "deadbeef" not in split_digest and "https://x" in split_digest
+    split_digest_quoted = _redact('curl -H\'Authorization: Digest username="u"\',"response=deadbeef" https://x')
+    assert "deadbeef" not in split_digest_quoted and "https://x" in split_digest_quoted
 
 
 def test_handoff_command_exports_paths_without_putting_the_ledger_in_chat(tmp_path):
