@@ -49,6 +49,7 @@ from .activity import (
     line_key,
     message_signatures,
     context_state,
+    live_tool_rows,
     same_occurrence,
     proposed_change,
     kept_keys,
@@ -791,7 +792,9 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
         changes = []
         try:
             for row in messages:
-                content = row.get("content") if isinstance(row, dict) else None
+                if not isinstance(row, dict):
+                    continue
+                content = row.get("content")
                 if row.get("role") != "tool" or not isinstance(content, str) or TAMERU_TAG not in content[:400]:
                     continue
                 header = parse_header(content)
@@ -823,7 +826,7 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
             return True
         if prepared.tail_user_mutable and expected:
             cut = len(expected) - 1
-            return (len(messages) > cut and messages[cut].get('role') == 'user'
+            return (len(messages) > cut and isinstance(messages[cut], dict) and messages[cut].get('role') == 'user'
                     and message_signatures(messages[:cut]) == expected[:cut])
         return False
 
@@ -1368,13 +1371,13 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
                 plan_pass.note_compaction(self)
         if isinstance(result, list) and result and result is not messages and (
             getattr(self, "compression_count", 0) > count_before
-            or any(context_state(change, [m for m in result if m.get("role") == "tool"]) == "present"
+            or any(context_state(change, live_tool_rows(result)) == "present"
                    for change in final_scope.changes.values())
         ):
             expected = message_signatures(result)
             tail_user_mutable = bool(
-                len(result) > 1 and result[-1].get("role") == "user"
-                and expected is not None
+                len(result) > 1 and expected is not None
+                and isinstance(result[-1], dict) and result[-1].get("role") == "user"
                 and expected[:-1] != message_signatures(messages[:len(result) - 1])
             )
             with self._activity.lifecycle_lock:

@@ -14,6 +14,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 - **Split-shell authorization credentials stay masked.** Handoff export now follows concatenated shell quoting after the header key even when a later quoted fragment contains whitespace, instead of stopping at the first quote-like boundary and leaking the credential tail.
+- **Activity tracking ignores malformed transcript rows.** A non-dict row in a live snapshot no longer crashes activity refresh, restore or commit preparation; dict-shaped tool rows are still matched and shown as before.
 - **Current Hermes archive and prune seams are tracked.** Cold prune rows stay recoverable, archive links survive demotion (including spaced home paths and trailing archive pointers), plan-mode prune activity rows are retargeted, and Hermes-owned cold-prune gates stay host-owned.
 - **Large outputs fail safely.** Over-budget tool output is not decoded into memory a second time, pinned huge inputs honour the engine's fail-open floor, and fixed-budget extraction can retry after a savings-driven fail-open.
 - **Plan mode does not act inside the wrong window.** The prune trigger is zeroed before the window gate so a plan pass cannot fire outside the moment Hermes asked for.
