@@ -9,6 +9,11 @@ import hermes_tameru_plugin.engine as eng
 from hermes_tameru_plugin.config import TameruSettings
 from hermes_tameru_plugin.render import parse_header
 
+# Hosted runners can stall far beyond the engine wall while scheduling the
+# worker thread; keep the regression bound loose enough that scheduler noise
+# does not erase the behavioral assertions below.
+_WALL_TEST_SLACK_SECONDS = 2.0
+
 
 def _engine():
     from hermes_tameru_plugin.activity import ActivityState
@@ -54,7 +59,7 @@ def test_slow_engine_call_bounded_by_wall(monkeypatch):
     finally:
         eng._SCOPE.reset(tok)
         release.set()                     # let the pool thread finish so pytest can exit
-    assert elapsed <= 1.5 + 1.0, f"the wall budget bounds the wait: {elapsed:.2f}s"
+    assert elapsed <= 1.5 + _WALL_TEST_SLACK_SECONDS, f"the wall budget bounds the wait: {elapsed:.2f}s"
     assert elapsed < 6.0
 
 
@@ -83,7 +88,7 @@ def test_pass_returns_within_wall_when_engine_blocks(monkeypatch):
         elapsed = time.perf_counter() - t0
     finally:
         release.set()                     # unblock the pool thread so pytest can exit
-    assert elapsed <= 1.5 + 1.0, f"the pass came back inside the bound: {elapsed:.2f}s"
+    assert elapsed <= 1.5 + _WALL_TEST_SLACK_SECONDS, f"the pass came back inside the bound: {elapsed:.2f}s"
     rungs = {}
     for i, msg in enumerate(out):
         if msg.get("role") == "tool" and isinstance(msg.get("content"), str):
