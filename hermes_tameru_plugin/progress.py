@@ -118,6 +118,8 @@ def fmt_tokens(value: Any) -> str:
 
 def gauge_bar(gauge: dict, width: int = 24, *, ascii_only: bool = False) -> str:
     """A bar scaled to Hermes's own compaction point (the first hard limit), with Tameru's start marked."""
+    if not isinstance(gauge, dict):
+        raise TypeError(f"gauge must be dict, got {type(gauge).__name__}")
     fill, empty, mark = ("#", "-", "|") if ascii_only else ("█", "░", "▏")
     used, host, cleanup = gauge.get("used"), gauge.get("host_at"), gauge.get("cleanup_at")
     if used is None:
