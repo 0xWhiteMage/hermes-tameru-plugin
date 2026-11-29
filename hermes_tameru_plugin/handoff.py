@@ -43,6 +43,92 @@ _AUTHORIZATION_START = re.compile(
     r"(?i)(?<![a-z0-9])authorization([\"']?)\s*[:=]\s*([\"']?)"
 )
 _AUTH_WORD = re.compile(r"(?i)\b[a-z0-9_-]*authorization[a-z0-9_-]*\b")
+_CURL_COMMAND = re.compile(r"(?i)(?<![A-Za-z0-9_./-])(?:sudo\s+)?curl(?:\.exe)?(?=\s)")
+
+
+def _shell_token_end(text: str, start: int) -> int:
+    end = _shell_word_end(text, start)
+    if end < len(text) and text[end] in "\"'" and end > start:
+        return end + 1
+    return end
+
+
+def _unquoted_option(text: str) -> str:
+    # Shell concatenation can split an option across quote fragments. For redaction,
+    # treating the joined spelling as the option is safer than missing the credential.
+    return text.replace("\\", "").replace('"', "").replace("'", "")
+
+
+def _credential_password_span(text: str, start: int, end: int) -> tuple[int, int] | None:
+    colon = text.find(":", start, end)
+    if colon <= start or colon + 1 >= end:
+        return None
+    password_end = end
+    if text[end - 1] in "\"'" and password_end - 1 > colon + 1:
+        password_end -= 1
+    password_start = colon + 1
+    if text[password_start] in "\"'" and password_start + 1 < password_end:
+        password_start += 1
+    if password_end <= password_start:
+        return None
+    return password_start, password_end
+
+
+def _curl_user_spans(text: str, start: int) -> list[tuple[int, int]]:
+    spans: list[tuple[int, int]] = []
+    line_end = len(text)
+    for newline in ("\r", "\n"):
+        found = text.find(newline, start)
+        if found != -1:
+            line_end = min(line_end, found)
+    tokens: list[tuple[int, int]] = []
+    pos = start
+    while pos < line_end:
+        while pos < line_end and text[pos] in " \t":
+            pos += 1
+        if pos >= line_end or text[pos] in "|&;<>()":
+            break
+        end = _shell_token_end(text, pos)
+        if end <= pos:
+            break
+        tokens.append((pos, end))
+        pos = end
+    index = 0
+    while index < len(tokens):
+        token_start, token_end = tokens[index]
+        option = _unquoted_option(text[token_start:token_end])
+        candidate: tuple[int, int] | None = None
+        if option in {"-u", "--user"} and index + 1 < len(tokens):
+            candidate = tokens[index + 1]
+            index += 1
+        elif option.startswith("--user=") or (option.startswith("-u") and len(option) > 2):
+            candidate = (token_start, token_end)
+        if candidate:
+            span = _credential_password_span(text, *candidate)
+            if span:
+                spans.append(span)
+        index += 1
+    return spans
+
+
+def _redact_curl_user_credentials(text: str) -> str:
+    """Mask curl ``-u``/``--user`` passwords without touching other commands' ``-u`` flags."""
+    spans: list[tuple[int, int]] = []
+    for match in _CURL_COMMAND.finditer(text):
+        if any(start < match.end() and match.start() < end for start, end in spans):
+            continue
+        spans.extend(_curl_user_spans(text, match.end()))
+    if not spans:
+        return text
+    out: list[str] = []
+    pos = 0
+    for start, end in sorted(spans):
+        if start < pos:
+            continue
+        out += [text[pos:start], "***"]
+        pos = end
+    out.append(text[pos:])
+    return "".join(out)
 
 
 def _unescaped(text: str, index: int) -> bool:
@@ -438,7 +524,8 @@ def _redact(text: str) -> str:
     # broader host redactor runs. Hermes intentionally treats those words as secret keys, but it
     # cannot tell a header apart from prose such as "reauthorization:"; restoring placeholders
     # afterwards keeps both the credential masking and the instruction text precise.
-    redacted = _redact_authorization_headers(text)
+    redacted = _redact_curl_user_credentials(text)
+    redacted = _redact_authorization_headers(redacted)
     protected: list[str] = []
 
     def protect(match: re.Match[str]) -> str:

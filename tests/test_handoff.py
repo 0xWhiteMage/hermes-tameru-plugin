@@ -246,6 +246,38 @@ def test_digest_proofs_are_redacted_and_the_next_instruction_survives():
     assert "deadbeef" not in split_digest_quoted and "https://x" in split_digest_quoted
 
 
+def test_exported_handoff_redacts_curl_inline_user_passwords(tmp_path):
+    db = make_db(tmp_path / "state.db")
+    conn = sqlite3.connect(db)
+    conn.execute("UPDATE messages SET content=? WHERE id=1", ("curl -u user:secretpass123 https://api.example.test",))
+    conn.commit()
+    conn.close()
+    result = export_handoff(db, "old-session", tmp_path / "curl-auth-export")
+    text = result.handoff_path.read_text()
+    assert "user:***" in text and "secretpass123" not in text
+
+
+def test_curl_inline_user_passwords_are_redacted_without_touching_other_units():
+    from hermes_tameru_plugin.handoff import _redact
+
+    cases = (
+        "curl -u user:secretpass123 https://x",
+        "curl --user user:secretpass123 https://x",
+        "curl --user=user:secretpass123 https://x",
+        "curl -uuser:secretpass123 https://x",
+        "curl -u 'user:secretpass123' https://x",
+    )
+    for command in cases:
+        redacted = _redact(command)
+        assert "secretpass123" not in redacted
+        assert "https://x" in redacted
+
+    spaced = _redact('curl -u user:"secret pass123" https://x')
+    assert "secret pass123" not in spaced and spaced == 'curl -u user:"***" https://x'
+    assert _redact("journalctl -u shop-worker@* --since today") == "journalctl -u shop-worker@* --since today"
+    assert _redact("curl -u user https://x") == "curl -u user https://x"
+
+
 def test_handoff_command_exports_paths_without_putting_the_ledger_in_chat(tmp_path):
     db = make_db(tmp_path / "state.db")
     engine = _live()
