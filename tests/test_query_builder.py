@@ -142,6 +142,12 @@ def test_an_empty_transcript_has_no_query():
     assert build_query([], 0) == []
 
 
+@pytest.mark.parametrize("bad", [{"a": 1}, "rows", 42, None])
+def test_a_non_list_transcript_is_a_type_error(bad):
+    with pytest.raises(TypeError, match="messages must be a list"):
+        build_query(bad, 0)
+
+
 # ---- the per-pass memo -----------------------------------------------------------------------
 def many_rounds(make_tool_turn, rounds=30):
     rows = [user(TASK + " " + "background " * 5000), user(FOLLOW_UP)]
