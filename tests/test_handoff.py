@@ -234,6 +234,8 @@ def test_digest_proofs_are_redacted_and_the_next_instruction_survives():
     assert "abc123XYZ" not in quoted_space_fragment and "https://api.example.test" in quoted_space_fragment
     late_quote_fragment = _redact('curl -H"Authorization: "Basic" abc123XYZ" https://api.example.test')
     assert "abc123XYZ" not in late_quote_fragment and "https://api.example.test" in late_quote_fragment
+    completed_fragment = _redact('curl -H"Authorization: "Bearer abc123XYZ" https://api.example.test')
+    assert "abc123XYZ" not in completed_fragment and "https://api.example.test" in completed_fragment
 
 
 def test_handoff_command_exports_paths_without_putting_the_ledger_in_chat(tmp_path):

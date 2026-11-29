@@ -65,6 +65,77 @@ def _delimited_end(text: str, start: int, delimiter: str) -> int | None:
     return None
 
 
+def _shell_word_start(text: str, index: int) -> int:
+    start = index
+    while start > 0 and text[start - 1] not in " \t\r\n|&;()<>":
+        start -= 1
+    return start
+
+
+def _shell_word_end(text: str, start: int) -> int:
+    """End of the shell word beginning at ``start``, tracking quote state.
+
+    The index is exclusive except that a final closing quote is preserved for the
+    caller, matching the redaction scanner's existing contract.
+    """
+    pos = start
+    end = start
+    quote = None
+    breaks = set(" \t\r\n|&;()<>")
+    while pos < len(text):
+        char = text[pos]
+        if quote is None:
+            if char in breaks:
+                break
+            if char == "\\":
+                pos += 2
+                end = pos
+                continue
+            if char in "\"'":
+                quote = char
+                pos += 1
+                end = pos
+                continue
+            pos += 1
+            end = pos
+            continue
+        if char in "\r\n":
+            break
+        if quote == '"' and char == "\\" and pos + 1 < len(text) and text[pos + 1] in '"\\`$\n':
+            pos += 2
+            end = pos
+            continue
+        if char == quote:
+            quote = None
+            end = pos
+            pos += 1
+            continue
+        pos += 1
+        end = pos
+    return end
+
+
+def _split_scheme_credential_end(text: str, start: int, end: int) -> int:
+    """Conservatively include a credential split into the next shell argument.
+
+    Handoff redaction is not a shell executor. When quoting makes the scheme the
+    end of one argument but the raw text still reads as ``Authorization: scheme
+    credential``, leaking that next token is worse than masking one extra word.
+    """
+    scheme = text[start:end].strip()
+    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9+._-]*", scheme):
+        return end
+    if end >= len(text) or text[end] not in " \t":
+        return end
+    probe = end
+    while probe < len(text) and text[probe] in " \t":
+        probe += 1
+    credential = re.match(r"[A-Za-z0-9._~+/=-]{6,}", text[probe:])
+    if not credential:
+        return end
+    return probe + credential.end()
+
+
 def _shell_concat_end(text: str, start: int) -> int:
     """End of a shell word already continuing unquoted at ``start``.
 
@@ -265,10 +336,14 @@ def _redact_authorization_headers(text: str) -> str:
                 start > 0 and text[start - 1] == opener
                 and (not value_quote or (container_quote and container_quote == value_quote))
             )
-            end = _shell_fragmented_end(
-                text, start, opener,
-                skip_fragment_quote=empty_fragment, start_unquoted=start_unquoted,
-            )
+            if key_quote or opener == "`" or not container_quote:
+                end = _shell_fragmented_end(
+                    text, start, opener,
+                    skip_fragment_quote=empty_fragment, start_unquoted=start_unquoted,
+                )
+            else:
+                word_end = _shell_word_end(text, _shell_word_start(text, match.start()))
+                end = _split_scheme_credential_end(text, start, word_end)
         else:
             end = None
         if end is None:
