@@ -43,7 +43,7 @@ _AUTHORIZATION_START = re.compile(
     r"(?i)(?<![a-z0-9])authorization([\"']?)\s*[:=]\s*([\"']?)"
 )
 _AUTH_WORD = re.compile(r"(?i)\b[a-z0-9_-]*authorization[a-z0-9_-]*\b")
-_CURL_COMMAND = re.compile(r"(?i)(?<![A-Za-z0-9_./-])(?:sudo\s+)?curl(?:\.exe)?(?=\s)")
+_CURL_COMMAND = re.compile(r"(?i)(?<![A-Za-z0-9_.-])(?:sudo\s+)?(?:(?:/(?:[A-Za-z0-9_.-]+)+/|\./))?(?i:curl)(?:\.exe)?(?=\s)")
 
 
 def _shell_token_end(text: str, start: int) -> int:
@@ -98,7 +98,8 @@ def _curl_user_spans(text: str, start: int) -> list[tuple[int, int]]:
         token_start, token_end = tokens[index]
         option = _unquoted_option(text[token_start:token_end])
         candidate: tuple[int, int] | None = None
-        if option in {"-u", "--user"} and index + 1 < len(tokens):
+        grouped = re.fullmatch(r"-[A-Za-z]{2,}", option) and option.endswith("u")
+        if (option in {"-u", "--user"} or grouped) and index + 1 < len(tokens):
             candidate = tokens[index + 1]
             index += 1
         elif option.startswith("--user=") or (option.startswith("-u") and len(option) > 2):
@@ -167,21 +168,24 @@ def _shell_word_end(text: str, start: int) -> int:
     pos = start
     end = start
     quote = None
-    breaks = set(" \t\r\n|&;()<>,}])`")
+    just_closed = False
+    breaks = set(" \t\r\n|&;()<>}])`")
     while pos < len(text):
         char = text[pos]
         if quote is None:
-            if char in breaks:
+            if char in breaks or (char == "," and just_closed):
                 break
             if char == "\\":
                 pos += 2
                 end = pos
+                just_closed = False
                 continue
             if char in "\"'":
                 quote = char
                 pos += 1
                 end = pos
                 continue
+            just_closed = False
             pos += 1
             end = pos
             continue
@@ -195,6 +199,7 @@ def _shell_word_end(text: str, start: int) -> int:
             quote = None
             end = pos
             pos += 1
+            just_closed = True
             continue
         pos += 1
         end = pos
@@ -244,7 +249,7 @@ def _shell_concat_end(text: str, start: int) -> int:
     """
     pos = start
     end = start
-    breaks = set(" \t\r\n|&;()<>,}])`")
+    breaks = set(" \t\r\n|&;()<>}])`")
     while pos < len(text) and text[pos] not in breaks:
         char = text[pos]
         if char == "\\":
@@ -283,7 +288,7 @@ def _shell_fragmented_end(text: str, start: int, opener: str, *, skip_fragment_q
         return end
     resume = end
     pos = end + 1
-    breaks = set(" \t\r\n|&;()<>,}])`")
+    breaks = set(" \t\r\n|&;()<>}])`")
     while pos < len(text) and text[pos] not in breaks:
         char = text[pos]
         if char == "\\":

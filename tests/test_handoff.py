@@ -317,3 +317,27 @@ def test_cli_exports_without_python_api(tmp_path, capsys):
     assert main([str(db), "old-session", "--out", str(tmp_path / "cli")]) == 0
     out = capsys.readouterr().out
     assert "handoff:" in out and "digest:" in out and "rows: 5" in out
+
+
+def test_curl_grouped_flags_are_redacted():
+    from hermes_tameru_plugin.handoff import _redact
+    out = _redact("curl -su user:pass12345 https://x")
+    assert "pass12345" not in out and "user:***" in out
+
+
+def test_curl_path_invocation_is_redacted():
+    from hermes_tameru_plugin.handoff import _redact
+    out = _redact("/usr/bin/curl -u user:pass12345 https://x")
+    assert "pass12345" not in out
+
+
+def test_curl_unquoted_comma_password_is_redacted_whole():
+    from hermes_tameru_plugin.handoff import _redact
+    out = _redact("curl -u user:pa,ss12345 https://x")
+    assert "ss12345" not in out and "pa,ss12345" not in out
+
+
+def test_json_array_neighbour_survives_authorization_redaction():
+    from hermes_tameru_plugin.handoff import _redact
+    out = _redact('data: ["Authorization: Bearer abcdef123456", "unrelated-value"]')
+    assert "abcdef123456" not in out and '"unrelated-value"]' in out
