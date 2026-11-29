@@ -236,6 +236,10 @@ def test_digest_proofs_are_redacted_and_the_next_instruction_survives():
     assert "abc123XYZ" not in late_quote_fragment and "https://api.example.test" in late_quote_fragment
     completed_fragment = _redact('curl -H"Authorization: "Bearer abc123XYZ" https://api.example.test')
     assert "abc123XYZ" not in completed_fragment and "https://api.example.test" in completed_fragment
+    yaml_neighbor = _redact('- "Authorization: Bearer abc123XYZ", "X-Test: keep"')
+    assert "abc123XYZ" not in yaml_neighbor and '"X-Test: keep"' in yaml_neighbor
+    markdown_boundary = _redact("`curl -H 'Authorization: Bearer abc123XYZ'` then Never delete")
+    assert markdown_boundary == "`curl -H 'Authorization: ***'` then Never delete"
 
 
 def test_handoff_command_exports_paths_without_putting_the_ledger_in_chat(tmp_path):

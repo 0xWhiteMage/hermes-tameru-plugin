@@ -67,7 +67,7 @@ def _delimited_end(text: str, start: int, delimiter: str) -> int | None:
 
 def _shell_word_start(text: str, index: int) -> int:
     start = index
-    while start > 0 and text[start - 1] not in " \t\r\n|&;()<>":
+    while start > 0 and text[start - 1] not in " \t\r\n|&;()<>,}])`":
         start -= 1
     return start
 
@@ -81,7 +81,7 @@ def _shell_word_end(text: str, start: int) -> int:
     pos = start
     end = start
     quote = None
-    breaks = set(" \t\r\n|&;()<>")
+    breaks = set(" \t\r\n|&;()<>,}])`")
     while pos < len(text):
         char = text[pos]
         if quote is None:
