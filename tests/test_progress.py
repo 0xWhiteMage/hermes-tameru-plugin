@@ -79,6 +79,12 @@ def test_the_bar_is_scaled_to_hermes_and_marks_where_tameru_starts():
     assert gauge_bar({"used": 500, "host_at": 100}, 10, ascii_only=True) == "#" * 10
 
 
+def test_the_bar_rejects_a_gauge_that_is_not_a_dict():
+    for bad in (None, 1, "x", [], [("used", 1)]):
+        with pytest.raises(TypeError, match="gauge must be dict"):
+            gauge_bar(bad)
+
+
 def test_the_ascii_view_is_pure_ascii_and_the_unicode_view_is_not():
     engine = _bound()
     snap = build_snapshot(engine)
