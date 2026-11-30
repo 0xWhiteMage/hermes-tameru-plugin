@@ -297,6 +297,15 @@ def test_quoted_credential_passphrases_are_redacted():
         assert 'correct horse battery' not in _redact(raw)
     shell_text = 'printf "password:"; ./restore-backups'
     assert _redact(shell_text) == shell_text
+    usage_json = '{"token_count": 123456, "text":"keep"}'
+    assert _redact(usage_json) == usage_json
+    shell_labels = (
+        'printf "pass"word": "; ./restore',
+        'printf pass"word"": "\n./restore "backup"',
+        'printf pa"ss"word": "; ./restore',
+    )
+    for raw in shell_labels:
+        assert _redact(raw) == raw
     oversized = _redact('password = "' + ('correct horse battery\n' * 700) + 'tail')
     assert 'correct horse battery' not in oversized and 'tail' not in oversized
 

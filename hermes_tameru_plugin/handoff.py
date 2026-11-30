@@ -58,6 +58,30 @@ _QUOTED_CREDENTIAL_START = re.compile(
     + r"((?:(?:\\?[\"']){2})*(?:\\?[\"'])?\s*[:=]\s*)(\\?[\"'])"
 )
 _QUOTED_CREDENTIAL_SCAN_CHARS = 16_384
+_CREDENTIAL_METADATA_SUFFIXES = ("_count", "_counts", "_usage", "_tokens")
+
+
+def _credential_metadata_key(key: str) -> bool:
+    """Token/secret words in measurement metadata are not credential keys."""
+    normalized = re.sub(r"[\\\"']", "", key).casefold()
+    return normalized.endswith(_CREDENTIAL_METADATA_SUFFIXES)
+
+
+def _shell_quote_closes_at(text: str, start: int, end: int) -> bool:
+    """Whether the quote at ``end - 1`` closes shell quoting scanned from ``start``."""
+    state = None
+    last_close = None
+    cursor = start
+    while cursor < end:
+        char = text[cursor]
+        if state is None:
+            if char in "\"'":
+                state = char
+        elif char == state and (state == "'" or _unescaped(text, cursor)):
+            state = None
+            last_close = cursor
+        cursor += 1
+    return last_close == end - 1
 
 
 _BEARER = re.compile(r"(?i)\b(bearer\s+)[A-Za-z0-9._~+/=-]{8,}")
@@ -557,9 +581,10 @@ def _redact_quoted_credential_assignments(text: str) -> str:
     for match in _QUOTED_CREDENTIAL_START.finditer(text):
         if match.start() < pos:
             continue
+        if _credential_metadata_key(match.group(1)):
+            continue
         opener = match.group(3)
         quote = opener[-1]
-        separator = match.group(2)
         # In text such as ``printf "password:"; command``, the quote after the colon is
         # closing the shell word, not opening a credential value. A quoted JSON key closes
         # before the colon, so it is not this shell shape even when the value starts with
@@ -568,14 +593,10 @@ def _redact_quoted_credential_assignments(text: str) -> str:
         before_key = match.start() - 1
         while before_key >= 0 and text[before_key] in " 	":
             before_key -= 1
-        key_was_quoted = bool(
-            separator.startswith(("\\\"", "\\'", "\"", "'"))
-            or "\"" in match.group(1) or "'" in match.group(1)
-        )
+        shell_word_start = before_key if before_key >= 0 and text[before_key] == quote else match.start()
         closes_outer_shell_word = bool(
             not opener.startswith("\\")
-            and not key_was_quoted
-            and before_key >= 0 and text[before_key] == quote
+            and _shell_quote_closes_at(text, shell_word_start, match.end())
         )
         if closes_outer_shell_word:
             continue
@@ -666,7 +687,11 @@ def _redact(text: str) -> str:
     except Exception:
         pass
     redacted = _redact_quoted_credential_assignments(redacted)
-    redacted = _CREDENTIAL_ASSIGNMENT.sub(lambda match: match.group(1) + match.group(2) + "***", redacted)
+    redacted = _CREDENTIAL_ASSIGNMENT.sub(
+        lambda match: match.group(0) if _credential_metadata_key(match.group(1))
+        else match.group(1) + match.group(2) + "***",
+        redacted,
+    )
     redacted = _BEARER.sub(lambda match: match.group(1) + "***", redacted)
     for index in range(len(protected) - 1, -1, -1):
         redacted = redacted.replace(f"TameruShield{index}", protected[index])
