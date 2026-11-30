@@ -26,7 +26,7 @@ from hermes_tameru_plugin.recovery import (
     session_lookup_factory,
 )
 from hermes_tameru_plugin.render import RenderStats, header_only, make_ref
-from engine_support import Chat, assert_wrapped_before_archive_pointer, make_engine, use_archive_commit
+from engine_support import Chat, assert_wrapped_before_archive_pointer, make_engine, observe_prune_archives, use_archive_commit
 from hermes_tameru_plugin.config import TameruSettings
 
 REF = "ab12cd34"
@@ -734,7 +734,8 @@ class TestDeferredExternalProvenance:
             indices.append(idx)
         messages = chat.finish()
         before = copy.deepcopy(messages)
-        pruned, count = engine.prune_tool_results_only(messages, 10**6)
+        with observe_prune_archives() as host_archives:
+            pruned, count = engine.prune_tool_results_only(messages, 10**6)
         assert pruned is not messages and count > 0
         rows = [pruned[i] for i in indices]
         own_refs = []
@@ -742,7 +743,7 @@ class TestDeferredExternalProvenance:
             header = parse_header(row["content"])
             assert header is not None and header["rung"] == "errors"
             body = row["content"].split("\n", 1)[1]
-            assert_wrapped_before_archive_pointer(body)
+            assert_wrapped_before_archive_pointer(body, host_archives)
             assert tag in body
             own_refs.append(header["ref"])
         assert engine._store.peek(own_refs[0]) is None
