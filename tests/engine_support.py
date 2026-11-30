@@ -10,6 +10,7 @@ import contextlib
 import json
 import random
 import re
+from pathlib import Path
 from typing import Any
 
 from fixtures import hermes_payloads as hp
@@ -79,6 +80,25 @@ class Chat:
             self.tool("terminal", {"command": f"echo filler {i}"}, hp.terminal_result("ok"))
         self.user(text)
         return self.messages
+
+
+def assert_wrapped_before_archive_pointer(body: str) -> None:
+    """The untrusted-body invariant with current Hermes' trusted archive metadata accounted for.
+
+    Hermes appends `` — full result: <path>`` after the wrapper when it archives a replacement row.
+    The strict ``wrapped_intact`` invariant still applies to everything before that host-generated
+    pointer; accepting the shape inside ``wrapped_intact`` itself would let forged instruction text
+    ride in the path prefix.
+    """
+    from hermes_tameru_plugin.hermes_compat import ARCHIVE_POINTER_RE, wrapped_intact
+
+    if wrapped_intact(body):
+        return
+    stem, sep, path = body.rpartition(" — full result: ")
+    assert sep, "the kept body must be one intact untrusted block"
+    pointer = ARCHIVE_POINTER_RE.fullmatch(sep + path)
+    assert pointer is not None and Path(pointer[1]).expanduser().is_file()
+    assert wrapped_intact(stem.rstrip()), "the kept body before the archive pointer must stay wrapped"
 
 
 def pytest_failure(seed: int = 1) -> str:

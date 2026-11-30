@@ -17,7 +17,7 @@ import sys
 import threading
 
 import pytest
-from engine_support import Chat, demote, make_engine
+from engine_support import Chat, assert_wrapped_before_archive_pointer, demote, make_engine
 
 from hermes_tameru_plugin.config import TameruSettings
 from hermes_tameru_plugin.hermes_compat import (
@@ -132,7 +132,7 @@ def test_every_rung_of_a_web_row_that_has_a_body_has_an_intact_block(tool: str) 
     header = parse_header(row)
     assert header is not None
     if "\n" in row:
-        assert wrapped_intact(row.split("\n", 1)[1]), row
+        assert_wrapped_before_archive_pointer(row.split("\n", 1)[1])
 
 
 # ---- the ledger does not carry a stranger's lines into the summary -----------------------------------
