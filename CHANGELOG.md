@@ -10,7 +10,7 @@ All notable changes to this project are documented here. The format follows
 - **Shadow posture evaluation.** `tests/eval/shadow_select.py` replays adaptive and fixed posture candidates as isolated end-to-end branches and writes conservative per-scenario/window recommendations. It is evidence-only in this stage: production policy is unchanged and no recommendation is applied automatically.
 
 ### Changed
-- **The vendored engine tracks the current 1.10.0-line source at `f22e432`.** Since the `v0.1.0` tag (`d37fd43`, the engine release commit) the copy has picked up the post-release pin/ANSI alignment fixes, huge-input sampling hardening, dense-log performance work, structured-retention fixes and the exact linear outcome scan hardening. The plugin version is unchanged because this line has not been released; `/tameru stats` continues to report engine `1.10.0` plus the vendored commit.
+- **The vendored engine tracks the current 1.10.0-line source at `452e82f`.** Since the `v0.1.0` tag (`d37fd43`, the engine release commit) the copy has picked up the post-release pin/ANSI alignment fixes, huge-input sampling hardening, dense-log performance work, structured-retention fixes and the exact linear outcome scan hardening. The plugin version is unchanged because this line has not been released; `/tameru stats` continues to report engine `1.10.0` plus the vendored commit.
 
 ### Fixed
 - **`usable_query` rejects wrong argument types with `TypeError`.** A non-string `text` used to crash on `.casefold()` with `AttributeError`, and a non-iterable `parts` or a non-string element inside it crashed inside the engine; all are now rejected at the entry naming the expected type.
