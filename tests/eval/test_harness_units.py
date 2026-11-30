@@ -684,6 +684,10 @@ def test_replay_archive_isolation_restores_prior_files_and_bounds_deletion(tmp_p
 
     monkeypatch.setenv("TAMERU_EVAL_KEEP_HERMES_HOME", "1")
     with _isolated_replay_pruned_archives():
+        pass  # a retained home with no archive writes gets no empty hold directory
+    assert not list(archive_dir.glob(".replay-held-*"))
+    assert prior.read_text() == "prior"
+    with _isolated_replay_pruned_archives():
         kept = archive_dir / "replay-session_kept.json"
         kept.write_text("kept", encoding="utf-8")
     assert not kept.exists()

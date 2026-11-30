@@ -941,6 +941,8 @@ def _isolated_replay_pruned_archives():
     finally:
         if not preserve_run:
             shutil.rmtree(hold, ignore_errors=True)
+        elif hold.exists() and not any(hold.iterdir()):
+            hold.rmdir()
 
 
 def run_session(
