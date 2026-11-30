@@ -798,11 +798,15 @@ def _redact(text: str) -> str:
     for index in range(len(protected) - 1, -1, -1):
         redacted = redacted.replace(f"TameruShield{index}", protected[index])
     if usage_protected:
-        redacted = re.sub(
-            r"TameruUsage([0-9]+)",
-            lambda match: usage_protected[int(match.group(1))] if int(match.group(1)) < len(usage_protected) else match.group(0),
-            redacted,
-        )
+        count = str(len(usage_protected))
+
+        def restore_usage(match: re.Match[str]) -> str:
+            digits = match.group(1)
+            if len(digits) < len(count) or len(digits) == len(count) and digits < count:
+                return usage_protected[int(digits)]
+            return match.group(0)
+
+        redacted = re.sub(r"TameruUsage([0-9]+)", restore_usage, redacted)
     return redacted
 
 

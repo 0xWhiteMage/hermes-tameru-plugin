@@ -310,6 +310,11 @@ def test_quoted_credential_passphrases_are_redacted():
     assert _redact('token_limits: 128000') == 'token_limits: 128000'
     assert _redact('{"prompt_tokens": 1.2e+06}') == '{"prompt_tokens": 1.2e+06}'
     assert _redact('token_count: 128_000') == 'token_count: 128_000'
+    huge = "TameruUsage" + "9" * 5000
+    literal = f"token_count=123456\n{huge}"
+    literal_out = _redact(literal)
+    assert "token_count=123456" in literal_out and huge in literal_out
+
     compact_serialized = r'{\"token_count\":123456,\"password\":\"correcthorse\"}'
     assert 'correcthorse' not in _redact(compact_serialized) and r'\"token_count\":123456' in _redact(compact_serialized)
     long_compact = ','.join('token_count=123456' for _ in range(200)) + ',password=correcthorse'
