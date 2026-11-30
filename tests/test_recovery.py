@@ -33,6 +33,7 @@ from hermes_tameru_plugin.recovery import (
 )
 from hermes_tameru_plugin.render import RenderStats, header_only, make_ref
 from engine_support import Chat, assert_wrapped_before_archive_pointer, make_engine, observe_prune_archives, use_archive_commit
+from persistence_support import RealSession
 from hermes_tameru_plugin.config import TameruSettings
 
 REF = "ab12cd34"
@@ -788,9 +789,7 @@ def test_expand_recovers_a_pruned_original_through_the_lookup():
 # ---- the session-archive lookup (real SessionDB) -----------------------------------------------
 @pytest.fixture
 def session_db(tmp_path):
-    from hermes_state import SessionDB
-
-    db = SessionDB(tmp_path / "state.db")
+    db = RealSession(tmp_path / "state.db")
     db.create_session("sess-1", "cli")
     yield db
     db.close()
@@ -799,13 +798,13 @@ def session_db(tmp_path):
 def _flush_a_tool_turn(db, original: str) -> dict:
     """Persist ``user, assistant(tool call), tool`` and return the live tool message."""
     db.append_message("sess-1", "user", "run the job")
-    db.append_messages_batch("sess-1", [
+    db.append_rows("sess-1", [
         {"role": "assistant", "content": "", "tool_calls": [
             {"id": "call_1", "type": "function", "function": {"name": "terminal", "arguments": "{}"}},
         ]},
         {"role": "tool", "content": original, "tool_name": "terminal", "tool_call_id": "call_1"},
     ])
-    return db.get_messages_as_conversation("sess-1")[-1]
+    return db.conversation("sess-1")[-1]
 
 
 @pytest.mark.real_hermes
@@ -815,44 +814,42 @@ def test_a_real_session_db_hands_back_the_original_after_compaction(session_db):
     assert tool.get("_tool_call_uid") and tool.get("message_uid"), "Hermes stamps both identities"
     ref = make_ref(tool, original)
 
-    rows = session_db.get_messages("sess-1", include_compacted=True)
+    rows = session_db.wire_rows("sess-1", include_compacted=True)
     assert "tool_call_uid" in rows[-1] and "_tool_call_uid" not in rows[-1], "the column has no underscore"
 
     # Hermes commits the prune: the original row is archived, the rendered row becomes the live one.
-    conversation = session_db.get_messages_as_conversation("sess-1")
+    conversation = session_db.conversation("sess-1")
     pruned = header_only("[terminal] ran job -> exit 1", stats(), ref)
     conversation[-1] = {**conversation[-1], "content": pruned}
-    session_db.archive_and_compact(
-        "sess-1", conversation, watermark=session_db.get_active_message_watermark("sess-1"),
+    session_db.compact(
+        "sess-1", conversation, watermark=session_db.active_watermark("sess-1"),
     )
-    active = session_db.get_messages("sess-1")
+    active = session_db.wire_rows("sess-1")
     assert active[-1]["content"] == pruned, "the live history now holds the render"
 
-    lookup = session_lookup_factory(session_db, "sess-1", make_ref)
+    lookup = session_lookup_factory(session_db.db, "sess-1", make_ref)
     assert lookup(ref) == original
     out = json.loads(expand(
         OriginalStore(10, 10**6), {"ref": ref, "start_line": 200}, session_lookup=lookup, session_id="sess-1",
     ))
     assert out["content"] == "row 200: FAILED hard" and out["total_lines"] == 200
-    assert session_lookup_factory(session_db, "sess-1", make_ref)("00000000") is None
-    assert session_lookup_factory(session_db, "another-session", make_ref)(ref) is None
+    assert session_lookup_factory(session_db.db, "sess-1", make_ref)("00000000") is None
+    assert session_lookup_factory(session_db.db, "another-session", make_ref)(ref) is None
 
 
 @pytest.mark.real_hermes
 def test_a_reopened_session_db_still_resolves_the_ref(tmp_path):
-    from hermes_state import SessionDB
-
-    path = tmp_path / "resume.db"
-    db = SessionDB(path)
+    path = tmp_path / "state.db"
+    db = RealSession(path)
     db.create_session("sess-1", "cli")
     original = "resume me " * 50
     tool = _flush_a_tool_turn(db, original)
     ref = make_ref(tool, original)
     db.close()
 
-    reopened = SessionDB(path)               # a new process: no store, same archive
+    reopened = RealSession(path)               # a new process: no store, same archive
     try:
-        assert session_lookup_factory(reopened, "sess-1", make_ref)(ref) == original
+        assert session_lookup_factory(reopened.db, "sess-1", make_ref)(ref) == original
     finally:
         reopened.close()
 
