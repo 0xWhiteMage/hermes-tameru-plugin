@@ -1876,6 +1876,7 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
     @staticmethod
     def _body_row(
         parent_line: str, pl: HermesPayload, ref: str, rung: str, body: str,
+        row_limit: int | None = None,
     ) -> str:
         marker = marker_artifact_re()
         kept = sum(1 for text in _LINE_BREAK_RE.split(body) if not marker.search(text))
@@ -1883,8 +1884,16 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
             kept, _line_count(pl.inner), len(body), len(pl.inner),
             omitted_categories(pl.inner, body), rung,
         )
-        return render(parent_line, stats, ref, meta_line=meta_line(pl.meta), body=body,
-                      external=has_untrusted_wrapper(pl.inner))
+        rendered = render(parent_line, stats, ref, meta_line=meta_line(pl.meta), body=body,
+                          external=has_untrusted_wrapper(pl.inner))
+        if row_limit is not None and len(rendered) > row_limit:
+            header_len = len(rendered.split("\n", 1)[0])
+            rendered = render(
+                parent_line, stats, ref, meta_line=meta_line(pl.meta), body=body,
+                external=has_untrusted_wrapper(pl.inner),
+                max_len=max(1, header_len - (len(rendered) - row_limit)),
+            )
+        return rendered
 
     def _extract_row(
         self, parent_line: str, pl: HermesPayload, ref: str, query: list[str], hint: str | None,
@@ -1901,11 +1910,11 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
         # A fail-open at the savings floor is a verdict on THIS compression, not on tighter
         # ones: the forced-budget retries below compress further, so their savings and risk
         # are re-judged on their own merits.
-        rendered = self._body_row(parent_line, pl, ref, "extract", out.text)
+        rendered = self._body_row(parent_line, pl, ref, "extract", out.text, row_limit=limit)
         if acceptable and len(rendered) <= limit:
             return rendered
         if out.screened:
-            withheld = self._body_row(parent_line, pl, ref, "extract", _SCREENED_WITHHELD)
+            withheld = self._body_row(parent_line, pl, ref, "extract", _SCREENED_WITHHELD, row_limit=limit)
             return withheld if len(withheld) <= limit else _SCREENED_DECLINE
         room = limit - (len(rendered) - len(out.text))
         if room <= 0:
@@ -1925,7 +1934,7 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
                 return None
             if evidence and not any(line in out.text for line in evidence):
                 return None
-            rendered = self._body_row(parent_line, pl, ref, "extract", out.text)
+            rendered = self._body_row(parent_line, pl, ref, "extract", out.text, row_limit=limit)
             if len(rendered) <= limit:
                 return rendered
             ratio = max(0.05, ratio * min(0.9, limit / len(rendered)) * 0.9)
@@ -1961,7 +1970,7 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
                     )
                 except Exception:
                     return None
-                rendered = self._body_row(parent_line, pl, ref, "brief", body)
+                rendered = self._body_row(parent_line, pl, ref, "brief", body, row_limit=limit)
                 if len(rendered) <= limit:
                     break
                 # Whole lines: a budget a few chars lower can give the same body, so cut below the body.
