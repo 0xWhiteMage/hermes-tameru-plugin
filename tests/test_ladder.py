@@ -90,6 +90,49 @@ def test_host_entrypoint_bounds_a_screened_replacement_to_the_host_limit(monkeyp
     assert "x" * 100 not in row
 
 
+def test_host_entrypoint_screened_withholding_boundary_is_exact(monkeypatch):
+    """The smallest fitting host budget commits; one character below it declines safely."""
+    from hermes_tameru_plugin import engine as engine_module
+
+    def fake_compress(*args, **kwargs):
+        return SimpleNamespace(
+            compressed_text="x" * 1000, fail_open=True,
+            compression_risk="high", screened=True,
+        )
+
+    monkeypatch.setattr(engine_module, "compress_context", fake_compress)
+
+    def attempt(limit: int):
+        settings = TameruSettings(
+            small_window_threshold_tokens=0, policy_mode="legacy", max_extract_chars=limit,
+        )
+        engine, msgs, idx = _one(
+            TASK_NAMING_THE_TEST, "terminal", {"command": "pytest -q"}, pytest_failure(),
+            settings=settings,
+        )
+        changed, out = demote(engine, msgs, idx)
+        return changed, out[idx]["content"], msgs[idx]["content"]
+
+    changed, probe, _original = attempt(240)
+    assert changed and _rung(probe) == "extract"
+    low, high = 1, 240
+    while low < high:
+        middle = (low + high) // 2
+        if attempt(middle)[0]:
+            high = middle
+        else:
+            low = middle + 1
+    smallest = low
+
+    changed, row, _original = attempt(smallest)
+    assert changed and len(row) <= smallest
+    assert "[§] (flagged block withheld)" in row
+    assert "x" * 100 not in row
+
+    changed, row, original = attempt(smallest - 1)
+    assert not changed and row == original
+
+
 def test_host_entrypoint_declines_when_even_screened_withholding_cannot_fit(monkeypatch):
     from hermes_tameru_plugin import engine as engine_module
 
