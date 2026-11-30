@@ -797,8 +797,12 @@ def _redact(text: str) -> str:
     redacted = _BEARER.sub(lambda match: match.group(1) + "***", redacted)
     for index in range(len(protected) - 1, -1, -1):
         redacted = redacted.replace(f"TameruShield{index}", protected[index])
-    for index in range(len(usage_protected) - 1, -1, -1):
-        redacted = redacted.replace(f"TameruUsage{index}", usage_protected[index])
+    if usage_protected:
+        redacted = re.sub(
+            r"TameruUsage([0-9]+)",
+            lambda match: usage_protected[int(match.group(1))] if int(match.group(1)) < len(usage_protected) else match.group(0),
+            redacted,
+        )
     return redacted
 
 
