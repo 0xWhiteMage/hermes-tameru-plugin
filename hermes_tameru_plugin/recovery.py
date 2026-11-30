@@ -23,6 +23,7 @@ import re
 import subprocess
 import sys
 import threading
+import time
 from collections import OrderedDict
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -103,19 +104,60 @@ _NESTED_QUANTIFIER_RE = re.compile(r"[)][*+]|[)][{]\d*,?\d*[}]")   # fallback wh
 _TERMINATOR_RE = re.compile(r"(\r\n|\r|\n)")   # the same line breaks ``render`` counts lines by
 
 
-def _line_count(text: str) -> int:
+class _RecoveryTimeout(Exception):
+    """The end-to-end recovery budget ran out."""
+
+
+class _Deadline:
+    """Shared wall-clock budget for one recovery call."""
+
+    def __init__(self, timeout: float) -> None:
+        self.timeout = timeout
+        self.at = time.monotonic() + timeout
+
+    def remaining(self) -> float:
+        return self.at - time.monotonic()
+
+    def expired(self) -> bool:
+        return self.remaining() <= 0
+
+    def check(self) -> None:
+        if self.expired():
+            raise _RecoveryTimeout
+
+
+def _operation_timeout_message(timeout: float) -> str:
+    return (
+        f"recovery timed out after {timeout:g} s before the original could be returned; "
+        "narrow the line range or simplify grep"
+    )
+
+
+def _line_count(text: str, deadline: _Deadline | None = None) -> int:
     """Lines in ``text`` under ``_TERMINATOR_RE`` without materializing them."""
-    return text.count("\n") + text.count("\r") - text.count("\r\n") + 1
+    if deadline is None:
+        return text.count("\n") + text.count("\r") - text.count("\r\n") + 1
+    count = 0
+    for match in _TERMINATOR_RE.finditer(text):
+        count += 1
+        if count % 64 == 0:
+            deadline.check()
+    deadline.check()
+    return count + 1
 
 
-def _iter_lines(text: str):
+def _iter_lines(text: str, deadline: _Deadline | None = None):
     """Yield ``(1-based number, line text, original line break)`` lazily."""
     pos = 0
     number = 1
     for match in _TERMINATOR_RE.finditer(text):
+        if deadline is not None and number % 64 == 0:
+            deadline.check()
         yield number, text[pos:match.start()], match.group(0)
         pos = match.end()
         number += 1
+    if deadline is not None:
+        deadline.check()
     yield number, text[pos:], ""
 
 
@@ -157,7 +199,7 @@ def _grep_timeout_message(timeout: float) -> str:
 
 
 def _grep_hits(
-    pattern: re.Pattern[str], texts, timeout: float,
+    pattern: re.Pattern[str], texts, timeout: float, deadline: _Deadline | None = None,
 ) -> tuple[list[int] | None, str]:
     """Indexes of ``texts`` that ``pattern`` matches: ``(hits, "")``, or ``(None, error)`` when the search ran past
     ``timeout`` seconds (the child is killed) or the child could not run. ``texts`` may be a lazy iterable. A nonlinear
@@ -168,6 +210,8 @@ def _grep_hits(
     if _linear_pattern(pattern.pattern):
         hits = []
         for i, text in enumerate(texts):
+            if deadline is not None and i % 64 == 0:
+                deadline.check()
             if pattern.search(text) and len(hits) < hit_limit:
                 hits.append(i)
         return hits, ""
@@ -179,8 +223,12 @@ def _grep_hits(
         first = next(iterator)
     except StopIteration:
         return [], ""
-    # Pulling the first searchable line happens before the child and its timer start. A narrow range late in a dense
-    # original therefore pays its seek cost once, instead of spending the regex timeout while the child is still waiting.
+    # Pulling the first searchable line happens before the child starts. Its cost still comes out of the shared deadline.
+    if deadline is not None:
+        deadline.check()
+    child_timeout = timeout if deadline is None else min(timeout, max(0.0, deadline.remaining()))
+    if child_timeout <= 0:
+        return None, _operation_timeout_message(timeout)
     try:
         proc = subprocess.Popen(
             [sys.executable, "-I", "-S", "-c", _GREP_CHILD], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -226,13 +274,20 @@ def _grep_hits(
     reader.start()
     timed_out = False
     try:
-        proc.wait(timeout=timeout)
+        proc.wait(timeout=child_timeout)
     except subprocess.TimeoutExpired:
         timed_out = True
         proc.kill()
         proc.wait()
-    writer.join(1)
-    reader.join(1)
+    if timed_out and proc.stdin is not None:
+        try:
+            proc.stdin.close()       # unblock a writer still waiting on the pipe after the kill
+        except Exception:
+            pass
+    writer.join(0.1)
+    reader.join(0.1)
+    if deadline is not None and deadline.expired():
+        return None, _operation_timeout_message(timeout)
     if timed_out:
         return None, _grep_timeout_message(timeout)
     if write_errors or read_errors or proc.returncode != 0:
@@ -490,12 +545,15 @@ def expand(
     raises. The answer for a web, browser or MCP result (the store knows the tool; an archived one is
     told by Hermes' wrapper at the start of its text) is wrapped whole as untrusted data, like the result was.
 
-    A ``grep`` with any repeat or alternation runs in a child process killed after ``grep_timeout`` seconds (an
-    error asks the model to simplify the pattern); each line is searched in its first ``grep_line_chars`` chars
-    (``lines_capped`` counts the lines that were longer).
+    The whole read is bounded by ``grep_timeout`` seconds end to end. A ``grep`` with any repeat or alternation runs in
+    a child process killed inside that budget (an error asks the model to simplify the pattern); each line is searched in
+    its first ``grep_line_chars`` chars (``lines_capped`` counts the lines that were longer).
     """
     try:
-        return _expand(store, args, session_lookup, session_id, grep_timeout, grep_line_chars)
+        deadline = _Deadline(grep_timeout)
+        return _expand(store, args, session_lookup, session_id, grep_timeout, grep_line_chars, deadline)
+    except _RecoveryTimeout:
+        return _error(_operation_timeout_message(grep_timeout))
     except Exception as exc:  # a tool call must always answer with JSON
         return _error(f"tameru_read_original failed: {type(exc).__name__}: {exc}")
 
@@ -586,6 +644,7 @@ def lookup_original(
 def _expand(
     store: OriginalStore, args: Any, session_lookup: Callable[[str], str | None] | None,
     session_id: str, grep_timeout: float = DEFAULT_GREP_TIMEOUT, grep_line_chars: int = DEFAULT_GREP_LINE_CHARS,
+    deadline: _Deadline | None = None,
 ) -> str:
     if isinstance(args, str):
         try:
@@ -623,6 +682,8 @@ def _expand(
     if _source == SECRET_SOURCE:
         return _error("That output held a credential, so Tameru does not keep or show it. "
                       "Re-run the command if you need it again.")
+    if deadline is not None:
+        deadline.check()
     original = entry.text if entry is not None else None
     tool = entry.tool if entry is not None else ""
     if original is None:
@@ -631,7 +692,7 @@ def _expand(
             hint=_MISS_HINT.format(session_id=session_id or "<id>"),
         )
 
-    total = _line_count(original)
+    total = _line_count(original, deadline)
     first = first or 1
     last = min(last or total, total)
     if first > total:
@@ -645,7 +706,7 @@ def _expand(
 
         def scan_lines():
             nonlocal capped
-            for n, line, _break in _iter_lines(original):
+            for n, line, _break in _iter_lines(original, deadline):
                 if n > last:
                     break
                 if n < first:
@@ -653,7 +714,7 @@ def _expand(
                 capped += int(len(line) > cap)
                 yield line[:cap]
 
-        hits, failure = _grep_hits(pattern, scan_lines(), grep_timeout)
+        hits, failure = _grep_hits(pattern, scan_lines(), grep_timeout, deadline)
         if hits is None:
             return _error(failure)
     else:
@@ -666,7 +727,7 @@ def _expand(
     if pattern is None or hits:
         stop = last if pattern is None else first + hits[-1]
         hit_index = 0
-        for n, text, line_break in _iter_lines(original):
+        for n, text, line_break in _iter_lines(original, deadline):
             if n > stop:
                 break
             if pattern is None:

@@ -336,6 +336,35 @@ def test_grep_uses_one_streaming_child(monkeypatch):
     assert out["matched_lines"] and len(popens) == 1
 
 
+def test_expand_deadline_bounds_dense_line_scanning_and_returns_promptly():
+    text = "\n" * 200_000 + "needle"
+    started = time.monotonic()
+    out = json.loads(expand(
+        stocked(text), {"ref": REF, "start_line": 199_999, "end_line": 200_001}, grep_timeout=0.01,
+    ))
+    elapsed = time.monotonic() - started
+    assert "timed out" in out["error"] and "needle" not in json.dumps(out)
+    assert elapsed < 1.0
+
+
+def test_expand_deadline_stops_and_reaps_the_grep_child(monkeypatch):
+    text = "\n" * 200_000 + "needle"
+    popens = []
+    real_popen = subprocess.Popen
+
+    def counting_popen(*args, **kwargs):
+        proc = real_popen(*args, **kwargs)
+        popens.append(proc)
+        return proc
+
+    monkeypatch.setattr(subprocess, "Popen", counting_popen)
+    started = time.monotonic()
+    out = json.loads(expand(stocked(text), {"ref": REF, "grep": "x*"}, grep_timeout=0.2))
+    elapsed = time.monotonic() - started
+    assert "timed out" in out["error"] and elapsed < 1.5
+    assert popens and all(proc.poll() is not None for proc in popens)
+
+
 def test_grep_timer_starts_after_the_lazy_scan_reaches_the_range():
     def slowly_reaches_text():
         time.sleep(0.1)

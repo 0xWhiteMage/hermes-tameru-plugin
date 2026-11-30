@@ -80,7 +80,7 @@ class TameruSettings:
     anchor_errors: bool = True                 # no usable query -> compress around the result's errors (engine anchor_errors)
     prose_brief: bool = True                  # no usable query on prose/docs -> extractive brief (engine prose_brief); original stays expandable
     expand_tool: bool = True
-    expand_grep_timeout: float = 2.0             # seconds a backtracking-capable tameru_expand grep may run (killed after)
+    expand_grep_timeout: float = 2.0             # seconds one tameru_expand read may take end to end (a grep child is killed within it)
     expand_grep_line_chars: int = 20_000         # chars of each line a tameru_expand grep scans
     store_max_entries: int = 512
     store_max_chars: int = 32_000_000
