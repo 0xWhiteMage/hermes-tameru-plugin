@@ -274,6 +274,10 @@ def test_quoted_credential_passphrases_are_redacted():
     assert multiline == 'password = "***"\nnext visible'
     triple = _redact('password = """correct horse battery"""\nnext visible')
     assert triple == 'password = """***"""\nnext visible'
+    serialized_escaped = _redact(r'{\"password\":\"correct \\\"horse\\\" battery\",\"next\":\"keep\"}')
+    assert 'horse' not in serialized_escaped and r'\"next\":\"keep\"' in serialized_escaped
+    shell_text = 'printf "password:"; ./restore-backups'
+    assert _redact(shell_text) == shell_text
     oversized = _redact('password = "' + ('correct horse battery\n' * 700) + 'tail')
     assert 'correct horse battery' not in oversized and 'tail' not in oversized
 

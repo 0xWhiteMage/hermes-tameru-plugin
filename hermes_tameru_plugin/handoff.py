@@ -544,6 +544,20 @@ def _redact_quoted_credential_assignments(text: str) -> str:
             continue
         opener = match.group(3)
         quote = opener[-1]
+        # In text such as ``printf "password:"; command``, the quote after the colon is
+        # closing the shell word, not opening a credential value. Require both shell-shape
+        # clues so an actual credential that happens to start with punctuation is still masked.
+        before_key = match.start() - 1
+        while before_key >= 0 and text[before_key] in " 	":
+            before_key -= 1
+        next_char = text[match.end()] if match.end() < len(text) else ""
+        closes_outer_shell_word = bool(
+            not opener.startswith("\\")
+            and before_key >= 0 and text[before_key] == quote
+            and (not next_char or next_char in " \t\r\n|&;()<>}])`")
+        )
+        if closes_outer_shell_word:
+            continue
         content_start = match.end()
         serialized = opener.startswith("\\")
         if not serialized and text.startswith(quote * 2, content_start):
@@ -558,7 +572,12 @@ def _redact_quoted_credential_assignments(text: str) -> str:
                 found = text.find(opener, probe, scan_end)
                 if found == -1:
                     break
-                if serialized or _unescaped(text, found):
+                # A quote inside serialized JSON content is encoded with additional
+                # backslashes (``\\\"``); only a backslash-quote pair not itself preceded
+                # by a backslash can be the serialized string's structural close. Missing
+                # such a close over-redacts, while mistaking a content quote for it leaks.
+                structural_serialized = serialized and (found == 0 or text[found - 1] != "\\")
+                if structural_serialized or (not serialized and _unescaped(text, found)):
                     close_start = found
                     close_end = found + len(opener)
                     break
