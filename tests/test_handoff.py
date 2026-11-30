@@ -306,6 +306,12 @@ def test_quoted_credential_passphrases_are_redacted():
     usage_yaml = 'cache_read_tokens: 123456\noutput_tokens: 789012'
     assert _redact(usage_yaml) == usage_yaml
     assert _redact('prompt_tokens = correcthorsebattery') == 'prompt_tokens = ***'
+    assert _redact('token_limit: 128000') == 'token_limit: 128000'
+    assert _redact('token_limits: 128000') == 'token_limits: 128000'
+    assert _redact('{"prompt_tokens": 1.2e+06}') == '{"prompt_tokens": 1.2e+06}'
+    assert _redact('token_count: 128_000') == 'token_count: 128_000'
+    compact_serialized = r'{\"token_count\":123456,\"password\":\"correcthorse\"}'
+    assert 'correcthorse' not in _redact(compact_serialized) and r'\"token_count\":123456' in _redact(compact_serialized)
     assert _redact('aws_secret_usage = correcthorsebattery') == 'aws_secret_usage = ***'
     assert 'correct horse battery' not in _redact('aws_secret_usage = "correct horse battery"')
     assert 'correct horse battery' not in _redact('api_token_count = "correct horse battery"')

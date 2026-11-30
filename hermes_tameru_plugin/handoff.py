@@ -60,7 +60,7 @@ _QUOTED_CREDENTIAL_START = re.compile(
 _QUOTED_CREDENTIAL_SCAN_CHARS = 16_384
 _USAGE_METRIC_KEYS = {
     "token_count", "input_tokens", "output_tokens", "total_tokens", "cache_read_tokens",
-    "cache_write_tokens", "prompt_tokens", "completion_tokens", "max_tokens",
+    "cache_write_tokens", "prompt_tokens", "completion_tokens", "max_tokens", "token_limit", "token_limits",
 }
 
 
@@ -69,17 +69,27 @@ def _usage_metric_key(key: str) -> bool:
     return normalized in _USAGE_METRIC_KEYS
 
 
-def _typed_usage_metric(match: re.Match[str]) -> bool:
-    """Only explicitly recognized numeric token-usage fields are exempt; lookalike credential keys are not."""
+_USAGE_NUMBER = re.compile(r"-?(?:[0-9][0-9_]*(?:\.[0-9][0-9_]*)?|\.[0-9][0-9_]*)(?:[eE][+-]?[0-9]+)?")
+
+
+def _usage_number_length(match: re.Match[str]) -> int | None:
+    """Length of the numeric prefix when this is an explicitly recognized typed usage field."""
     if not _usage_metric_key(match.group(1)) or match.group(3):
-        return False
-    value = match.group(0)[len(match.group(1) + match.group(2)):].rstrip(",}];")
-    return re.fullmatch(r"-?[0-9]+(?:\.[0-9]+)?", value) is not None
+        return None
+    value = match.group(0)[len(match.group(1) + match.group(2)):]
+    number = _USAGE_NUMBER.match(value)
+    if number is None:
+        return None
+    end = number.end()
+    return end if end == len(value) or value[end] in ",}];" else None
 
 
 def _mask_credential_assignment(match: re.Match[str]) -> str:
-    if _typed_usage_metric(match):
-        return match.group(0)
+    usage_len = _usage_number_length(match)
+    if usage_len is not None:
+        offset = len(match.group(1) + match.group(2)) + usage_len
+        rest = match.group(0)[offset:]
+        return match.group(0)[:offset] + (_redact(rest) if rest else "")
     masked = match.group(1) + match.group(2) + "***"
     if match.group(2).startswith(("\\\"", "\\'", "\"", "'")):
         suffix_len = len(match.group(0)) - len(match.group(0).rstrip(",}];"))
