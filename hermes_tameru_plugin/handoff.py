@@ -84,6 +84,23 @@ def _usage_number_length(match: re.Match[str]) -> int | None:
     return end if end == len(value) or value[end] in ",}];" else None
 
 
+_USAGE_ASSIGNMENT = re.compile(
+    r"(?i)\b(" + "|".join(_quote_split_word(key) for key in sorted(_USAGE_METRIC_KEYS, key=len, reverse=True))
+    + r")((?:(?:\\?[\"']){2})*(?:\\?[\"'])?\s*[:=]\s*)(" + _USAGE_NUMBER.pattern + r")(?=[,}\];\s]|$)"
+)
+
+
+def _protect_usage_assignments(text: str) -> tuple[str, list[str]]:
+    """Hide exact numeric usage assignments from the broader host redactor, then restore them verbatim."""
+    protected: list[str] = []
+
+    def protect(match: re.Match[str]) -> str:
+        protected.append(match.group(1))
+        return f"TameruUsage{len(protected) - 1}" + match.group(2) + match.group(3)
+
+    return _USAGE_ASSIGNMENT.sub(protect, text), protected
+
+
 def _mask_credential_assignment_plain(match: re.Match[str]) -> str:
     masked = match.group(1) + match.group(2) + "***"
     if match.group(2).startswith(("\\\"", "\\'", "\"", "'")):
@@ -93,16 +110,32 @@ def _mask_credential_assignment_plain(match: re.Match[str]) -> str:
     return masked
 
 
-def _mask_credential_assignment(match: re.Match[str], depth: int = 0) -> str:
+def _redact_assignment_tail(text: str) -> str:
+    """Redact assignments in compact text iteratively, preserving each typed usage number without recursion."""
+    parts: list[str] = []
+    pos = 0
+    while True:
+        match = _CREDENTIAL_ASSIGNMENT.search(text, pos)
+        if match is None:
+            parts.append(text[pos:])
+            return "".join(parts)
+        parts.append(text[pos:match.start()])
+        usage_len = _usage_number_length(match)
+        if usage_len is None:
+            parts.append(_mask_credential_assignment_plain(match))
+            pos = match.end()
+            continue
+        end = match.start() + len(match.group(1) + match.group(2)) + usage_len
+        parts.append(text[match.start():end])
+        pos = end
+
+
+def _mask_credential_assignment(match: re.Match[str]) -> str:
     usage_len = _usage_number_length(match)
     if usage_len is not None:
         offset = len(match.group(1) + match.group(2)) + usage_len
         rest = match.group(0)[offset:]
-        if not rest:
-            return match.group(0)
-        if depth >= 16:
-            return match.group(0)[:offset] + _CREDENTIAL_ASSIGNMENT.sub(_mask_credential_assignment_plain, rest)
-        return match.group(0)[:offset] + _redact(rest, _depth=depth + 1)
+        return match.group(0)[:offset] + (_redact_assignment_tail(rest) if rest else "")
     return _mask_credential_assignment_plain(match)
 
 
@@ -740,7 +773,7 @@ def _redact_quoted_credential_assignments(text: str) -> str:
     return "".join(parts)
 
 
-def _redact(text: str, _depth: int = 0) -> str:
+def _redact(text: str) -> str:
     # Mask authorization credentials first, then hide every authorization-shaped word while the
     # broader host redactor runs. Hermes intentionally treats those words as secret keys, but it
     # cannot tell a header apart from prose such as "reauthorization:"; restoring placeholders
@@ -754,15 +787,18 @@ def _redact(text: str, _depth: int = 0) -> str:
         return f"TameruShield{len(protected) - 1}"
 
     redacted = _AUTH_WORD.sub(protect, redacted)
+    redacted, usage_protected = _protect_usage_assignments(redacted)
     try:
         redacted = redact_compaction_text(redacted)
     except Exception:
         pass
     redacted = _redact_quoted_credential_assignments(redacted)
-    redacted = _CREDENTIAL_ASSIGNMENT.sub(lambda match: _mask_credential_assignment(match, _depth), redacted)
+    redacted = _CREDENTIAL_ASSIGNMENT.sub(_mask_credential_assignment, redacted)
     redacted = _BEARER.sub(lambda match: match.group(1) + "***", redacted)
     for index in range(len(protected) - 1, -1, -1):
         redacted = redacted.replace(f"TameruShield{index}", protected[index])
+    for index in range(len(usage_protected) - 1, -1, -1):
+        redacted = redacted.replace(f"TameruUsage{index}", usage_protected[index])
     return redacted
 
 

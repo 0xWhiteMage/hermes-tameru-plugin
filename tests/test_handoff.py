@@ -313,7 +313,9 @@ def test_quoted_credential_passphrases_are_redacted():
     compact_serialized = r'{\"token_count\":123456,\"password\":\"correcthorse\"}'
     assert 'correcthorse' not in _redact(compact_serialized) and r'\"token_count\":123456' in _redact(compact_serialized)
     long_compact = ','.join('token_count=123456' for _ in range(200)) + ',password=correcthorse'
-    assert 'correcthorse' not in _redact(long_compact)
+    redacted_long = _redact(long_compact)
+    assert redacted_long.count('token_count=123456') == 200
+    assert 'correcthorse' not in redacted_long and 'password=***' in redacted_long
     assert _redact('aws_secret_usage = correcthorsebattery') == 'aws_secret_usage = ***'
     assert 'correct horse battery' not in _redact('aws_secret_usage = "correct horse battery"')
     assert 'correct horse battery' not in _redact('api_token_count = "correct horse battery"')
