@@ -138,6 +138,7 @@ class PinState:
         """What ``migrate_held`` would keep, without changing anything."""
         trial = PinState()
         migrated = 0
+        migrated_items: list[str] = []
         dropped = 0
         active = set(self.items)
         order = self._order or [("active", text) for text in self.items] + [("held", index) for index in range(len(self.held))]
@@ -154,16 +155,20 @@ class PinState:
                 continue
             held_done.add(key)
             try:
-                trial.add(_without_hidden(self.held[key]))
+                visible = _without_hidden(self.held[key])
+                trial.add(visible)
                 migrated += 1
+                migrated_items.append(clean_pin(visible))
             except PolicyError:
                 dropped += 1
         for index, text in enumerate(self.held):
             if index in held_done:
                 continue
             try:
-                trial.add(_without_hidden(text))
+                visible = _without_hidden(text)
+                trial.add(visible)
                 migrated += 1
+                migrated_items.append(clean_pin(visible))
             except PolicyError:
                 dropped += 1
         for text in self.items:
@@ -172,7 +177,7 @@ class PinState:
                     trial.add(text)
                 except PolicyError:
                     pass
-        return {"items": list(trial.items), "migrated": migrated, "dropped": dropped, "held": len(self.held)}
+        return {"items": list(trial.items), "migrated": migrated, "migrated_items": migrated_items, "dropped": dropped, "held": len(self.held)}
 
     def migrate_held(self) -> dict[str, Any]:
         """Apply the explicit hidden-text migration chosen by the user and return what changed."""

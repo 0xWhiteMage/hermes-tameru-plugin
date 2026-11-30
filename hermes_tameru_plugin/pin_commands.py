@@ -33,9 +33,10 @@ def pin_command(verb: str, engine, parts, *, session_id, lifecycle_id, json_mode
                 raise PolicyError("No saved pins are waiting for a migration decision.")
             if action == "migrate":
                 plan = engine._pins.migration_plan()
+                proposed = "".join(f"\n  {index}. {text}" for index, text in enumerate(plan["migrated_items"], 1))
                 outcome = {"message": (f"Migration would rewrite the saved pin record: {plan['migrated']} held pin{'s' if plan['migrated'] != 1 else ''} "
-                                       f"would become visible again and {plan['dropped']} would be dropped because the visible text still cannot be pinned. "
-                                       "Run /tameru pins migrate confirm to do it."),
+                                       f"would become visible again and {plan['dropped']} would be dropped because the visible text still cannot be pinned."
+                                       + proposed + "\nRun /tameru pins migrate confirm to do it."),
                            "migration": plan}
             else:
                 outcome = {"message": (f"Discarding would rewrite the saved pin record and remove {held} inactive pin{'s' if held != 1 else ''} "
@@ -55,7 +56,8 @@ def pin_command(verb: str, engine, parts, *, session_id, lifecycle_id, json_mode
                     count = engine._pins.discard_held()
                     outcome = {"message": f"Discarded {count} inactive pin{'s' if count != 1 else ''} holding invisible characters.",
                                "migration": {"held": count, "migrated": 0, "dropped": count}}
-            save(engine)
+            if not save(engine):
+                outcome["message"] += " The durable store did not confirm the rewrite; reopening this chat may bring the inactive pins back."
         else:
             raise PolicyError(PIN_HELP)
     elif verb == "pin":
