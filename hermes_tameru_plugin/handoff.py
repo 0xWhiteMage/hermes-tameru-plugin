@@ -58,13 +58,27 @@ _QUOTED_CREDENTIAL_START = re.compile(
     + r"((?:(?:\\?[\"']){2})*(?:\\?[\"'])?\s*[:=]\s*)(\\?[\"'])"
 )
 _QUOTED_CREDENTIAL_SCAN_CHARS = 16_384
-_CREDENTIAL_METADATA_SUFFIXES = ("_count", "_counts", "_usage", "_tokens")
+_CREDENTIAL_METADATA_SUFFIXES = ("_count", "_counts", "_usage")
+_CREDENTIAL_METADATA_KEYS = {
+    "input_tokens", "output_tokens", "total_tokens", "cache_read_tokens", "cache_write_tokens",
+}
 
 
 def _credential_metadata_key(key: str) -> bool:
     """Token/secret words in measurement metadata are not credential keys."""
     normalized = re.sub(r"[\\\"']", "", key).casefold()
-    return normalized.endswith(_CREDENTIAL_METADATA_SUFFIXES)
+    return normalized in _CREDENTIAL_METADATA_KEYS or normalized.endswith(_CREDENTIAL_METADATA_SUFFIXES)
+
+
+def _mask_credential_assignment(match: re.Match[str]) -> str:
+    if _credential_metadata_key(match.group(1)):
+        return match.group(0)
+    masked = match.group(1) + match.group(2) + "***"
+    if match.group(2).startswith(("\\\"", "\\'", "\"", "'")):
+        suffix_len = len(match.group(0)) - len(match.group(0).rstrip(",}];"))
+        if suffix_len:
+            masked += match.group(0)[-suffix_len:]
+    return masked
 
 
 def _shell_quote_closes_at(text: str, start: int, end: int) -> bool:
@@ -591,8 +605,6 @@ def _redact_quoted_credential_assignments(text: str) -> str:
         # whitespace; inner quotes of the other kind (``echo "password = '...'"``) remain
         # valid assignments and are masked.
         before_key = match.start() - 1
-        while before_key >= 0 and text[before_key] in " 	":
-            before_key -= 1
         shell_word_start = before_key if before_key >= 0 and text[before_key] == quote else match.start()
         closes_outer_shell_word = bool(
             not opener.startswith("\\")
@@ -687,11 +699,7 @@ def _redact(text: str) -> str:
     except Exception:
         pass
     redacted = _redact_quoted_credential_assignments(redacted)
-    redacted = _CREDENTIAL_ASSIGNMENT.sub(
-        lambda match: match.group(0) if _credential_metadata_key(match.group(1))
-        else match.group(1) + match.group(2) + "***",
-        redacted,
-    )
+    redacted = _CREDENTIAL_ASSIGNMENT.sub(_mask_credential_assignment, redacted)
     redacted = _BEARER.sub(lambda match: match.group(1) + "***", redacted)
     for index in range(len(protected) - 1, -1, -1):
         redacted = redacted.replace(f"TameruShield{index}", protected[index])

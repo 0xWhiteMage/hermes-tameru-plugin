@@ -292,13 +292,18 @@ def test_quoted_credential_passphrases_are_redacted():
         'password""="correct horse battery"',
         'pass"word"="correct horse battery"',
         '"pass"word="correct horse battery"',
+        'echo "arg" pass"word"="correct horse battery"',
     )
     for raw in split_cases:
         assert 'correct horse battery' not in _redact(raw)
+    assert 'correct horse battery' not in _redact('api_tokens = "correct horse battery"')
+    assert _redact('api_tokens = correcthorsebattery') == 'api_tokens = ***'
     shell_text = 'printf "password:"; ./restore-backups'
     assert _redact(shell_text) == shell_text
     usage_json = '{"token_count": 123456, "text":"keep"}'
     assert _redact(usage_json) == usage_json
+    numeric_json = _redact('{"password": 123456, "text":"keep"}')
+    assert numeric_json == '{"password": ***, "text":"keep"}'
     shell_labels = (
         'printf "pass"word": "; ./restore',
         'printf pass"word"": "\n./restore "backup"',
