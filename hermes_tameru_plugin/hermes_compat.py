@@ -565,22 +565,50 @@ class _PersistenceSessionReader:
         limit: int | None = None, offset: int = 0, latest: bool = False,
         after_id: int | None = None, include_ancestors: bool = False,
     ) -> list[dict[str, Any]]:
-        from persistence.conversation.messages import TranscriptRead, TranscriptView
+        from persistence.conversation.messages import TranscriptRead
 
-        if include_inactive:
-            view = TranscriptView.ALL
-        elif include_compacted:
-            view = TranscriptView.DISPLAY
-        else:
-            view = TranscriptView.ACTIVE
         rows = self._messages.read_transcript(
             session_id,
             TranscriptRead(
-                view=view, limit=limit, offset=offset, latest=latest,
+                view=_transcript_view(include_inactive, include_compacted),
+                limit=limit, offset=offset, latest=latest,
                 after_id=after_id, include_lineage=include_ancestors,
             ),
         )
         return [row.as_wire_row() for row in rows]
+
+    def get_messages_as_conversation(
+        self, session_id: str, include_ancestors: bool = False, include_inactive: bool = False,
+        repair_alternation: bool = False, include_row_ids: bool = False,
+        include_compacted: bool = False,
+    ) -> list[dict[str, Any]]:
+        """The replay projection ``SessionDB`` supplies: persisted null fields stay absent.
+
+        ``as_wire_row`` exposes every storage column, including nulls the live message never had;
+        the conversation projection is what rotation proof and activity signatures compare against.
+        """
+        from persistence.conversation.messages import ConversationRequest
+
+        rows = self._messages.read_conversation(
+            session_id,
+            ConversationRequest(
+                view=_transcript_view(include_inactive, include_compacted),
+                include_lineage=include_ancestors,
+                repair_alternation=repair_alternation,
+                include_row_ids=include_row_ids,
+            ),
+        )
+        return [row.as_openai_message() for row in rows]
+
+
+def _transcript_view(include_inactive: bool, include_compacted: bool) -> Any:
+    from persistence.conversation.messages import TranscriptView
+
+    if include_inactive:
+        return TranscriptView.ALL
+    if include_compacted:
+        return TranscriptView.DISPLAY
+    return TranscriptView.ACTIVE
 
 
 def persistence_session_reader(persistence: Any) -> Any | None:

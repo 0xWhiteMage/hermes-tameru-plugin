@@ -864,10 +864,15 @@ def test_the_persistence_handle_resolves_a_compacted_original(tmp_path):
         store.messages.append_batch("sess-1", [NewMessage.from_live(row) for row in rows])
         stored = store.messages.read_transcript("sess-1")[-1].as_wire_row()
         ref = make_ref({"_tool_call_uid": stored.get("tool_call_uid")}, original)
-        store.messages.compact("sess-1", [NewMessage.from_live({"role": "user", "content": "summary"})])
 
         reader = persistence_session_reader(store)
         assert reader is not None
+        conversation = reader.get_messages_as_conversation("sess-1")
+        from hermes_tameru_plugin.activity import message_signatures
+        assert message_signatures(conversation) == message_signatures(rows)
+        assert "tool_call_id" not in conversation[0] and "tool_name" not in conversation[0]
+
+        store.messages.compact("sess-1", [NewMessage.from_live({"role": "user", "content": "summary"})])
         lookup = session_lookup_factory(reader, "sess-1", make_ref)
         assert lookup(ref) == original
         assert lookup("0" * 16) is None
