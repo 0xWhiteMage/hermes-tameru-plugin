@@ -336,6 +336,14 @@ def test_grep_uses_one_streaming_child(monkeypatch):
     assert out["matched_lines"] and len(popens) == 1
 
 
+def test_expand_first_line_of_dense_large_original_does_not_time_out():
+    text = "\n" * 20_000_000
+    store = OriginalStore(10, 21_000_000)
+    assert store.put(REF, text)
+    out = json.loads(expand(store, {"ref": REF, "end_line": 1}, grep_timeout=0.5))
+    assert out["returned_lines"] == [1, 1] and out["total_lines"] == 20_000_001
+
+
 def test_expand_deadline_bounds_dense_line_scanning_and_returns_promptly():
     text = "\n" * 200_000 + "needle"
     started = time.monotonic()

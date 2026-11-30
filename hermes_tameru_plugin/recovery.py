@@ -135,15 +135,15 @@ def _operation_timeout_message(timeout: float) -> str:
 
 def _line_count(text: str, deadline: _Deadline | None = None) -> int:
     """Lines in ``text`` under ``_TERMINATOR_RE`` without materializing them."""
-    if deadline is None:
-        return text.count("\n") + text.count("\r") - text.count("\r\n") + 1
-    count = 0
-    for match in _TERMINATOR_RE.finditer(text):
-        count += 1
-        if count % 64 == 0:
-            deadline.check()
+    deadline = deadline or _Deadline(float("inf"))
     deadline.check()
-    return count + 1
+    lines = text.count("\n")
+    deadline.check()
+    carriage_returns = text.count("\r")
+    deadline.check()
+    joined = text.count("\r\n")
+    deadline.check()
+    return lines + carriage_returns - joined + 1
 
 
 def _iter_lines(text: str, deadline: _Deadline | None = None):
@@ -273,6 +273,8 @@ def _grep_hits(
     writer.start()
     reader.start()
     timed_out = False
+    if deadline is not None:
+        child_timeout = min(timeout, max(0.0, deadline.remaining()))
     try:
         proc.wait(timeout=child_timeout)
     except subprocess.TimeoutExpired:
