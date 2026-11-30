@@ -640,6 +640,14 @@ def test_a_real_session_db_hands_back_the_original_after_compaction(session_db):
     assert session_lookup_factory(session_db, "sess-1", make_ref)("00000000") is None
     assert session_lookup_factory(session_db, "another-session", make_ref)(ref) is None
 
+    # Pinned-host fallback: the normal recovery request still works when only the legacy reader exists.
+    from hermes_tameru_plugin.engine import READ_ORIGINAL_TOOL_NAME
+    engine = make_engine()
+    engine.bind_session_state(session_db=session_db, session_id="sess-1")
+    engine._store.clear()
+    recovered = json.loads(engine.handle_tool_call(READ_ORIGINAL_TOOL_NAME, {"ref": ref}))
+    assert recovered["content"] == original
+
 
 @pytest.mark.real_hermes
 def test_the_persistence_handle_resolves_a_compacted_original(tmp_path):
@@ -683,6 +691,28 @@ def test_the_persistence_handle_resolves_a_compacted_original(tmp_path):
         engine.bind_session_state(session_db=None, session_id="sess-1", persistence=store)
         engine_lookup = engine._session_original_lookup()
         assert engine_lookup is not None and engine_lookup(ref) == original
+
+        # A normal user-facing recovery request falls back to the native archive after cache loss.
+        from hermes_tameru_plugin.engine import READ_ORIGINAL_TOOL_NAME
+        engine._store.put(ref, original, tool="terminal")
+        engine._store.clear()
+        recovered = json.loads(engine.handle_tool_call(READ_ORIGINAL_TOOL_NAME, {"ref": ref}))
+        assert recovered["content"] == original
+
+        # The same ref is not readable from an unrelated session bound to the same native store.
+        store.sessions.create(NewSession(session_id="sess-2", source="cli"))
+        engine.bind_session_state(session_db=None, session_id="sess-2", persistence=store)
+        isolated = json.loads(engine.handle_tool_call(READ_ORIGINAL_TOOL_NAME, {"ref": ref}))
+        assert "error" in isolated
+
+        # A compression child reaches the parent's archived row through the native lineage read.
+        from persistence.conversation.lineage import CompressionChild
+        store.lineage.publish_compression_child(
+            "sess-1", CompressionChild(session_id="sess-rotated", source="cli"),
+            [NewMessage.from_live({"role": "user", "content": "rotated summary"})], require_compression_lease=False)
+        engine.bind_session_state(session_db=None, session_id="sess-rotated", persistence=store)
+        rotated = json.loads(engine.handle_tool_call(READ_ORIGINAL_TOOL_NAME, {"ref": ref}))
+        assert rotated["content"] == original
     finally:
         store.close()
 
