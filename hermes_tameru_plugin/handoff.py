@@ -544,17 +544,20 @@ def _redact_quoted_credential_assignments(text: str) -> str:
             continue
         opener = match.group(3)
         quote = opener[-1]
+        separator = match.group(2)
         # In text such as ``printf "password:"; command``, the quote after the colon is
-        # closing the shell word, not opening a credential value. Require both shell-shape
-        # clues so an actual credential that happens to start with punctuation is still masked.
+        # closing the shell word, not opening a credential value. A quoted JSON key closes
+        # before the colon, so it is not this shell shape even when the value starts with
+        # whitespace; inner quotes of the other kind (``echo "password = '...'"``) remain
+        # valid assignments and are masked.
         before_key = match.start() - 1
         while before_key >= 0 and text[before_key] in " 	":
             before_key -= 1
-        next_char = text[match.end()] if match.end() < len(text) else ""
+        key_was_quoted = separator.startswith(("\\\"", "\\'", "\"", "'"))
         closes_outer_shell_word = bool(
             not opener.startswith("\\")
+            and not key_was_quoted
             and before_key >= 0 and text[before_key] == quote
-            and (not next_char or next_char in " \t\r\n|&;()<>}])`")
         )
         if closes_outer_shell_word:
             continue
@@ -566,18 +569,36 @@ def _redact_quoted_credential_assignments(text: str) -> str:
         scan_end = min(len(text), content_start + _QUOTED_CREDENTIAL_SCAN_CHARS)
         close_start = None
         close_end = None
-        if serialized or len(opener) == 3:
+        if serialized:
             probe = content_start
             while True:
                 found = text.find(opener, probe, scan_end)
                 if found == -1:
                     break
-                # A quote inside serialized JSON content is encoded with additional
-                # backslashes (``\\\"``); only a backslash-quote pair not itself preceded
-                # by a backslash can be the serialized string's structural close. Missing
-                # such a close over-redacts, while mistaking a content quote for it leaks.
-                structural_serialized = serialized and (found == 0 or text[found - 1] != "\\")
-                if structural_serialized or (not serialized and _unescaped(text, found)):
+                after = found + len(opener)
+                while after < len(text) and text[after] in " \t\r\n":
+                    after += 1
+                # A quote inside the serialized value is followed by ordinary value text.
+                # Require object punctuation (and, after a comma, another serialized key)
+                # so backslash-heavy content cannot hide the structural close.
+                structural = after >= len(text) or text[after] in "}]"
+                if not structural and after < len(text) and text[after] == ",":
+                    following = after + 1
+                    while following < len(text) and text[following] in " \t\r\n":
+                        following += 1
+                    structural = text.startswith(opener, following)
+                if structural:
+                    close_start = found
+                    close_end = found + len(opener)
+                    break
+                probe = found + 1
+        elif len(opener) == 3:
+            probe = content_start
+            while True:
+                found = text.find(opener, probe, scan_end)
+                if found == -1:
+                    break
+                if _unescaped(text, found):
                     close_start = found
                     close_end = found + len(opener)
                     break

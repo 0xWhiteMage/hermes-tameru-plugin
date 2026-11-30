@@ -276,6 +276,11 @@ def test_quoted_credential_passphrases_are_redacted():
     assert triple == 'password = """***"""\nnext visible'
     serialized_escaped = _redact(r'{\"password\":\"correct \\\"horse\\\" battery\",\"next\":\"keep\"}')
     assert 'horse' not in serialized_escaped and r'\"next\":\"keep\"' in serialized_escaped
+    whitespace_value = _redact('{"password": " correct horse battery","next":"keep"}')
+    assert 'correct horse battery' not in whitespace_value and '"next":"keep"' in whitespace_value
+    inner = json.dumps({'password': 'correct horse battery\\', 'next': 'keep'}, separators=(',', ':'))
+    serialized_backslash = _redact(json.dumps(inner))
+    assert 'correct horse battery' not in serialized_backslash and r'\"next\":\"keep\"' in serialized_backslash
     shell_text = 'printf "password:"; ./restore-backups'
     assert _redact(shell_text) == shell_text
     oversized = _redact('password = "' + ('correct horse battery\n' * 700) + 'tail')
