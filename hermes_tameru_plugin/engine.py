@@ -757,6 +757,11 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
         if header is None:
             return
         previous = self._known_render(before)
+        before_content = before.get("content")
+        if previous is not None and isinstance(before_content, str):
+            unarchived = _without_host_archive_pointer(before_content)
+            if unarchived != before_content and previous.current_digest == _digest(unarchived):
+                before = dict(before, content=unarchived)
         change = proposed_change(before, after, tool, original=original, previous=previous)
         if change is not None:
             scope.changes[change.ref] = change
