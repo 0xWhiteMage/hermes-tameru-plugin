@@ -95,10 +95,13 @@ def _shell_word_start_tracker(text: str):
             if state is not None:
                 if char == state and (state == "'" or _unescaped(text, cursor)):
                     state = None
-            elif char in "\"'":
-                if word_start is None:
-                    word_start = cursor
-                state = char
+            elif char in "\"'" and _unescaped(text, cursor):
+                contraction = (char == "'" and cursor + 1 < len(text)
+                               and cursor > 0 and text[cursor - 1].isalpha() and text[cursor + 1].isalpha())
+                if not contraction:
+                    if word_start is None:
+                        word_start = cursor
+                    state = char
             elif char in " \t\r\n;|&":
                 word_start = None
             elif word_start is None:
@@ -632,9 +635,17 @@ def _redact_quoted_credential_assignments(text: str) -> str:
         # before the colon, so it is not this shell shape even when the value starts with
         # whitespace; inner quotes of the other kind (``echo "password = '...'"``) remain
         # valid assignments and are masked.
+        before_key = match.start() - 1
+        json_key = False
+        if before_key >= 0 and text[before_key] in "\"'":
+            container = before_key - 1
+            while container >= 0 and text[container] in " \t":
+                container -= 1
+            json_key = container >= 0 and text[container] in "{[,"
         shell_word_start = shell_word_start_at(match.start())
         closes_outer_shell_word = bool(
             not opener.startswith("\\")
+            and not json_key
             and _shell_quote_closes_at(text, shell_word_start, match.end())
         )
         if closes_outer_shell_word:

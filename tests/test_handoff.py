@@ -296,6 +296,7 @@ def test_quoted_credential_passphrases_are_redacted():
     )
     for raw in split_cases:
         assert 'correct horse battery' not in _redact(raw)
+    assert 'correct horse battery' not in _redact("I don't know password = 'correct horse battery'")
     assert 'correct horse battery' not in _redact('api_tokens = "correct horse battery"')
     assert _redact('api_tokens = correcthorsebattery') == 'api_tokens = ***'
     shell_text = 'printf "password:"; ./restore-backups'
@@ -310,6 +311,8 @@ def test_quoted_credential_passphrases_are_redacted():
         'printf pa"ss"word": "; ./restore',
         '  printf "  password:"; ./restore',
         'printf " password:"; ./restore',
+        'printf \' password:\'; ./restore',
+        'echo \\"done\\"\nprintf "password:"; ./restore',
     )
     for raw in shell_labels:
         assert _redact(raw) == raw
