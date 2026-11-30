@@ -28,6 +28,7 @@ from hermes_tameru_plugin.recovery import (
 )
 from hermes_tameru_plugin.render import RenderStats, header_only, make_ref
 from engine_support import Chat, make_engine, use_archive_commit
+from persistence_support import RealSession
 from hermes_tameru_plugin.config import TameruSettings
 
 REF = "ab12cd34"
@@ -591,9 +592,7 @@ def test_expand_recovers_a_pruned_original_through_the_lookup():
 # ---- the session-archive lookup (real SessionDB) -----------------------------------------------
 @pytest.fixture
 def session_db(tmp_path):
-    from hermes_state import SessionDB
-
-    db = SessionDB(tmp_path / "state.db")
+    db = RealSession(tmp_path / "state.db")
     db.create_session("sess-1", "cli")
     yield db
     db.close()
@@ -602,13 +601,13 @@ def session_db(tmp_path):
 def _flush_a_tool_turn(db, original: str) -> dict:
     """Persist ``user, assistant(tool call), tool`` and return the live tool message."""
     db.append_message("sess-1", "user", "run the job")
-    db.append_messages_batch("sess-1", [
+    db.append_rows("sess-1", [
         {"role": "assistant", "content": "", "tool_calls": [
             {"id": "call_1", "type": "function", "function": {"name": "terminal", "arguments": "{}"}},
         ]},
         {"role": "tool", "content": original, "tool_name": "terminal", "tool_call_id": "call_1"},
     ])
-    return db.get_messages_as_conversation("sess-1")[-1]
+    return db.conversation("sess-1")[-1]
 
 
 @pytest.mark.real_hermes
@@ -618,27 +617,27 @@ def test_a_real_session_db_hands_back_the_original_after_compaction(session_db):
     assert tool.get("_tool_call_uid") and tool.get("message_uid"), "Hermes stamps both identities"
     ref = make_ref(tool, original)
 
-    rows = session_db.get_messages("sess-1", include_compacted=True)
+    rows = session_db.wire_rows("sess-1", include_compacted=True)
     assert "tool_call_uid" in rows[-1] and "_tool_call_uid" not in rows[-1], "the column has no underscore"
 
     # Hermes commits the prune: the original row is archived, the rendered row becomes the live one.
-    conversation = session_db.get_messages_as_conversation("sess-1")
+    conversation = session_db.conversation("sess-1")
     pruned = header_only("[terminal] ran job -> exit 1", stats(), ref)
     conversation[-1] = {**conversation[-1], "content": pruned}
-    session_db.archive_and_compact(
-        "sess-1", conversation, watermark=session_db.get_active_message_watermark("sess-1"),
+    session_db.compact(
+        "sess-1", conversation, watermark=session_db.active_watermark("sess-1"),
     )
-    active = session_db.get_messages("sess-1")
+    active = session_db.wire_rows("sess-1")
     assert active[-1]["content"] == pruned, "the live history now holds the render"
 
-    lookup = session_lookup_factory(session_db, "sess-1", make_ref)
+    lookup = session_lookup_factory(session_db.db, "sess-1", make_ref)
     assert lookup(ref) == original
     out = json.loads(expand(
         OriginalStore(10, 10**6), {"ref": ref, "start_line": 200}, session_lookup=lookup, session_id="sess-1",
     ))
     assert out["content"] == "row 200: FAILED hard" and out["total_lines"] == 200
-    assert session_lookup_factory(session_db, "sess-1", make_ref)("00000000") is None
-    assert session_lookup_factory(session_db, "another-session", make_ref)(ref) is None
+    assert session_lookup_factory(session_db.db, "sess-1", make_ref)("00000000") is None
+    assert session_lookup_factory(session_db.db, "another-session", make_ref)(ref) is None
 
 
 @pytest.mark.real_hermes
@@ -689,19 +688,17 @@ def test_the_persistence_handle_resolves_a_compacted_original(tmp_path):
 
 @pytest.mark.real_hermes
 def test_a_reopened_session_db_still_resolves_the_ref(tmp_path):
-    from hermes_state import SessionDB
-
-    path = tmp_path / "resume.db"
-    db = SessionDB(path)
+    path = tmp_path / "state.db"
+    db = RealSession(path)
     db.create_session("sess-1", "cli")
     original = "resume me " * 50
     tool = _flush_a_tool_turn(db, original)
     ref = make_ref(tool, original)
     db.close()
 
-    reopened = SessionDB(path)               # a new process: no store, same archive
+    reopened = RealSession(path)               # a new process: no store, same archive
     try:
-        assert session_lookup_factory(reopened, "sess-1", make_ref)(ref) == original
+        assert session_lookup_factory(reopened.db, "sess-1", make_ref)(ref) == original
     finally:
         reopened.close()
 
@@ -807,7 +804,6 @@ class TestArchiveLookupAfterEviction:
 
     @pytest.mark.parametrize("marker", ["v1", "legacy"])
     def test_copied_row_resolves_by_own_ref_after_cold_restart(self, tmp_path, marker, monkeypatch):
-        from hermes_state import SessionDB
         from hermes_tameru_plugin.engine import READ_ORIGINAL_TOOL_NAME
         from hermes_tameru_plugin.render import classify_render, parse_header
         foreign = make_ref({"role": "tool"}, "unrelated victim bytes")
@@ -818,7 +814,7 @@ class TestArchiveLookupAfterEviction:
             raw = "legacy raw\n[…]\n" + "ordinary payload line\n" * 100
         assert classify_render(raw) == marker, "fixture must exercise the recognized shape"
 
-        db = SessionDB(tmp_path / "state.db")
+        db = RealSession(tmp_path / "state.db")
         try:
             db.create_session("sess-1", "cli")
             chat = Chat("run the job")
@@ -828,18 +824,18 @@ class TestArchiveLookupAfterEviction:
             # Ensure a real commit also when the legacy row is conservatively retained.
             chat.tool("other_fixture_reader", {}, "independent ordinary payload\n" * 200)
             messages = chat.finish()
-            db.append_messages_batch(
+            db.append_rows(
                 "sess-1", [m for m in messages if m["role"] != "system"])
             original_row = next(
-                m for m in db.get_messages("sess-1")
+                m for m in db.wire_rows("sess-1")
                 if m.get("role") == "tool" and m.get("tool_call_id") == tool_call_id)
-            live = db.get_messages_as_conversation("sess-1")
+            live = db.conversation("sess-1")
             stamped = next(m for m in live if m.get("role") == "tool"
                            and m.get("tool_call_id") == tool_call_id)
             assert stamped["content"] == raw
             before = copy.deepcopy(live)
             engine = make_engine()
-            engine.bind_session_state(db, "sess-1")
+            db.bind(engine, "sess-1")
             use_archive_commit(monkeypatch, engine)   # this test is about the archive-and-compact commit path
             pruned, count = engine.prune_tool_results_only(live, 10**6)
             assert count > 0 and pruned is not live
@@ -856,8 +852,8 @@ class TestArchiveLookupAfterEviction:
             assert own_ref == make_ref(stamped, raw)
             assert live == before, "caller messages must be unchanged"
 
-            active = db.get_messages("sess-1")
-            archived = db.get_messages("sess-1", include_compacted=True)
+            active = db.wire_rows("sess-1")
+            archived = db.wire_rows("sess-1", include_compacted=True)
             assert original_row["id"] not in {row["id"] for row in active}
             if marker == "v1":
                 assert any(row["id"] == original_row["id"] and row["content"] == raw for row in archived)
@@ -868,10 +864,10 @@ class TestArchiveLookupAfterEviction:
             engine._store.clear()
         finally:
             db.close()
-        db2 = SessionDB(tmp_path / "state.db")
+        db2 = RealSession(tmp_path / "state.db")
         try:
             fresh = make_engine()
-            fresh.bind_session_state(db2, "sess-1")
+            db2.bind(fresh, "sess-1")
             out = json.loads(fresh.handle_tool_call(READ_ORIGINAL_TOOL_NAME, {"ref": own_ref}))
             assert out["content"] == raw
             assert out["truncated"] is False
@@ -896,18 +892,17 @@ class TestStaleReadRejection:
         import json as _json
         import threading
         from concurrent.futures import ThreadPoolExecutor
-        from hermes_state import SessionDB
         from hermes_tameru_plugin.engine import EXPAND_TOOL_NAME, READ_ORIGINAL_TOOL_NAME
         name = READ_ORIGINAL_TOOL_NAME if tool_name == "read" else EXPAND_TOOL_NAME
         engine = make_engine()
-        engine.bind_session_state(session_db, "sess-1")
+        session_db.bind(engine, "sess-1")
         raw = "seed original\n" + "payload line\n" * 20
         tool_row = _flush_a_tool_turn(session_db, raw)
         ref = make_ref(tool_row, raw)
         old_store = engine._store
         entered = threading.Event()
         release = threading.Event()
-        real_get = session_db.get_messages
+        real_get = session_db.db.get_messages
 
         def paused(*a, **k):
             rows = real_get(*a, **k)
@@ -915,24 +910,27 @@ class TestStaleReadRejection:
             assert release.wait(10), "reader was not released"
             return rows
 
-        session_db.get_messages = paused
+        session_db.db.get_messages = paused
         db2 = None
         executor = ThreadPoolExecutor(max_workers=1)
         try:
             future = executor.submit(engine.handle_tool_call, name, {"ref": ref})
             assert entered.wait(10), "reader never reached the archive lookup"
             if transition == "rebind":
-                db2 = SessionDB(tmp_path / "other.db")
+                (tmp_path / "other").mkdir(exist_ok=True)
+                db2 = RealSession(tmp_path / "other" / "state.db")
                 db2.create_session("sess-2", "cli")
-                engine.bind_session_state(db2, "sess-2")
+                db2.bind(engine, "sess-2")
             elif transition == "same_id_db":
-                db2 = SessionDB(tmp_path / "other.db")
+                (tmp_path / "other").mkdir(exist_ok=True)
+                db2 = RealSession(tmp_path / "other" / "state.db")
                 db2.create_session("sess-1", "cli")
-                engine.bind_session_state(db2, "sess-1")
+                db2.bind(engine, "sess-1")
             elif transition == "rotation_other_db":
-                db2 = SessionDB(tmp_path / "other.db")
+                (tmp_path / "other").mkdir(exist_ok=True)
+                db2 = RealSession(tmp_path / "other" / "state.db")
                 db2.create_session("sess-2", "cli")
-                engine.on_session_start("sess-2", session_db=db2,
+                engine.on_session_start("sess-2", session_db=db2.db,
                                         boundary_reason="compression",
                                         old_session_id="sess-1")
             elif transition == "detach_db":
@@ -953,7 +951,7 @@ class TestStaleReadRejection:
                 assert "error" in still
         finally:
             release.set()
-            session_db.get_messages = real_get
+            session_db.db.get_messages = real_get
             executor.shutdown(wait=True)
             if db2 is not None:
                 db2.close()
