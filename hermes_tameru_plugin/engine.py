@@ -405,7 +405,7 @@ def _without_host_archive_pointer(text: str) -> str:
         return text
     archive_at = stripped.rfind(" — full result: ")
     if archive_at >= 0 and _ARCHIVE_POINTER_LINE_RE.fullmatch(stripped[archive_at:]):
-        return stripped[:archive_at].rstrip()
+        return stripped[:archive_at]
     return text
 
 
