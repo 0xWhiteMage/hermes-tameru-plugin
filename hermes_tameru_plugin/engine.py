@@ -1910,7 +1910,7 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
         # A fail-open at the savings floor is a verdict on THIS compression, not on tighter
         # ones: the forced-budget retries below compress further, so their savings and risk
         # are re-judged on their own merits.
-        rendered = self._body_row(parent_line, pl, ref, "extract", out.text, row_limit=limit)
+        rendered = self._body_row(parent_line, pl, ref, "extract", out.text)
         if acceptable and len(rendered) <= limit:
             return rendered
         if out.screened:
@@ -1934,7 +1934,7 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
                 return None
             if evidence and not any(line in out.text for line in evidence):
                 return None
-            rendered = self._body_row(parent_line, pl, ref, "extract", out.text, row_limit=limit)
+            rendered = self._body_row(parent_line, pl, ref, "extract", out.text)
             if len(rendered) <= limit:
                 return rendered
             ratio = max(0.05, ratio * min(0.9, limit / len(rendered)) * 0.9)
@@ -1970,7 +1970,7 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
                     )
                 except Exception:
                     return None
-                rendered = self._body_row(parent_line, pl, ref, "brief", body, row_limit=limit)
+                rendered = self._body_row(parent_line, pl, ref, "brief", body)
                 if len(rendered) <= limit:
                     break
                 # Whole lines: a budget a few chars lower can give the same body, so cut below the body.
