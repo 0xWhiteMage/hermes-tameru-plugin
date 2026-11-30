@@ -827,14 +827,23 @@ def test_a_real_session_db_hands_back_the_original_after_compaction(session_db):
     active = session_db.wire_rows("sess-1")
     assert active[-1]["content"] == pruned, "the live history now holds the render"
 
-    lookup = session_lookup_factory(session_db.db, "sess-1", make_ref)
+    lookup = session_lookup_factory(session_db.reader, "sess-1", make_ref)
     assert lookup(ref) == original
     out = json.loads(expand(
         OriginalStore(10, 10**6), {"ref": ref, "start_line": 200}, session_lookup=lookup, session_id="sess-1",
     ))
     assert out["content"] == "row 200: FAILED hard" and out["total_lines"] == 200
-    assert session_lookup_factory(session_db.db, "sess-1", make_ref)("00000000") is None
-    assert session_lookup_factory(session_db.db, "another-session", make_ref)(ref) is None
+    assert session_lookup_factory(session_db.reader, "sess-1", make_ref)("00000000") is None
+    assert session_lookup_factory(session_db.reader, "another-session", make_ref)(ref) is None
+
+    # Bind only the host-generation reader: native persistence on current Hermes, legacy SessionDB on the pin.
+    from hermes_tameru_plugin.engine import READ_ORIGINAL_TOOL_NAME
+    engine = make_engine()
+    session_db.bind(engine, "sess-1", native_only=True)
+    assert engine._session_db is session_db.reader
+    engine._store.clear()
+    recovered = json.loads(engine.handle_tool_call(READ_ORIGINAL_TOOL_NAME, {"ref": ref}))
+    assert recovered["content"] == original
 
 
 @pytest.mark.real_hermes
@@ -849,7 +858,7 @@ def test_a_reopened_session_db_still_resolves_the_ref(tmp_path):
 
     reopened = RealSession(path)               # a new process: no store, same archive
     try:
-        assert session_lookup_factory(reopened.db, "sess-1", make_ref)(ref) == original
+        assert session_lookup_factory(reopened.reader, "sess-1", make_ref)(ref) == original
     finally:
         reopened.close()
 
@@ -1046,14 +1055,14 @@ class TestStaleReadRejection:
         from hermes_tameru_plugin.engine import EXPAND_TOOL_NAME, READ_ORIGINAL_TOOL_NAME
         name = READ_ORIGINAL_TOOL_NAME if tool_name == "read" else EXPAND_TOOL_NAME
         engine = make_engine()
-        session_db.bind(engine, "sess-1")
+        session_db.bind(engine, "sess-1", native_only=True)
         raw = "seed original\n" + "payload line\n" * 20
         tool_row = _flush_a_tool_turn(session_db, raw)
         ref = make_ref(tool_row, raw)
         old_store = engine._store
         entered = threading.Event()
         release = threading.Event()
-        real_get = session_db.db.get_messages
+        real_get = session_db.reader.get_messages
 
         def paused(*a, **k):
             rows = real_get(*a, **k)
@@ -1061,7 +1070,7 @@ class TestStaleReadRejection:
             assert release.wait(10), "reader was not released"
             return rows
 
-        session_db.db.get_messages = paused
+        session_db.reader.get_messages = paused
         db2 = None
         executor = ThreadPoolExecutor(max_workers=1)
         try:
@@ -1071,18 +1080,18 @@ class TestStaleReadRejection:
                 (tmp_path / "other").mkdir(exist_ok=True)
                 db2 = RealSession(tmp_path / "other" / "state.db")
                 db2.create_session("sess-2", "cli")
-                db2.bind(engine, "sess-2")
+                db2.bind(engine, "sess-2", native_only=True)
             elif transition == "same_id_db":
                 (tmp_path / "other").mkdir(exist_ok=True)
                 db2 = RealSession(tmp_path / "other" / "state.db")
                 db2.create_session("sess-1", "cli")
-                db2.bind(engine, "sess-1")
+                db2.bind(engine, "sess-1", native_only=True)
             elif transition == "rotation_other_db":
                 (tmp_path / "other").mkdir(exist_ok=True)
                 db2 = RealSession(tmp_path / "other" / "state.db")
                 db2.create_session("sess-2", "cli")
-                engine.on_session_start("sess-2", session_db=db2.db,
-                                        boundary_reason="compression",
+                engine.on_session_start("sess-2", session_db=db2.reader,
+                                        persistence=db2.persistence, boundary_reason="compression",
                                         old_session_id="sess-1")
             elif transition == "detach_db":
                 engine.bind_session_state(None, "sess-1")
@@ -1102,7 +1111,7 @@ class TestStaleReadRejection:
                 assert "error" in still
         finally:
             release.set()
-            session_db.db.get_messages = real_get
+            session_db.reader.get_messages = real_get
             executor.shutdown(wait=True)
             if db2 is not None:
                 db2.close()

@@ -31,6 +31,21 @@ class _PersistenceProxy:
         return getattr(self._store, name)
 
 
+
+
+class _NativeSessionReader:
+    """The legacy reader shape backed only by this harness's native persistence repositories."""
+
+    def __init__(self, session: "RealSession") -> None:
+        self._session = session
+
+    def get_messages(self, session_id: str, **kwargs: Any) -> list[dict[str, Any]]:
+        return self._session.wire_rows(session_id, **kwargs)
+
+    def get_messages_as_conversation(self, session_id: str, **kwargs: Any) -> list[dict[str, Any]]:
+        return self._session.conversation(session_id, **kwargs)
+
+
 class RealSession:
     """One test session database, backed by native persistence on current Hermes."""
 
@@ -41,6 +56,7 @@ class RealSession:
         self.db = SessionDB(self.path)
         self.store = None
         self.persistence = None
+        self.native_reader = _NativeSessionReader(self)
         try:
             from persistence_assembly import open_persistence, profile_scope
         except ImportError:
@@ -52,8 +68,14 @@ class RealSession:
     def native(self) -> bool:
         return self.store is not None
 
-    def bind(self, engine: Any, session_id: str) -> None:
-        engine.bind_session_state(session_db=self.db, session_id=session_id, persistence=self.persistence)
+    @property
+    def reader(self) -> Any:
+        """The only history reader a test binds: native on current Hermes, legacy on the pinned host."""
+        return self.native_reader if self.native else self.db
+
+    def bind(self, engine: Any, session_id: str, *, native_only: bool = False) -> None:
+        session_db = self.reader if native_only else self.db
+        engine.bind_session_state(session_db=session_db, session_id=session_id, persistence=self.persistence)
 
     def create_session(self, session_id: str, source: str, **kwargs: Any) -> str:
         if not self.native:
