@@ -83,7 +83,7 @@ OVERFLOW_RETRY_PAUSE_SECONDS = 2.0  # ``time.sleep(2)`` in agent/turn_overflow.p
 _CLOCK_MONOTONIC_START = 100_000.0  # fixed bases keep the virtual clock (and so every baseline) deterministic
 _CLOCK_WALL_START = 1_900_000_000.0
 #: module-name prefixes of Hermes' compression code whose ``time`` the virtual clock replaces
-_CLOCKED_MODULE_PREFIXES = ("agent.context_compressor", "agent.conversation_compression", "agent.compression", "tools.tool_result_storage")
+_CLOCKED_MODULE_PREFIXES = ("agent.context_compressor", "agent.conversation_compression", "agent.compression")
 WIRE_KEYS = ("role", "content", "name", "tool_calls", "tool_call_id")  # what reaches the provider
 
 
@@ -344,6 +344,24 @@ class VirtualClock:
         return _CLOCK_WALL_START + self.elapsed
 
 
+class _ArchiveClockedTime:
+    """``time`` for prune-archive writes: deterministic name stamps, real retention time.
+
+    Hermes builds archive filenames with ``strftime(..., gmtime())`` but sweeps retention with ``time()``.
+    The replay clock is far ahead of real file mtimes, so virtualizing ``time()`` would make the sweep delete
+    each archive immediately. Only the filename calendar is virtual here.
+    """
+
+    def __init__(self, clock: VirtualClock) -> None:
+        self._clock = clock
+
+    def gmtime(self, seconds: float | None = None) -> time.struct_time:
+        return time.gmtime(self._clock.time() if seconds is None else seconds)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(time, name)
+
+
 class _ClockedTime:
     """The ``time`` module with ``monotonic`` and ``time`` replaced; everything else (sleep, perf_counter...) is real."""
 
@@ -369,7 +387,7 @@ def _clocked_modules() -> list[Any]:
     import importlib
 
     for name in ("agent.context_compressor", "agent.context_compressor_prellm", "agent.context_compressor_summary",
-                 "agent.conversation_compression", "agent.conversation_compression_telemetry", "tools.tool_result_storage"):
+                 "agent.conversation_compression", "agent.conversation_compression_telemetry"):
         try:
             importlib.import_module(name)
         except ImportError:
@@ -384,20 +402,32 @@ def _clocked_modules() -> list[Any]:
 def simulated_clock(clock: VirtualClock):
     """Run the block with the compression modules reading ``clock`` instead of the wall clock.
 
-    Narrow on purpose: only the ``time`` name inside Hermes' compression/archive modules is replaced (every other
-    module, the engines' own ``perf_counter`` timing and the vendored Tameru TTL stamps keep the real clock), and it
-    is restored on exit even when the run raises. Archive persistence is included because its timestamped filenames
-    are transcript bytes; two arms of one comparison must see the same names.
+    Narrow on purpose: compression modules read the virtual clock through their ``time`` name; archive persistence
+    keeps real ``time()`` for retention but reads the virtual calendar for archive filenames, because those filenames
+    are transcript bytes and two arms of one comparison must see the same names. Everything is restored on exit, even
+    when the run raises.
     """
     mods = _clocked_modules()
     fake = _ClockedTime(clock)
     for mod in mods:
         mod.time = fake
+    archive_mod = None
+    archive_time = time
+    try:
+        import importlib
+        archive_mod = importlib.import_module("tools.tool_result_storage")
+    except ImportError:
+        archive_mod = None
+    if archive_mod is not None and getattr(archive_mod, "time", None) is time:
+        archive_time = archive_mod.time
+        archive_mod.time = _ArchiveClockedTime(clock)
     try:
         yield clock
     finally:
         for mod in mods:
             mod.time = time
+        if archive_mod is not None and getattr(archive_mod, "time", None) is not time:
+            archive_mod.time = archive_time
 
 
 # =================================================================================================
@@ -861,25 +891,56 @@ def _tool_row(cid: str, step) -> dict:
     return {"role": "tool", "name": step.name, "tool_name": step.name, "content": step.result, "tool_call_id": cid}
 
 
-def _clear_replay_pruned_archives() -> None:
-    """Remove prior replay-session archive files before one offline replay.
+@contextmanager
+def _isolated_replay_pruned_archives():
+    """Give one offline replay a clean canonical archive namespace without discarding retained results.
 
     Real Hermes names prune archives ``<session>_<utc-second>_<tool>_<call-hash>``. Two engine arms of one
-    comparison use the same scripted session id and can run inside that second; without this cleanup the second arm
-    receives ``_1`` filename suffixes, so host filesystem state changes the measured bytes independently of either
-    engine. Only this harness's own session prefix is removed, inside the test-isolated ``HERMES_HOME``.
+    comparison use the same scripted session id and virtual clock; a prior arm's files would give the next arm
+    ``_1`` filename suffixes, so host filesystem state would change the measured bytes independently of either
+    engine. Prior files are held aside and restored afterwards. The files of this run are ephemeral in the normal
+    throwaway test home, but are kept under the hold directory when the caller explicitly retained the eval home.
     """
     try:
         from hermes_constants import get_hermes_home
         from session_rules.media import PRUNED_SUBDIR
     except ImportError:
+        yield
         return
     archive_dir = get_hermes_home() / PRUNED_SUBDIR
-    if not archive_dir.is_dir():
-        return
-    for path in archive_dir.glob("replay-session_*"):
-        if path.is_file():
-            path.unlink()
+    archive_dir.mkdir(parents=True, exist_ok=True)  # a fresh eval home has no prune cache until the first write
+    import shutil
+    import tempfile
+
+    hold = Path(tempfile.mkdtemp(prefix=".replay-held-", dir=archive_dir))
+    prior: list[tuple[Path, Path]] = []
+    preserve_run = bool(os.environ.get("TAMERU_EVAL_HERMES_HOME", "").strip()) or (
+        os.environ.get("TAMERU_EVAL_KEEP_HERMES_HOME", "").strip() == "1"
+    )
+    try:
+        for path in archive_dir.glob("replay-session_*"):
+            if path.is_file():
+                kept = hold / path.name
+                path.rename(kept)
+                prior.append((kept, path))
+        try:
+            yield
+        finally:
+            current = [path for path in archive_dir.glob("replay-session_*") if path.is_file()]
+            if preserve_run and current:
+                current_hold = hold / "current-run"
+                current_hold.mkdir(exist_ok=True)
+                for path in current:
+                    path.rename(current_hold / path.name)
+            else:
+                for path in current:
+                    path.unlink()
+            for kept, original in reversed(prior):
+                if kept.exists() and not original.exists():
+                    kept.rename(original)
+    finally:
+        if not preserve_run:
+            shutil.rmtree(hold, ignore_errors=True)
 
 
 def run_session(
@@ -911,27 +972,27 @@ def run_session(
     fully deterministic for a given (engine, turns, seed); ``timing`` is wall-clock and is not.
     ``price_log=True`` adds ``"price_log"`` (the pricing ledger, see ``_Session``); nothing else changes.
     """
-    _clear_replay_pruned_archives()
-    spec = get_spec(scenario)
-    turns = spec.turns if turns is None else turns
-    script = spec.build(seed, turns)
-    if script_transform is not None:        # e.g. protocol3.structural_variant: a different session with the same facts
-        script = script_transform(script, seed)
-    clock = VirtualClock(seconds_per_request) if realistic else None
-    with simulated_clock(clock) if clock is not None else nullcontext():  # the engine is built on the clock it runs on
-        engine = engine_factory()
-        prepare_engine(engine, context_length)
-        sess = _Session(
-            engine, script, realistic=realistic, clock=clock, context_length=context_length,
-            max_compression_attempts=max_compression_attempts, cache_ttl_s=cache_ttl_s, idle_seconds=idle_seconds,
-            request_log=request_log, price_log={"requests": [], "summaries": []} if price_log else None,
-        )
-        summarizer, final = _play(sess, script, seed, summarizer_factory)
-    result = _result(sess, summarizer, final, script, engine, turns, seed, context_length, scenario, realistic,
-                     seconds_per_request, keep_final_request)
-    if price_log:
-        result["price_log"] = sess.price_log
-    return result
+    with _isolated_replay_pruned_archives():
+        spec = get_spec(scenario)
+        turns = spec.turns if turns is None else turns
+        script = spec.build(seed, turns)
+        if script_transform is not None:        # e.g. protocol3.structural_variant: a different session with the same facts
+            script = script_transform(script, seed)
+        clock = VirtualClock(seconds_per_request) if realistic else None
+        with simulated_clock(clock) if clock is not None else nullcontext():  # the engine is built on the clock it runs on
+            engine = engine_factory()
+            prepare_engine(engine, context_length)
+            sess = _Session(
+                engine, script, realistic=realistic, clock=clock, context_length=context_length,
+                max_compression_attempts=max_compression_attempts, cache_ttl_s=cache_ttl_s, idle_seconds=idle_seconds,
+                request_log=request_log, price_log={"requests": [], "summaries": []} if price_log else None,
+            )
+            summarizer, final = _play(sess, script, seed, summarizer_factory)
+        result = _result(sess, summarizer, final, script, engine, turns, seed, context_length, scenario, realistic,
+                         seconds_per_request, keep_final_request)
+        if price_log:
+            result["price_log"] = sess.price_log
+        return result
 
 
 def _attach_note(engine: Any, messages: list[dict]) -> None:

@@ -185,9 +185,10 @@ only for comparison) fixes two unfaithful spots of the first harness:
   Hermes as shipped): 64K and larger windows do not move at 5, 20 or 60 s. At 32K the outcome depends on whether the 300 s
   backoff lapses inside the session: default 32K fails 12 / 6 / 4 turns (both engines) at 5 / 20 / 60 s, refactor 32K
   stock 18 / 5 / 3, oncall 32K stock 6 / 6 / 2. Read the 32K cells as "what a stuck backoff costs", not as a precise number.
-  Archive persistence is clocked too because its timestamped filenames are transcript bytes; `run_session` also removes
-  prior `replay-session_*` files from the test-isolated prune archive before each arm, so a same-second comparison cannot
-  inherit `_1` filename suffixes from the other arm.
+  Archive persistence uses the virtual calendar for timestamped filenames because those names are transcript bytes, while
+  retention sweeps keep real time (virtual timestamps are far ahead of real file mtimes). `run_session` holds prior
+  `replay-session_*` files aside and restores them after each arm, so a same-clock comparison cannot inherit `_1` filename
+  suffixes from the other arm; in an explicitly retained eval home the run's own files are preserved under the hold directory.
 * **A context-overflow path.** A provider rejects a request larger than the window. When the estimate the pre-request
   gate already uses (`estimate_messages_tokens_rough` of what is sent, after `select_context`, plus the 3,000-token tool
   overhead) exceeds the window, the request is not billed, `overflow_errors` counts it and the harness mirrors

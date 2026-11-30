@@ -16,11 +16,13 @@ from replay import (
     TOOLS_OVERHEAD_CHARS,
     FakeSummarizer,
     VirtualClock,
+    _ArchiveClockedTime,
     _common_prefix_len,
     _Session,
     _wire,
     _play,
     _result,
+    _isolated_replay_pruned_archives,
     error_fingerprint,
     error_fingerprints,
     pairing_violations,
@@ -644,6 +646,50 @@ def test_virtual_clock_moves_only_when_advanced_and_is_deterministic():
     assert (t0, w0) == (b.monotonic(), b.time()) and a.monotonic() == t0  # does not drift on its own
     a.advance(300)
     assert a.monotonic() - t0 == 300 and a.time() - w0 == 300
+
+
+def test_archive_clock_virtualizes_only_filename_time():
+    clock = VirtualClock(20)
+    archive_time = _ArchiveClockedTime(clock)
+    assert archive_time.time is time.time           # retention compares real file mtimes
+    assert archive_time.monotonic is time.monotonic
+    assert archive_time.gmtime().tm_year == time.gmtime(clock.time()).tm_year
+    assert archive_time.gmtime().tm_year != time.gmtime().tm_year
+
+
+def test_replay_archive_isolation_restores_prior_files_and_bounds_deletion(tmp_path, monkeypatch):
+    hermes_constants = types.ModuleType("hermes_constants")
+    hermes_constants.get_hermes_home = lambda: tmp_path
+    session_rules = types.ModuleType("session_rules")
+    session_rules.__path__ = []
+    media = types.ModuleType("session_rules.media")
+    media.PRUNED_SUBDIR = "cache/pruned"
+    monkeypatch.setitem(sys.modules, "hermes_constants", hermes_constants)
+    monkeypatch.setitem(sys.modules, "session_rules", session_rules)
+    monkeypatch.setitem(sys.modules, "session_rules.media", media)
+    monkeypatch.delenv("TAMERU_EVAL_HERMES_HOME", raising=False)
+    monkeypatch.delenv("TAMERU_EVAL_KEEP_HERMES_HOME", raising=False)
+
+    archive_dir = tmp_path / "cache/pruned"
+    archive_dir.mkdir(parents=True)
+    prior = archive_dir / "replay-session_prior.json"
+    prior.write_text("prior", encoding="utf-8")
+    with _isolated_replay_pruned_archives():
+        assert not prior.exists()
+        current = archive_dir / "replay-session_current.json"
+        current.write_text("current", encoding="utf-8")
+    assert prior.read_text(encoding="utf-8") == "prior"
+    assert not current.exists()                         # throwaway-home run artifacts do not accumulate
+    assert not list(archive_dir.glob(".replay-held-*"))
+
+    monkeypatch.setenv("TAMERU_EVAL_KEEP_HERMES_HOME", "1")
+    with _isolated_replay_pruned_archives():
+        kept = archive_dir / "replay-session_kept.json"
+        kept.write_text("kept", encoding="utf-8")
+    assert not kept.exists()
+    preserved = list(archive_dir.glob(".replay-held-*/current-run/replay-session_kept.json"))
+    assert len(preserved) == 1 and preserved[0].read_text(encoding="utf-8") == "kept"
+    assert prior.exists()
 
 
 def test_simulated_clock_patches_only_the_time_name_of_compression_modules_and_restores_it():
