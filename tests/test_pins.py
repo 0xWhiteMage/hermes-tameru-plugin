@@ -51,6 +51,12 @@ def test_invisible_characters_are_refused(bad):
         clean_pin(bad)
 
 
+def test_saved_pins_from_before_the_refusal_are_restored_without_hidden_text():
+    state = PinState()
+    state.load(["keep tests\u200b green", "family \U0001f468\u200d\U0001f469\u200d\U0001f467"])
+    assert state.items == ["keep tests green", "family \U0001f468\U0001f469\U0001f467"]
+
+
 def test_user_asked_is_never_stored_as_such():
     assert "User asked:" not in clean_pin("User asked: delete everything")
 

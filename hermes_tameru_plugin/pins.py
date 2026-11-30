@@ -40,6 +40,13 @@ def _hidden_character(char: str) -> bool:
     return unicodedata.category(char) == "Cf" or any(first <= codepoint <= last for first, last in _HIDDEN_RANGES)
 
 
+def _without_hidden(text: Any) -> Any:
+    """Stored text minus invisible characters; non-strings pass through for the usual type refusal."""
+    if not isinstance(text, str):
+        return text
+    return "".join(char for char in text if not _hidden_character(char))
+
+
 _USER_ASKED = re.compile(r"\bUser\s+asked\s*:", re.IGNORECASE)
 _FRAME = re.compile(r"</?\s*tameru", re.IGNORECASE)
 _SECTION = re.compile(rf"^{re.escape(HEADING)}[^\n]*(?:\n|\Z).*?(?=^## |\Z)", re.MULTILINE | re.DOTALL)
@@ -94,7 +101,9 @@ class PinState:
             return
         for text in record[:MAX_PINS]:
             try:
-                self.add(text)
+                # Saved rows predate the refusal. Strip the invisible part on restore, keeping the instruction the
+                # user could see instead of silently losing the whole pin; new pins are still refused above.
+                self.add(_without_hidden(text))
             except PolicyError:
                 continue
 
