@@ -745,6 +745,7 @@ _SECRET_FOLDED_LITERALS = (
     "pgpassword", "rediscliauth", "rediscli_auth", "rediscli-auth",
     "redis-cli", "machine ", "login ",
 )
+_SECRET_LITERALS_CASEFOLDED = tuple(lit.lower() for lit in _SECRET_LITERALS)
 
 
 def _secret_scan(text: str) -> bool:
@@ -1276,6 +1277,28 @@ def _is_progress_bar(line: str) -> bool:
 # run (base64 blob, minified bundle) must not make backtracking regexes
 # quadratic. The full line is still kept/emitted by callers.
 _RX_LINE_CAP = 2000
+
+
+def _search_capped_windows(rx: re.Pattern[str], text: str, overlap: int) -> re.Match[str] | None:
+    """Search an unanchored pattern across all of ``text`` while each regex
+    invocation sees at most ``_RX_LINE_CAP`` characters."""
+    if len(text) <= _RX_LINE_CAP:
+        return rx.search(text)
+    step = _RX_LINE_CAP - overlap
+    start = 0
+    while start < len(text):
+        end = min(len(text), start + _RX_LINE_CAP)
+        hit = rx.search(text, start, end)
+        # ``endpos`` looks like end-of-string to a trailing ``\b``. Defer a
+        # hit touching a non-final window edge; the overlapping next window
+        # classifies it with the following real character in scope.
+        if hit is not None and (hit.end() < end or end == len(text)):
+            return hit
+        if end == len(text):
+            return None
+        start += step
+    return None
+
 
 # A leading log timestamp is a prefix, not a fact: ISO / RFC3339, syslog
 # ("Mar 14 12:00:03") and bare "HH:MM:SS[.mmm]", optionally bracketed. It
@@ -4953,9 +4976,12 @@ _OUTCOME_SECRET_LINE_RE = re.compile(
 _OUTCOME_ANOMALY_RE = re.compile(r"\?\?\?|!\w[\w -]{1,30}!")
 # A decorated header ("=== warnings summary ===") or a docs pointer line
 # ("-- Docs: https://...") is furniture even when its text holds a warning
-# word — the failure vocabulary wants events, not framing.
-_OUTCOME_FRAME_RE = re.compile(r"^\s*[-=*_+#~]{3,}.*[-=*_+#~]{3,}\s*$")
+# word — the failure vocabulary wants events, not framing. Frame edges are
+# checked directly because regex edge quantifiers on a raw hostile line are a
+# needless backtracking hazard.
+_OUTCOME_FRAME_EDGE_CHARS = frozenset("-=*_+#~")
 _OUTCOME_DOC_LINK_RE = re.compile(r"(?i)^\s*-{0,3}\s*(?:docs?|see also|ref(?:erence)?|link)\s*:")
+_OUTCOME_DOC_LINK_WORD_RE = re.compile(r"(?i)^(?:docs?|see also|ref(?:erence)?|link)\s*:")
 # Perf: the failure-vocabulary probes merge into one scan — ERR_NEAR's
 # pattern verbatim, ANOMALY's appended (its `\w`/`[\w -]` classes match
 # either case already, so ERR_NEAR's leading `(?i)` changes nothing for it).
@@ -4963,11 +4989,35 @@ _OUTCOME_DOC_LINK_RE = re.compile(r"(?i)^\s*-{0,3}\s*(?:docs?|see also|ref(?:ere
 _OUTCOME_ERR_ANY_RE = re.compile(
     _OUTCOME_ERR_NEAR_RE.pattern + "|" + _OUTCOME_ANOMALY_RE.pattern
 )
-# FRAME and DOC_LINK both "match" guards on the same lines — one alternation.
-_OUTCOME_NOT_ERR_RE = re.compile(
-    _OUTCOME_FRAME_RE.pattern + "|" + _OUTCOME_DOC_LINK_RE.pattern.replace("(?i)", "", 1),
-    re.IGNORECASE,
-)
+def _outcome_is_frame_line(ln: str) -> bool:
+    """True when the first and last three non-whitespace characters are frame
+    glyphs and the two edges do not overlap — the linear form of the former
+    frame regex, checked against the real ends of the original line."""
+    stripped = ln.strip()
+    return (
+        len(stripped) >= 6
+        and all(ch in _OUTCOME_FRAME_EDGE_CHARS for ch in stripped[:3])
+        and all(ch in _OUTCOME_FRAME_EDGE_CHARS for ch in stripped[-3:])
+    )
+
+
+def _outcome_is_doc_link_line(ln: str) -> bool:
+    """Direct form of the documentation-link guard; no backtracking whitespace
+    regex is needed for this anchored prefix test."""
+    text = ln.lstrip()
+    dashes = 0
+    while dashes < len(text) and text[dashes] == "-" and dashes < 3:
+        dashes += 1
+    text = text[dashes:].lstrip()
+    return _OUTCOME_DOC_LINK_WORD_RE.match(text) is not None
+
+
+def _outcome_is_error_line(ln: str) -> bool:
+    if _outcome_is_frame_line(ln) or _outcome_is_doc_link_line(ln):
+        return False
+    return _OUTCOME_ERR_ANY_RE.search(ln) is not None
+
+
 # A run of 8+ box/block-drawing glyphs at line start is a download/progress
 # bar ("   ━━━━ 119.0/119.0 kB"), never failure context — _is_progress_bar
 # misses shapes that carry no % or /.
@@ -5027,6 +5077,20 @@ _OUTCOME_TABLE_HEADS = frozenset(
 )
 
 
+def _outcome_secret_hit(probe: str) -> bool:
+    """Outcome secret screen with three-way reasoning collapsed to the safe
+    output decision: no necessary literal is certainly clean; a capped-window
+    regex hit is confirmed risk; otherwise the bounded windows cover every
+    position and the line is clean. Secret token shapes need far less than the
+    512-character overlap for detection, while boundary-only false positives
+    can only reject a line, never expose credential material."""
+    if probe.isascii() and not any(
+        lit in probe.lower() for lit in _SECRET_LITERALS_CASEFOLDED
+    ):
+        return False
+    return _search_capped_windows(_OUTCOME_SECRET_LINE_RE, probe, 512) is not None
+
+
 def _outcome_worthy(ln: str, *, allow_short: bool = False) -> bool:
     """Same worthiness guards as the stream-break floor: substantive, not
     injection-shaped, not sink filler, never credential material. Landmark
@@ -5038,7 +5102,7 @@ def _outcome_worthy(ln: str, *, allow_short: bool = False) -> bool:
     if _is_trust_risk_line(ln) or _is_sink_noise(ln) or _TEST_FILE_NOISE_RE.search(ln):
         return False
     probe = ln if ln.isascii() else unicodedata.normalize("NFKC", ln)
-    if _OUTCOME_SECRET_LINE_RE.search(probe):
+    if _outcome_secret_hit(probe):
         return False
     if _OUTCOME_CRED_RE.search(probe):
         return False
@@ -5059,9 +5123,7 @@ def _outcome_lines_scan(lines: list[str]) -> tuple[tuple[int, str, str, str], ..
     # re-running the same four patterns on every line.
     is_err = [False] * len(lines)
     for i in nb_i:
-        is_err[i] = bool(
-            _OUTCOME_ERR_ANY_RE.search(lines[i]) and not _OUTCOME_NOT_ERR_RE.match(lines[i])
-        )
+        is_err[i] = _outcome_is_error_line(lines[i])
     err_near = [False] * len(lines)
     for i in nb_i:
         if is_err[i]:
