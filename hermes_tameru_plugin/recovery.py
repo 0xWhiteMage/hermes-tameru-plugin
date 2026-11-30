@@ -23,6 +23,7 @@ import re
 import subprocess
 import sys
 import threading
+import time
 from collections import OrderedDict
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -37,6 +38,7 @@ DEFAULT_MAX_CHARS = 12_000
 MAX_MAX_CHARS = 50_000
 MAX_GREP_CHARS = 200
 MAX_SCAN_ROWS = 20_000    # newest session rows a lookup considers
+_GREP_BATCH_LINES = 5_000  # lines per recovery-grep child: bounded memory without a hard scan-line ceiling
 DEFAULT_GREP_TIMEOUT = 2.0        # seconds a grep that may backtrack can run (in a child process) before it is killed
 DEFAULT_GREP_LINE_CHARS = 20_000  # chars of each line a grep scans (defence in depth; the rest of the line is not searched)
 
@@ -95,6 +97,24 @@ READ_ORIGINAL_SCHEMA = {**EXPAND_SCHEMA, "name": READ_ORIGINAL_TOOL_NAME}
 _REF_RE = re.compile(r"[0-9a-f]{16}|[0-9a-f]{8}")
 _NESTED_QUANTIFIER_RE = re.compile(r"[)][*+]|[)][{]\d*,?\d*[}]")   # fallback when ``re``'s parser is unreachable
 _TERMINATOR_RE = re.compile(r"(\r\n|\r|\n)")   # the same line breaks ``render`` counts lines by
+
+
+def _line_count(text: str) -> int:
+    """Lines in ``text`` under ``_TERMINATOR_RE`` without materializing them."""
+    return text.count("\n") + text.count("\r") - text.count("\r\n") + 1
+
+
+def _iter_lines(text: str):
+    """Yield ``(1-based number, line text, original line break)`` lazily."""
+    pos = 0
+    number = 1
+    for match in _TERMINATOR_RE.finditer(text):
+        yield number, text[pos:match.start()], match.group(0)
+        pos = match.end()
+        number += 1
+    yield number, text[pos:], ""
+
+
 _MISS_HINT = "session_search(query=..., role_filter='tool', session_id='{session_id}')"
 
 
@@ -126,32 +146,73 @@ def _linear_pattern(pattern: str) -> bool:
 
 
 def _grep_hits(
-    pattern: re.Pattern[str], texts: list[str], timeout: float,
+    pattern: re.Pattern[str], texts, timeout: float,
 ) -> tuple[list[int] | None, str]:
     """Indexes of ``texts`` that ``pattern`` matches: ``(hits, "")``, or ``(None, error)`` when the search ran past
-    ``timeout`` seconds (the child is killed) or the child could not run."""
+    ``timeout`` seconds overall (the child is killed) or the child could not run. ``texts`` may be a lazy iterable;
+    nonlinear expressions are scanned in bounded batches so dense output is not materialized line-object by line-object.
+    """
     if _linear_pattern(pattern.pattern):
-        return [i for i, text in enumerate(texts) if pattern.search(text)], ""
+        hits = []
+        for i, text in enumerate(texts):
+            if pattern.search(text):
+                if len(hits) < MAX_MAX_CHARS + 2:
+                    hits.append(i)
+        return hits, ""
     if not sys.executable:   # an embedded interpreter has no program to start
         return None, "grep could not run in a child process (no Python executable); use a literal pattern"
-    payload = json.dumps({"p": pattern.pattern, "t": texts}).encode("ascii")
-    try:
-        done = subprocess.run(
-            [sys.executable, "-I", "-S", "-c", _GREP_CHILD], input=payload, capture_output=True,
-            timeout=timeout, check=False, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
-    except subprocess.TimeoutExpired:
-        return None, (
-            f"grep timed out after {timeout:g} s and was stopped: the pattern backtracks too much on this output; "
-            "simplify it (a literal word, or fewer .* / \\w* repeats)"
-        )
-    except (OSError, ValueError, TypeError) as exc:
-        return None, f"grep could not run in a child process ({type(exc).__name__}); use a literal pattern"
-    try:
-        hits = json.loads(done.stdout.decode("ascii"))
-    except (ValueError, UnicodeDecodeError):
-        return None, "grep could not run in a child process (no result); use a literal pattern"
-    return [int(i) for i in hits], ""
+
+    deadline = time.monotonic() + timeout
+    hits: list[int] = []
+    batch: list[str] = []
+    batch_start = 0
+
+    def scan_batch() -> str:
+        nonlocal batch_start
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return (
+                f"grep timed out after {timeout:g} s and was stopped: the pattern backtracks too much on this output; "
+                "simplify it (a literal word, or fewer .* / \\w* repeats)"
+            )
+        payload = json.dumps({"p": pattern.pattern, "t": batch}).encode("ascii")
+        try:
+            done = subprocess.run(
+                [sys.executable, "-I", "-S", "-c", _GREP_CHILD], input=payload, capture_output=True,
+                timeout=remaining, check=False, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+        except subprocess.TimeoutExpired:
+            return (
+                f"grep timed out after {timeout:g} s and was stopped: the pattern backtracks too much on this output; "
+                "simplify it (a literal word, or fewer .* / \\w* repeats)"
+            )
+        except (OSError, ValueError, TypeError) as exc:
+            return f"grep could not run in a child process ({type(exc).__name__}); use a literal pattern"
+        try:
+            found = json.loads(done.stdout.decode("ascii"))
+        except (ValueError, UnicodeDecodeError):
+            return "grep could not run in a child process (no result); use a literal pattern"
+        hits.extend(batch_start + int(i) for i in found)
+        # No answer can return more matching lines than its character cap permits (each carries at
+        # least the line-number overhead). Retaining only this ordered prefix bounds the hit list
+        # while the scan continues through the input for exact line-capping accounting.
+        if len(hits) > MAX_MAX_CHARS + 2:
+            del hits[MAX_MAX_CHARS + 2:]
+        batch_start += len(batch)
+        batch.clear()
+        return ""
+
+    for text in texts:
+        batch.append(text)
+        if len(batch) >= _GREP_BATCH_LINES:
+            failure = scan_batch()
+            if failure:
+                return None, failure
+    if batch:
+        failure = scan_batch()
+        if failure:
+            return None, failure
+    return hits, ""
 
 
 def _backtracking_risk(pattern: str) -> bool:
@@ -541,9 +602,7 @@ def _expand(
             hint=_MISS_HINT.format(session_id=session_id or "<id>"),
         )
 
-    parts = _TERMINATOR_RE.split(original)   # text, break, text, ..., text
-    texts, breaks = parts[0::2], parts[1::2]
-    total = len(texts)
+    total = _line_count(original)
     first = first or 1
     last = min(last or total, total)
     if first > total:
@@ -551,31 +610,54 @@ def _expand(
     if last < first:
         return _error("end_line must not be before start_line", total_lines=total)
 
-    chosen = list(range(first, last + 1))
     capped = 0
     if pattern is not None:
         cap = max(1, grep_line_chars)
-        capped = sum(1 for n in chosen if len(texts[n - 1]) > cap)
-        hits, failure = _grep_hits(pattern, [texts[n - 1][:cap] for n in chosen], grep_timeout)
+
+        def scan_lines():
+            nonlocal capped
+            for n, line, _break in _iter_lines(original):
+                if n > last:
+                    break
+                if n < first:
+                    continue
+                capped += int(len(line) > cap)
+                yield line[:cap]
+
+        hits, failure = _grep_hits(pattern, scan_lines(), grep_timeout)
         if hits is None:
             return _error(failure)
-        chosen = [chosen[i] for i in hits]
+    else:
+        hits = []
+
     content: list[str] = []
     returned: list[int] = []
     used = 0
     truncated = False
-    for n in chosen:
-        line = texts[n - 1] + (breaks[n - 1] if n <= len(breaks) else "")
-        overhead = len(str(n)) + 2 if pattern is not None else 0
-        if used + len(line) + overhead > limit:
-            truncated = True
-            if not content:   # one oversized line: its head, so the call still makes progress
-                content.append(line[:max(1, limit - overhead)])
-                returned.append(n)
-            break
-        content.append(line)
-        returned.append(n)
-        used += len(line) + overhead
+    if pattern is None or hits:
+        stop = last if pattern is None else first + hits[-1]
+        hit_index = 0
+        for n, text, line_break in _iter_lines(original):
+            if n > stop:
+                break
+            if pattern is None:
+                if n < first:
+                    continue
+            else:
+                if n != first + hits[hit_index]:
+                    continue
+                hit_index += 1
+            line = text + line_break
+            overhead = len(str(n)) + 2 if pattern is not None else 0
+            if used + len(line) + overhead > limit:
+                truncated = True
+                if not content:   # one oversized line: its head, so the call still makes progress
+                    content.append(line[:max(1, limit - overhead)])
+                    returned.append(n)
+                break
+            content.append(line)
+            returned.append(n)
+            used += len(line) + overhead
     result: dict[str, Any] = {
         "ref": ref,
         "total_lines": total,

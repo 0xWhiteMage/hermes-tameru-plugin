@@ -10,6 +10,7 @@ import copy
 import json
 import threading
 import time
+import tracemalloc
 
 import pytest
 
@@ -240,6 +241,18 @@ def test_expand_accepts_loose_ref_and_numeric_spellings():
     assert json.loads(expand(store, json.dumps({"ref": REF, "end_line": 1})))["content"] == "line 1\n"
 
 
+def test_expand_a_small_range_does_not_materialize_every_line():
+    store = stocked("\n" * 200_000)
+    tracemalloc.start()
+    try:
+        out = call(store, ref=REF, start_line=1, end_line=1, max_chars=100)
+        _current, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert out["total_lines"] == 200_001 and out["returned_lines"] == [1, 1]
+    assert peak < 100_000, "the answer is built lazily; splitting the original would cost megabytes even for one line"
+
+
 @pytest.mark.parametrize("pattern", ["(x|x)*y", "(x+)+y", "(?:x+)*y", "(\\w+\\s?)+$"])
 def test_grep_with_catastrophic_backtracking_is_refused_not_run(pattern):
     """``re`` cannot be interrupted: ``(x|x)*y`` on a 26-character line took 13 seconds."""
@@ -283,6 +296,26 @@ def test_grep_matches_the_text_of_a_line_not_its_break():
     store = stocked("alpha\r\nbeta\r\n")
     out = call(store, ref=REF, grep="^beta$")
     assert out["matched_lines"] == [2] and out["content"] == "beta\r\n"
+
+
+def test_grep_dense_output_is_scanned_without_materializing_it():
+    store = stocked("\n" * 100_000)
+    tracemalloc.start()
+    try:
+        out = call(store, ref=REF, grep="a*", max_chars=1000)
+        _current, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert out["matched_lines"] and out["truncated"] is True
+    assert peak < 5_000_000, "batched lazy scanning stays bounded even when every empty line matches"
+
+
+def test_grep_hit_numbers_keep_their_original_indexes_across_batches():
+    lines = [""] * 10_002
+    lines[4_999] = "needle"
+    lines[10_000] = "needle"
+    out = call(stocked("\n".join(lines)), ref=REF, grep="needle")
+    assert out["matched_lines"] == [5_000, 10_001]
 
 
 # ---- expand: max_chars -------------------------------------------------------------------------
