@@ -23,7 +23,6 @@ import re
 import subprocess
 import sys
 import threading
-import time
 from collections import OrderedDict
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -38,18 +37,23 @@ DEFAULT_MAX_CHARS = 12_000
 MAX_MAX_CHARS = 50_000
 MAX_GREP_CHARS = 200
 MAX_SCAN_ROWS = 20_000    # newest session rows a lookup considers
-_GREP_BATCH_LINES = 5_000  # lines per recovery-grep child: bounded memory without a hard scan-line ceiling
 DEFAULT_GREP_TIMEOUT = 2.0        # seconds a grep that may backtrack can run (in a child process) before it is killed
 DEFAULT_GREP_LINE_CHARS = 20_000  # chars of each line a grep scans (defence in depth; the rest of the line is not searched)
 
 # The child that runs a grep which may backtrack: ``re`` cannot be interrupted in-process, a process can be killed.
 # Stdlib only, isolated (-I) and without site (-S), so it starts in tens of milliseconds and imports nothing of the
-# host. Input: JSON {"p": pattern, "t": [line, ...]} on stdin (ASCII: surrogates escaped); output: JSON hit indexes.
+# host. Input: one JSON header line {"p": pattern, "m": hit limit}, then one JSON string per line to scan
+# (ASCII: surrogates and line breaks escaped); output: JSON hit indexes.
 _GREP_CHILD = (
     "import json,re,sys\n"
-    "d=json.loads(sys.stdin.buffer.read().decode('ascii'))\n"
-    "p=re.compile(d['p'],re.IGNORECASE)\n"
-    "sys.stdout.write(json.dumps([i for i,t in enumerate(d['t']) if p.search(t)]))\n"
+    "h=json.loads(sys.stdin.buffer.readline().decode('ascii'))\n"
+    "p=re.compile(h['p'],re.IGNORECASE)\n"
+    "limit=h['m']\n"
+    "hits=[]\n"
+    "for i,line in enumerate(sys.stdin.buffer):\n"
+    "    t=json.loads(line)\n"
+    "    if p.search(t) and len(hits)<limit: hits.append(i)\n"
+    "sys.stdout.write(json.dumps(hits))\n"
 )
 
 EXPAND_SCHEMA: dict[str, Any] = {
@@ -145,74 +149,99 @@ def _linear_pattern(pattern: str) -> bool:
         return False
 
 
+def _grep_timeout_message(timeout: float) -> str:
+    return (
+        f"grep timed out after {timeout:g} s and was stopped: the pattern backtracks too much on this output; "
+        "simplify it (a literal word, or fewer .* / \\w* repeats)"
+    )
+
+
 def _grep_hits(
     pattern: re.Pattern[str], texts, timeout: float,
 ) -> tuple[list[int] | None, str]:
     """Indexes of ``texts`` that ``pattern`` matches: ``(hits, "")``, or ``(None, error)`` when the search ran past
-    ``timeout`` seconds overall (the child is killed) or the child could not run. ``texts`` may be a lazy iterable;
-    nonlinear expressions are scanned in bounded batches so dense output is not materialized line-object by line-object.
+    ``timeout`` seconds (the child is killed) or the child could not run. ``texts`` may be a lazy iterable. A nonlinear
+    search streams the iterable through one isolated child, so neither side materializes dense output line-object by
+    line-object and one slow pattern cannot hang the host.
     """
+    hit_limit = MAX_MAX_CHARS + 2
     if _linear_pattern(pattern.pattern):
         hits = []
         for i, text in enumerate(texts):
-            if pattern.search(text):
-                if len(hits) < MAX_MAX_CHARS + 2:
-                    hits.append(i)
+            if pattern.search(text) and len(hits) < hit_limit:
+                hits.append(i)
         return hits, ""
     if not sys.executable:   # an embedded interpreter has no program to start
         return None, "grep could not run in a child process (no Python executable); use a literal pattern"
 
-    deadline = time.monotonic() + timeout
-    hits: list[int] = []
-    batch: list[str] = []
-    batch_start = 0
+    iterator = iter(texts)
+    try:
+        first = next(iterator)
+    except StopIteration:
+        return [], ""
+    # Pulling the first searchable line happens before the child and its timer start. A narrow range late in a dense
+    # original therefore pays its seek cost once, instead of spending the regex timeout while the child is still waiting.
+    try:
+        proc = subprocess.Popen(
+            [sys.executable, "-I", "-S", "-c", _GREP_CHILD], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except (OSError, ValueError, TypeError) as exc:
+        return None, f"grep could not run in a child process ({type(exc).__name__}); use a literal pattern"
 
-    def scan_batch() -> str:
-        nonlocal batch_start
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            return (
-                f"grep timed out after {timeout:g} s and was stopped: the pattern backtracks too much on this output; "
-                "simplify it (a literal word, or fewer .* / \\w* repeats)"
-            )
-        payload = json.dumps({"p": pattern.pattern, "t": batch}).encode("ascii")
-        try:
-            done = subprocess.run(
-                [sys.executable, "-I", "-S", "-c", _GREP_CHILD], input=payload, capture_output=True,
-                timeout=remaining, check=False, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            )
-        except subprocess.TimeoutExpired:
-            return (
-                f"grep timed out after {timeout:g} s and was stopped: the pattern backtracks too much on this output; "
-                "simplify it (a literal word, or fewer .* / \\w* repeats)"
-            )
-        except (OSError, ValueError, TypeError) as exc:
-            return f"grep could not run in a child process ({type(exc).__name__}); use a literal pattern"
-        try:
-            found = json.loads(done.stdout.decode("ascii"))
-        except (ValueError, UnicodeDecodeError):
-            return "grep could not run in a child process (no result); use a literal pattern"
-        hits.extend(batch_start + int(i) for i in found)
-        # No answer can return more matching lines than its character cap permits (each carries at
-        # least the line-number overhead). Retaining only this ordered prefix bounds the hit list
-        # while the scan continues through the input for exact line-capping accounting.
-        if len(hits) > MAX_MAX_CHARS + 2:
-            del hits[MAX_MAX_CHARS + 2:]
-        batch_start += len(batch)
-        batch.clear()
-        return ""
+    output: list[bytes] = []
+    write_errors: list[str] = []
+    read_errors: list[str] = []
 
-    for text in texts:
-        batch.append(text)
-        if len(batch) >= _GREP_BATCH_LINES:
-            failure = scan_batch()
-            if failure:
-                return None, failure
-    if batch:
-        failure = scan_batch()
-        if failure:
-            return None, failure
-    return hits, ""
+    def write_input() -> None:
+        assert proc.stdin is not None
+        try:
+            proc.stdin.write(json.dumps({"p": pattern.pattern, "m": hit_limit}, separators=(",", ":")).encode("ascii") + b"\n")
+            proc.stdin.write(json.dumps(first).encode("ascii") + b"\n")
+            for text in iterator:
+                proc.stdin.write(json.dumps(text).encode("ascii") + b"\n")
+        except Exception as exc:
+            write_errors.append(type(exc).__name__)
+        finally:
+            try:
+                assert proc.stdin is not None
+                proc.stdin.close()
+            except Exception:
+                pass
+
+    def read_output() -> None:
+        assert proc.stdout is not None
+        try:
+            while True:
+                chunk = proc.stdout.read(65_536)
+                if not chunk:
+                    break
+                output.append(chunk)
+        except Exception as exc:
+            read_errors.append(type(exc).__name__)
+
+    writer = threading.Thread(target=write_input, daemon=True)
+    reader = threading.Thread(target=read_output, daemon=True)
+    writer.start()
+    reader.start()
+    timed_out = False
+    try:
+        proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        proc.kill()
+        proc.wait()
+    writer.join(1)
+    reader.join(1)
+    if timed_out:
+        return None, _grep_timeout_message(timeout)
+    if write_errors or read_errors or proc.returncode != 0:
+        return None, "grep could not run in a child process (no result); use a literal pattern"
+    try:
+        hits = json.loads(b"".join(output).decode("ascii"))
+    except (ValueError, UnicodeDecodeError):
+        return None, "grep could not run in a child process (no result); use a literal pattern"
+    return [int(i) for i in hits], ""
 
 
 def _backtracking_risk(pattern: str) -> bool:

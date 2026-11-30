@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import copy
 import json
+import re
+import subprocess
 import threading
 import time
 import tracemalloc
@@ -24,6 +26,7 @@ from hermes_tameru_plugin.recovery import (
     OriginalStore,
     StoredOriginal,
     expand,
+    _grep_hits,
     session_lookup_factory,
 )
 from hermes_tameru_plugin.render import RenderStats, header_only, make_ref
@@ -307,15 +310,39 @@ def test_grep_dense_output_is_scanned_without_materializing_it():
     finally:
         tracemalloc.stop()
     assert out["matched_lines"] and out["truncated"] is True
-    assert peak < 5_000_000, "batched lazy scanning stays bounded even when every empty line matches"
+    assert peak < 5_000_000, "streaming lazy scanning stays bounded even when every empty line matches"
 
 
-def test_grep_hit_numbers_keep_their_original_indexes_across_batches():
+def test_grep_hit_numbers_keep_their_original_indexes_in_dense_output():
     lines = [""] * 10_002
     lines[4_999] = "needle"
     lines[10_000] = "needle"
     out = call(stocked("\n".join(lines)), ref=REF, grep="needle")
     assert out["matched_lines"] == [5_000, 10_001]
+
+
+def test_grep_uses_one_streaming_child(monkeypatch):
+    store = stocked("x\n" * 10_000)
+    real_popen = subprocess.Popen
+    popens = []
+
+    def counting_popen(*args, **kwargs):
+        proc = real_popen(*args, **kwargs)
+        popens.append(proc)
+        return proc
+
+    monkeypatch.setattr(subprocess, "Popen", counting_popen)
+    out = call(store, ref=REF, grep="x*")
+    assert out["matched_lines"] and len(popens) == 1
+
+
+def test_grep_timer_starts_after_the_lazy_scan_reaches_the_range():
+    def slowly_reaches_text():
+        time.sleep(0.1)
+        yield "needle"
+
+    hits, failure = _grep_hits(re.compile("needle|missing"), slowly_reaches_text(), 0.05)
+    assert (hits, failure) == ([0], "")
 
 
 # ---- expand: max_chars -------------------------------------------------------------------------
