@@ -300,7 +300,7 @@ def test_quoted_credential_passphrases_are_redacted():
     assert _redact('api_tokens = correcthorsebattery') == 'api_tokens = ***'
     shell_text = 'printf "password:"; ./restore-backups'
     assert _redact(shell_text) == shell_text
-    usage_json = '{"token_count": 123456, "text":"keep"}'
+    usage_json = '{"token_count": 123456, "prompt_tokens": 123, "max_tokens": 456, "text":"keep"}'
     assert _redact(usage_json) == usage_json
     numeric_json = _redact('{"password": 123456, "text":"keep"}')
     assert numeric_json == '{"password": ***, "text":"keep"}'
@@ -308,6 +308,8 @@ def test_quoted_credential_passphrases_are_redacted():
         'printf "pass"word": "; ./restore',
         'printf pass"word"": "\n./restore "backup"',
         'printf pa"ss"word": "; ./restore',
+        '  printf "  password:"; ./restore',
+        'printf " password:"; ./restore',
     )
     for raw in shell_labels:
         assert _redact(raw) == raw

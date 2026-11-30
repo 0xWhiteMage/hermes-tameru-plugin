@@ -61,6 +61,7 @@ _QUOTED_CREDENTIAL_SCAN_CHARS = 16_384
 _CREDENTIAL_METADATA_SUFFIXES = ("_count", "_counts", "_usage")
 _CREDENTIAL_METADATA_KEYS = {
     "input_tokens", "output_tokens", "total_tokens", "cache_read_tokens", "cache_write_tokens",
+    "prompt_tokens", "completion_tokens", "max_tokens", "token_limit", "token_limits",
 }
 
 
@@ -80,6 +81,32 @@ def _mask_credential_assignment(match: re.Match[str]) -> str:
             masked += match.group(0)[-suffix_len:]
     return masked
 
+
+def _shell_word_start_tracker(text: str):
+    """Return shell-word starts for monotonically increasing positions in one pass."""
+    cursor = 0
+    state = None
+    word_start = None
+
+    def at(position: int) -> int:
+        nonlocal cursor, state, word_start
+        while cursor < position:
+            char = text[cursor]
+            if state is not None:
+                if char == state and (state == "'" or _unescaped(text, cursor)):
+                    state = None
+            elif char in "\"'":
+                if word_start is None:
+                    word_start = cursor
+                state = char
+            elif char in " \t\r\n;|&":
+                word_start = None
+            elif word_start is None:
+                word_start = cursor
+            cursor += 1
+        return word_start if word_start is not None else position
+
+    return at
 
 def _shell_quote_closes_at(text: str, start: int, end: int) -> bool:
     """Whether the quote at ``end - 1`` closes shell quoting scanned from ``start``."""
@@ -592,6 +619,7 @@ def _redact_quoted_credential_assignments(text: str) -> str:
     """Mask quoted credential values, including multiline and triple-quoted passphrases."""
     parts: list[str] = []
     pos = 0
+    shell_word_start_at = _shell_word_start_tracker(text)
     for match in _QUOTED_CREDENTIAL_START.finditer(text):
         if match.start() < pos:
             continue
@@ -604,8 +632,7 @@ def _redact_quoted_credential_assignments(text: str) -> str:
         # before the colon, so it is not this shell shape even when the value starts with
         # whitespace; inner quotes of the other kind (``echo "password = '...'"``) remain
         # valid assignments and are masked.
-        before_key = match.start() - 1
-        shell_word_start = before_key if before_key >= 0 and text[before_key] == quote else match.start()
+        shell_word_start = shell_word_start_at(match.start())
         closes_outer_shell_word = bool(
             not opener.startswith("\\")
             and _shell_quote_closes_at(text, shell_word_start, match.end())
