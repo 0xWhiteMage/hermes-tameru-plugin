@@ -12,6 +12,7 @@ the section goes through Hermes' own compaction redactor.
 from __future__ import annotations
 
 import re
+import unicodedata
 from typing import Any
 
 from .hermes_compat import redact_compaction_text
@@ -23,6 +24,22 @@ MAX_PINS = 5
 PIN_CHARS = 300
 TOTAL_CHARS = 1500
 _CONTROL = re.compile(r"[\x00-\x1f\x7f\u2028\u2029\u202a-\u202e\u2066-\u2069]")   # control characters, line separators and direction overrides, written as escapes
+# Invisible/default-ignorable ranges that are not reliably classified as format controls. These characters can carry
+# text a model reads while rendering no visible glyph; pins are privileged user instructions, so hidden paste-in text
+# is not acceptable there.
+_HIDDEN_RANGES = (
+    (0x034F, 0x034F), (0x115F, 0x1160), (0x17B4, 0x17B5), (0x180B, 0x180F), (0x3164, 0x3164),
+    (0xFE00, 0xFE0F), (0xFFA0, 0xFFA0), (0xFFF0, 0xFFF8), (0x1BCA0, 0x1BCA3), (0x1D173, 0x1D17A),
+    (0xE0000, 0xE0FFF),
+)
+_HIDDEN_REFUSAL = "That line holds invisible characters that the model could read but you would not see, so it was not pinned."
+
+
+def _hidden_character(char: str) -> bool:
+    codepoint = ord(char)
+    return unicodedata.category(char) == "Cf" or any(first <= codepoint <= last for first, last in _HIDDEN_RANGES)
+
+
 _USER_ASKED = re.compile(r"\bUser\s+asked\s*:", re.IGNORECASE)
 _FRAME = re.compile(r"</?\s*tameru", re.IGNORECASE)
 _SECTION = re.compile(rf"^{re.escape(HEADING)}[^\n]*(?:\n|\Z).*?(?=^## |\Z)", re.MULTILINE | re.DOTALL)
@@ -32,6 +49,8 @@ def clean_pin(text: Any) -> str:
     """One safe line of the user's text, or a PolicyError saying why it cannot be pinned."""
     if not isinstance(text, str):
         raise PolicyError("Write the instruction after /tameru pin.")
+    if any(_hidden_character(char) for char in text):
+        raise PolicyError(_HIDDEN_REFUSAL)
     line = " ".join(_CONTROL.sub(" ", text).split())
     if not line:
         raise PolicyError("Write the instruction after /tameru pin.")
