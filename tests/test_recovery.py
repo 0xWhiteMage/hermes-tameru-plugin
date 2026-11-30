@@ -845,18 +845,17 @@ class TestStaleReadRejection:
         import json as _json
         import threading
         from concurrent.futures import ThreadPoolExecutor
-        from hermes_state import SessionDB
         from hermes_tameru_plugin.engine import EXPAND_TOOL_NAME, READ_ORIGINAL_TOOL_NAME
         name = READ_ORIGINAL_TOOL_NAME if tool_name == "read" else EXPAND_TOOL_NAME
         engine = make_engine()
-        engine.bind_session_state(session_db, "sess-1")
+        session_db.bind(engine, "sess-1")
         raw = "seed original\n" + "payload line\n" * 20
         tool_row = _flush_a_tool_turn(session_db, raw)
         ref = make_ref(tool_row, raw)
         old_store = engine._store
         entered = threading.Event()
         release = threading.Event()
-        real_get = session_db.get_messages
+        real_get = session_db.db.get_messages
 
         def paused(*a, **k):
             rows = real_get(*a, **k)
@@ -864,24 +863,27 @@ class TestStaleReadRejection:
             assert release.wait(10), "reader was not released"
             return rows
 
-        session_db.get_messages = paused
+        session_db.db.get_messages = paused
         db2 = None
         executor = ThreadPoolExecutor(max_workers=1)
         try:
             future = executor.submit(engine.handle_tool_call, name, {"ref": ref})
             assert entered.wait(10), "reader never reached the archive lookup"
             if transition == "rebind":
-                db2 = SessionDB(tmp_path / "other.db")
+                (tmp_path / "other").mkdir(exist_ok=True)
+                db2 = RealSession(tmp_path / "other" / "state.db")
                 db2.create_session("sess-2", "cli")
-                engine.bind_session_state(db2, "sess-2")
+                db2.bind(engine, "sess-2")
             elif transition == "same_id_db":
-                db2 = SessionDB(tmp_path / "other.db")
+                (tmp_path / "other").mkdir(exist_ok=True)
+                db2 = RealSession(tmp_path / "other" / "state.db")
                 db2.create_session("sess-1", "cli")
-                engine.bind_session_state(db2, "sess-1")
+                db2.bind(engine, "sess-1")
             elif transition == "rotation_other_db":
-                db2 = SessionDB(tmp_path / "other.db")
+                (tmp_path / "other").mkdir(exist_ok=True)
+                db2 = RealSession(tmp_path / "other" / "state.db")
                 db2.create_session("sess-2", "cli")
-                engine.on_session_start("sess-2", session_db=db2,
+                engine.on_session_start("sess-2", session_db=db2.db,
                                         boundary_reason="compression",
                                         old_session_id="sess-1")
             elif transition == "detach_db":
@@ -902,7 +904,7 @@ class TestStaleReadRejection:
                 assert "error" in still
         finally:
             release.set()
-            session_db.get_messages = real_get
+            session_db.db.get_messages = real_get
             executor.shutdown(wait=True)
             if db2 is not None:
                 db2.close()
