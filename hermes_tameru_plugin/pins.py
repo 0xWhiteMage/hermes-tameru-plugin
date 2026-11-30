@@ -73,7 +73,9 @@ class PinState:
         self.items = []
         if not isinstance(record, list):
             return
-        for text in record[:MAX_PINS]:
+        for text in record:
+            if len(self.items) >= MAX_PINS:
+                break
             try:
                 self.add(text)
             except PolicyError:

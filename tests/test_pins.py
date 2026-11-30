@@ -68,6 +68,12 @@ def test_unpin_by_number():
         state.drop(5)
 
 
+def test_load_ignores_invalid_entries_without_discarding_later_valid_pins():
+    state = PinState()
+    state.load(["x" * (PIN_CHARS + 1)] * MAX_PINS + ["valid"])
+    assert state.items == ["valid"]
+
+
 def test_unpin_rejects_a_non_int_number():
     # `True` used to drop pin 1 (`True == 1`), and `1.5` passed the range check then
     # crashed inside `list.pop` with a cryptic TypeError
