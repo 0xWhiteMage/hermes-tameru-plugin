@@ -120,6 +120,12 @@ class RealSession:
             include_lineage=kwargs.get("include_ancestors", False)))
         return [row.as_wire_row() for row in rows]
 
+    def active_watermark(self, session_id: str) -> int:
+        if not self.native:
+            return self.db.get_active_message_watermark(session_id)
+        watermark = self.store.messages.active_watermark(session_id)
+        return int(watermark.last_active) if watermark.last_active is not None else 0
+
     def compact(self, session_id: str, rows: list[dict[str, Any]], **kwargs: Any) -> int:
         """Commit a full compaction through the native handle; pinned Hermes uses its legacy equivalent."""
         if not self.native:
