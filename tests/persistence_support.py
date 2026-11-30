@@ -62,6 +62,11 @@ class RealSession:
 
         return str(self.store.sessions.create(NewSession(session_id=session_id, source=source, **kwargs)))
 
+    def end_session(self, session_id: str, reason: str) -> None:
+        if not self.native:
+            return self.db.end_session(session_id, reason)
+        return self.store.sessions.end(session_id, reason)
+
     def append_rows(self, session_id: str, rows: list[dict[str, Any]]) -> int:
         if not self.native:
             return self.db.append_messages_batch(session_id, rows)
