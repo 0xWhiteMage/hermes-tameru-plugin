@@ -35,9 +35,16 @@ _SESSION_FIELDS = (
 )
 _SAFE_FILE = re.compile(r"[^A-Za-z0-9_.-]+")
 _CREDENTIAL_ASSIGNMENT = re.compile(
-    r"(?i)\b([a-z0-9_]*(?:api[_-]?key|token|secret|password|passwd|private[_-]?key))"
+    r"(?i)\b([a-z0-9_]*(?:api[_-]?key|token|secret|passphrase|password|passwd|private[_-]?key))"
     r"(\s*[:=]\s*)([\"']?)[^\s\"']{6,}\3"
 )
+_QUOTED_CREDENTIAL_START = re.compile(
+    r"(?i)\b([a-z0-9_]*(?:api[_-]?key|token|secret|passphrase|password|passwd|private[_-]?key))"
+    r"((?:\\?[\"'])?\s*[:=]\s*)(\\?[\"'])"
+)
+_QUOTED_CREDENTIAL_SCAN_CHARS = 16_384
+
+
 _BEARER = re.compile(r"(?i)\b(bearer\s+)[A-Za-z0-9._~+/=-]{8,}")
 _AUTHORIZATION_START = re.compile(
     r"(?i)(?<![a-z0-9])authorization([\"']?)\s*[:=]\s*([\"']?)"
@@ -528,6 +535,63 @@ def _json(value: Any) -> Any:
         return value
 
 
+def _redact_quoted_credential_assignments(text: str) -> str:
+    """Mask quoted credential values, including multiline and triple-quoted passphrases."""
+    parts: list[str] = []
+    pos = 0
+    for match in _QUOTED_CREDENTIAL_START.finditer(text):
+        if match.start() < pos:
+            continue
+        opener = match.group(3)
+        quote = opener[-1]
+        content_start = match.end()
+        serialized = opener.startswith("\\")
+        if not serialized and text.startswith(quote * 2, content_start):
+            opener = quote * 3
+            content_start += 2
+        scan_end = min(len(text), content_start + _QUOTED_CREDENTIAL_SCAN_CHARS)
+        close_start = None
+        close_end = None
+        if serialized or len(opener) == 3:
+            probe = content_start
+            while True:
+                found = text.find(opener, probe, scan_end)
+                if found == -1:
+                    break
+                if serialized or _unescaped(text, found):
+                    close_start = found
+                    close_end = found + len(opener)
+                    break
+                probe = found + 1
+        else:
+            escaped = False
+            cursor = content_start
+            while cursor < scan_end:
+                char = text[cursor]
+                if escaped:
+                    escaped = False
+                elif char == "\\":
+                    escaped = True
+                elif char == quote:
+                    close_start = cursor
+                    close_end = cursor + 1
+                    break
+                cursor += 1
+        if close_start is None:
+            # An unterminated credential value is credential-shaped too. Mask the rest of the
+            # export rather than leaving a long value's tail visible after the scan window.
+            close_start = close_end = len(text)
+        if close_start - content_start < 6:
+            continue
+        parts.append(text[pos:match.start()])
+        parts.append(match.group(1) + match.group(2) + opener + "***" + opener)
+        pos = close_end
+    if not parts:
+        return text
+    parts.append(text[pos:])
+    return "".join(parts)
+
+
 def _redact(text: str) -> str:
     # Mask authorization credentials first, then hide every authorization-shaped word while the
     # broader host redactor runs. Hermes intentionally treats those words as secret keys, but it
@@ -546,6 +610,7 @@ def _redact(text: str) -> str:
         redacted = redact_compaction_text(redacted)
     except Exception:
         pass
+    redacted = _redact_quoted_credential_assignments(redacted)
     redacted = _CREDENTIAL_ASSIGNMENT.sub(lambda match: match.group(1) + match.group(2) + "***", redacted)
     redacted = _BEARER.sub(lambda match: match.group(1) + "***", redacted)
     for index in range(len(protected) - 1, -1, -1):

@@ -248,6 +248,48 @@ def test_digest_proofs_are_redacted_and_the_next_instruction_survives():
     assert "deadbeef" not in split_digest_quoted and "https://x" in split_digest_quoted
 
 
+def test_quoted_credential_passphrases_are_redacted():
+    from hermes_tameru_plugin.handoff import _redact
+
+    cases = (
+        'password = "correct horse battery"',
+        'passphrase = "correct horse battery"',
+        "db_password: 'correct horse battery'",
+        '{"password": "correct horse battery"}',
+        r'{\"password\":\"correct horse battery\",\"next\":\"keep\"}',
+    )
+    for raw in cases:
+        redacted = _redact(raw)
+        assert "correct horse battery" not in redacted
+        assert "***" in redacted
+    assert r'\"next\":\"keep\"' in _redact(cases[-1])
+    assert _redact('note = "correct horse battery"') == 'note = "correct horse battery"'
+    assert _redact('password = "short"') == 'password = "short"'
+    unterminated = _redact('password = "correct horse battery')
+    assert "correct horse battery" not in unterminated and unterminated == 'password = "***"'
+    assert _redact("passphrase = correcthorsebattery") == "passphrase = ***"
+    continued = _redact('password = "correct horse\\\nbattery"\nnext visible')
+    assert continued == 'password = "***"\nnext visible'
+    multiline = _redact('password = "correct horse\nbattery"\nnext visible')
+    assert multiline == 'password = "***"\nnext visible'
+    triple = _redact('password = """correct horse battery"""\nnext visible')
+    assert triple == 'password = """***"""\nnext visible'
+    oversized = _redact('password = "' + ('correct horse battery\n' * 700) + 'tail')
+    assert 'correct horse battery' not in oversized and 'tail' not in oversized
+
+
+def test_exported_handoff_redacts_quoted_credential_passphrases(tmp_path):
+    db = make_db(tmp_path / "state.db")
+    conn = sqlite3.connect(db)
+    conn.execute("UPDATE messages SET content=? WHERE id=1", ('use password = "correct horse battery" exactly once',))
+    conn.commit()
+    conn.close()
+    result = export_handoff(db, "old-session", tmp_path / "quoted-secret-export")
+    exported = result.handoff_path.read_text() + result.digest_path.read_text()
+    assert "correct horse battery" not in exported
+    assert 'password = "***"' in exported
+
+
 def test_exported_handoff_redacts_curl_inline_user_passwords(tmp_path):
     db = make_db(tmp_path / "state.db")
     conn = sqlite3.connect(db)
