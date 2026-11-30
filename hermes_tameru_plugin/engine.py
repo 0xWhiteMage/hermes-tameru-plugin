@@ -402,8 +402,10 @@ def _without_host_archive_pointer(text: str) -> str:
     stripped = text.rstrip()
     if "[tameru:" not in stripped[:400]:
         return text
-    found = ARCHIVE_POINTER_RE.search(stripped)
-    return stripped[:found.start()].rstrip() if found is not None and found.end() == len(stripped) else text
+    archive_at = stripped.rfind(" — full result: ")
+    if archive_at >= 0 and _ARCHIVE_POINTER_LINE_RE.fullmatch(stripped[archive_at:]):
+        return stripped[:archive_at].rstrip()
+    return text
 
 
 def _digest(text: str) -> str:
