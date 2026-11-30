@@ -18,6 +18,7 @@ import threading
 
 import pytest
 from engine_support import Chat, assert_wrapped_before_archive_pointer, demote, make_engine, observe_prune_archives
+from persistence_support import RealSession
 
 from hermes_tameru_plugin.config import TameruSettings
 from hermes_tameru_plugin.hermes_compat import (
@@ -218,33 +219,31 @@ def test_a_grep_that_needs_a_child_process_says_so_when_there_is_no_interpreter(
 # ---- the archive across a session rotation (real SessionDB) ------------------------------------------
 @pytest.mark.real_hermes
 def test_a_ref_is_found_in_the_parent_session_after_a_rotation(tmp_path) -> None:
-    from hermes_state import SessionDB
-
     from hermes_tameru_plugin.recovery import session_lookup_factory
     from hermes_tameru_plugin.render import make_ref
 
-    db = SessionDB(tmp_path / "state.db")
+    db = RealSession(tmp_path / "state.db")
     try:
         db.create_session("parent", "cli")
         original = "\n".join(f"row {i}: fine" for i in range(1, 200)) + "\nrow 200: FAILED hard"
         db.append_message("parent", "user", "run the job")
-        db.append_messages_batch("parent", [
+        db.append_rows("parent", [
             {"role": "assistant", "content": "", "tool_calls": [
                 {"id": "call_1", "type": "function", "function": {"name": "terminal", "arguments": "{}"}}]},
             {"role": "tool", "content": original, "tool_name": "terminal", "tool_call_id": "call_1"},
         ])
-        ref = make_ref(db.get_messages_as_conversation("parent")[-1], original)
+        ref = make_ref(db.conversation("parent")[-1], original)
         db.end_session("parent", "compression")                       # Hermes' rotation: parent -> child
         db.create_session("child", "cli", parent_session_id="parent")
-        assert session_lookup_factory(db, "child", make_ref)(ref) == original
-        assert session_lookup_factory(db, "parent", make_ref)(ref) == original
+        assert session_lookup_factory(db.db, "child", make_ref)(ref) == original
+        assert session_lookup_factory(db.db, "parent", make_ref)(ref) == original
         out = json.loads(expand(
             OriginalStore(10, 10**6), {"ref": ref, "start_line": 200},
-            session_lookup=session_lookup_factory(db, "child", make_ref), session_id="child",
+            session_lookup=session_lookup_factory(db.db, "child", make_ref), session_id="child",
         ))
         assert out["content"] == "row 200: FAILED hard"
         db.create_session("other", "cli")                              # an unrelated session sees nothing
-        assert session_lookup_factory(db, "other", make_ref)(ref) is None
+        assert session_lookup_factory(db.db, "other", make_ref)(ref) is None
     finally:
         db.close()
 
