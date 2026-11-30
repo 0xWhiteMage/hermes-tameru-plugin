@@ -88,6 +88,7 @@ def pytest_configure(config):
     config.addinivalue_line("markers", "real_hermes: needs a real Hermes checkout (HERMES_REPO_ROOT); skipped otherwise")
     config.addinivalue_line("markers", "stub_only: only meaningful against tests/hermes_stub; skipped on real Hermes")
     config.addinivalue_line("markers", "perf: scaling/performance assertion; CI runs the suite with -m 'not perf'")
+    config.addinivalue_line("markers", "pinned_baseline: exact replay comparison recorded on HERMES_PIN")
 
 
 def _hermes_checkout_revision(root: Path) -> str | None:
@@ -116,20 +117,13 @@ def pytest_collection_modifyitems(config, items):
     skip_unpinned_eval = pytest.mark.skip(
         reason="evaluation baselines are recorded on HERMES_PIN; use the pinned Hermes checkout"
     )
-    eval_root = TESTS_DIR / "eval"
     pinned_eval = _eval_checkout_is_pinned()
     for item in items:
         if "real_hermes" in item.keywords and not REAL_HERMES:
             item.add_marker(skip_real)
         if "stub_only" in item.keywords and REAL_HERMES:
             item.add_marker(skip_stub)
-        item_path = Path(str(item.path if hasattr(item, "path") else item.fspath)).resolve()
-        if (
-            REAL_HERMES
-            and not pinned_eval
-            and "real_hermes" in item.keywords
-            and eval_root in item_path.parents
-        ):
+        if REAL_HERMES and not pinned_eval and "pinned_baseline" in item.keywords:
             item.add_marker(skip_unpinned_eval)
 
 
