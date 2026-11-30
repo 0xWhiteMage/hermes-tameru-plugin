@@ -8,6 +8,7 @@ import sys
 import time
 import types
 from contextlib import nullcontext
+from pathlib import Path
 
 import pytest
 from fixtures import hermes_payloads as hp
@@ -657,43 +658,73 @@ def test_archive_clock_virtualizes_only_filename_time():
     assert archive_time.gmtime().tm_year != time.gmtime().tm_year
 
 
-def test_replay_archive_isolation_restores_prior_files_and_bounds_deletion(tmp_path, monkeypatch):
+def test_replay_archive_isolation_uses_a_unique_home_without_touching_prior_archives(tmp_path, monkeypatch):
     hermes_constants = types.ModuleType("hermes_constants")
-    hermes_constants.get_hermes_home = lambda: tmp_path
-    session_rules = types.ModuleType("session_rules")
-    session_rules.__path__ = []
-    media = types.ModuleType("session_rules.media")
-    media.PRUNED_SUBDIR = "cache/pruned"
+    active = {"home": tmp_path}
+
+    def set_override(path):
+        previous = active["home"]
+        active["home"] = Path(path)
+        return previous
+
+    def reset_override(previous):
+        active["home"] = previous
+
+    hermes_constants.get_hermes_home = lambda: active["home"]
+    hermes_constants.set_hermes_home_override = set_override
+    hermes_constants.reset_hermes_home_override = reset_override
     monkeypatch.setitem(sys.modules, "hermes_constants", hermes_constants)
-    monkeypatch.setitem(sys.modules, "session_rules", session_rules)
-    monkeypatch.setitem(sys.modules, "session_rules.media", media)
     monkeypatch.delenv("TAMERU_EVAL_HERMES_HOME", raising=False)
     monkeypatch.delenv("TAMERU_EVAL_KEEP_HERMES_HOME", raising=False)
 
-    archive_dir = tmp_path / "cache/pruned"
-    archive_dir.mkdir(parents=True)
-    prior = archive_dir / "replay-session_prior.json"
+    prior_dir = tmp_path / "cache/pruned"
+    prior_dir.mkdir(parents=True)
+    prior = prior_dir / "replay-session_prior.json"
     prior.write_text("prior", encoding="utf-8")
-    with _isolated_replay_pruned_archives():
-        assert not prior.exists()
-        current = archive_dir / "replay-session_current.json"
+    (tmp_path / "config.yaml").write_text("compression:\n  protect_last_n: 4\n", encoding="utf-8")
+
+    with _isolated_replay_pruned_archives() as run_home:
+        run_home = Path(run_home)
+        assert run_home != tmp_path and run_home.parent == tmp_path / ".replay-runs"
+        assert len(run_home.name) == 32
+        assert hermes_constants.get_hermes_home() == run_home
+        assert (run_home / "config.yaml").read_text(encoding="utf-8") == (tmp_path / "config.yaml").read_text(encoding="utf-8")
+        current = run_home / "cache/pruned/replay-session_current.json"
+        current.parent.mkdir(parents=True)
         current.write_text("current", encoding="utf-8")
+        assert prior.read_text(encoding="utf-8") == "prior"
+    assert hermes_constants.get_hermes_home() == tmp_path
     assert prior.read_text(encoding="utf-8") == "prior"
-    assert not current.exists()                         # throwaway-home run artifacts do not accumulate
-    assert not list(archive_dir.glob(".replay-held-*"))
+    assert not run_home.exists()
+    assert not (tmp_path / ".replay-runs").exists()
 
     monkeypatch.setenv("TAMERU_EVAL_KEEP_HERMES_HOME", "1")
-    with _isolated_replay_pruned_archives():
-        pass  # a retained home with no archive writes gets no empty hold directory
-    assert not list(archive_dir.glob(".replay-held-*"))
-    assert prior.read_text() == "prior"
-    with _isolated_replay_pruned_archives():
-        kept = archive_dir / "replay-session_kept.json"
+    with _isolated_replay_pruned_archives() as kept_home:
+        kept_home = Path(kept_home)
+        kept = kept_home / "cache/pruned/replay-session_kept.json"
+        kept.parent.mkdir(parents=True)
         kept.write_text("kept", encoding="utf-8")
-    assert not kept.exists()
-    preserved = list(archive_dir.glob(".replay-held-*/current-run/replay-session_kept.json"))
-    assert len(preserved) == 1 and preserved[0].read_text(encoding="utf-8") == "kept"
-    assert prior.exists()
+    assert kept.read_text(encoding="utf-8") == "kept"
+    assert prior.read_text(encoding="utf-8") == "prior"
+
+
+def test_replay_archive_isolation_nests_and_restores_distinct_homes(tmp_path, monkeypatch):
+    hermes_constants = types.ModuleType("hermes_constants")
+    active = {"home": tmp_path}
+
+    def set_override(path):
+        previous = active["home"]
+        active["home"] = Path(path)
+        return previous
+
+    hermes_constants.get_hermes_home = lambda: active["home"]
+    hermes_constants.set_hermes_home_override = set_override
+    hermes_constants.reset_hermes_home_override = lambda previous: active.update(home=previous)
+    monkeypatch.setitem(sys.modules, "hermes_constants", hermes_constants)
+    with _isolated_replay_pruned_archives() as outer, _isolated_replay_pruned_archives() as inner:
+        assert Path(outer) != Path(inner)
+        assert hermes_constants.get_hermes_home() == Path(inner)
+    assert hermes_constants.get_hermes_home() == tmp_path
 
 
 def test_simulated_clock_patches_only_the_time_name_of_compression_modules_and_restores_it():

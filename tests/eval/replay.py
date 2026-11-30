@@ -54,6 +54,7 @@ import subprocess
 import sys
 import os
 import time
+import uuid
 from collections.abc import Callable, Iterable
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
@@ -893,56 +894,41 @@ def _tool_row(cid: str, step) -> dict:
 
 @contextmanager
 def _isolated_replay_pruned_archives():
-    """Give one offline replay a clean canonical archive namespace without discarding retained results.
+    """Run one replay in its own throwaway Hermes home so prune archives cannot collide.
 
-    Real Hermes names prune archives ``<session>_<utc-second>_<tool>_<call-hash>``. Two engine arms of one
-    comparison use the same scripted session id and virtual clock; a prior arm's files would give the next arm
-    ``_1`` filename suffixes, so host filesystem state would change the measured bytes independently of either
-    engine. Prior files are held aside and restored afterwards. The files of this run are ephemeral in the normal
-    throwaway test home, but are kept under the hold directory when the caller explicitly retained the eval home.
+    A sequential or concurrent replay must never rename, delete, or otherwise depend on files in the caller's
+    canonical ``cache/pruned`` directory. Hermes' context-local home override gives this run a unique fixed-width
+    home while keeping archive paths semantically canonical (``cache/pruned/<name>`` inside that home). The base
+    home's configuration is copied, never mutated; setup failure happens before anything is moved or deleted, and
+    cleanup removes only this run's unique directory.
     """
     try:
-        from hermes_constants import get_hermes_home
-        from session_rules.media import PRUNED_SUBDIR
+        import shutil
+
+        import hermes_constants
     except ImportError:
         yield
         return
-    archive_dir = get_hermes_home() / PRUNED_SUBDIR
-    archive_dir.mkdir(parents=True, exist_ok=True)  # a fresh eval home has no prune cache until the first write
-    import shutil
-    import tempfile
-
-    hold = Path(tempfile.mkdtemp(prefix=".replay-held-", dir=archive_dir))
-    prior: list[tuple[Path, Path]] = []
+    base_home = hermes_constants.get_hermes_home()
+    run_home = base_home / ".replay-runs" / uuid.uuid4().hex
+    run_home.mkdir(parents=True, exist_ok=False)
+    config = base_home / "config.yaml"
+    if config.is_file():
+        shutil.copy2(config, run_home / "config.yaml")
+    token = hermes_constants.set_hermes_home_override(run_home)
     preserve_run = bool(os.environ.get("TAMERU_EVAL_HERMES_HOME", "").strip()) or (
         os.environ.get("TAMERU_EVAL_KEEP_HERMES_HOME", "").strip() == "1"
     )
     try:
-        for path in archive_dir.glob("replay-session_*"):
-            if path.is_file():
-                kept = hold / path.name
-                path.rename(kept)
-                prior.append((kept, path))
-        try:
-            yield
-        finally:
-            current = [path for path in archive_dir.glob("replay-session_*") if path.is_file()]
-            if preserve_run and current:
-                current_hold = hold / "current-run"
-                current_hold.mkdir(exist_ok=True)
-                for path in current:
-                    path.rename(current_hold / path.name)
-            else:
-                for path in current:
-                    path.unlink()
-            for kept, original in reversed(prior):
-                if kept.exists() and not original.exists():
-                    kept.rename(original)
+        yield run_home
     finally:
+        hermes_constants.reset_hermes_home_override(token)
         if not preserve_run:
-            shutil.rmtree(hold, ignore_errors=True)
-        elif hold.exists() and not any(hold.iterdir()):
-            hold.rmdir()
+            shutil.rmtree(run_home, ignore_errors=True)
+            try:
+                run_home.parent.rmdir()
+            except OSError:
+                pass
 
 
 def run_session(
