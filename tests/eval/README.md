@@ -176,15 +176,18 @@ only for comparison) fixes two unfaithful spots of the first harness:
 * **A virtual clock.** Hermes' compressor keeps wall-clock guards: the structural no-op backoff (300 s), the anti-thrash
   recovery window (300 s), the summary-failure cooldown ladder (60/300/900 s). A replay that ends in seconds never saw one
   lapse, so after a single no-op neither engine compacted again and a 32K session sent requests up to 2.1x the window.
-  `time.monotonic` / `time.time` as Hermes' compression modules read them (every loaded module named
-  `agent.context_compressor*`, `agent.conversation_compression*`, `agent.compression*`; only their `time` name, restored
-  after the run) follow a `VirtualClock` that advances `seconds_per_request` (default **20 s**) per scripted request slot,
+  `time.monotonic` / `time.time` as Hermes' compression and prune-archive modules read them (every loaded module named
+  `agent.context_compressor*`, `agent.conversation_compression*`, `agent.compression*` or `tools.tool_result_storage`;
+  only their `time` name, restored after the run) follow a `VirtualClock` that advances `seconds_per_request` (default **20 s**) per scripted request slot,
   sent, rejected or skipped, so the clock is a function of the script position, never of the engine. 20 s is one agentic
   round trip (a 5-30 s model call plus its tool run); the human's think time between turns is not added. Pass
   `seconds_per_request=` / `compare.py --seconds-per-request N` to change it. Sensitivity (seed 0, plugin as shipped vs
   Hermes as shipped): 64K and larger windows do not move at 5, 20 or 60 s. At 32K the outcome depends on whether the 300 s
   backoff lapses inside the session: default 32K fails 12 / 6 / 4 turns (both engines) at 5 / 20 / 60 s, refactor 32K
   stock 18 / 5 / 3, oncall 32K stock 6 / 6 / 2. Read the 32K cells as "what a stuck backoff costs", not as a precise number.
+  Archive persistence is clocked too because its timestamped filenames are transcript bytes; `run_session` also removes
+  prior `replay-session_*` files from the test-isolated prune archive before each arm, so a same-second comparison cannot
+  inherit `_1` filename suffixes from the other arm.
 * **A context-overflow path.** A provider rejects a request larger than the window. When the estimate the pre-request
   gate already uses (`estimate_messages_tokens_rough` of what is sent, after `select_context`, plus the 3,000-token tool
   overhead) exceeds the window, the request is not billed, `overflow_errors` counts it and the harness mirrors

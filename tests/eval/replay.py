@@ -83,7 +83,7 @@ OVERFLOW_RETRY_PAUSE_SECONDS = 2.0  # ``time.sleep(2)`` in agent/turn_overflow.p
 _CLOCK_MONOTONIC_START = 100_000.0  # fixed bases keep the virtual clock (and so every baseline) deterministic
 _CLOCK_WALL_START = 1_900_000_000.0
 #: module-name prefixes of Hermes' compression code whose ``time`` the virtual clock replaces
-_CLOCKED_MODULE_PREFIXES = ("agent.context_compressor", "agent.conversation_compression", "agent.compression")
+_CLOCKED_MODULE_PREFIXES = ("agent.context_compressor", "agent.conversation_compression", "agent.compression", "tools.tool_result_storage")
 WIRE_KEYS = ("role", "content", "name", "tool_calls", "tool_call_id")  # what reaches the provider
 
 
@@ -356,6 +356,10 @@ class _ClockedTime:
     def time(self) -> float:
         return self._clock.time()
 
+    def gmtime(self, seconds: float | None = None) -> time.struct_time:
+        """UTC fields of the virtual wall clock when the caller does not supply an epoch."""
+        return time.gmtime(self.time() if seconds is None else seconds)
+
     def __getattr__(self, name: str) -> Any:
         return getattr(time, name)
 
@@ -365,7 +369,7 @@ def _clocked_modules() -> list[Any]:
     import importlib
 
     for name in ("agent.context_compressor", "agent.context_compressor_prellm", "agent.context_compressor_summary",
-                 "agent.conversation_compression", "agent.conversation_compression_telemetry"):
+                 "agent.conversation_compression", "agent.conversation_compression_telemetry", "tools.tool_result_storage"):
         try:
             importlib.import_module(name)
         except ImportError:
@@ -380,9 +384,10 @@ def _clocked_modules() -> list[Any]:
 def simulated_clock(clock: VirtualClock):
     """Run the block with the compression modules reading ``clock`` instead of the wall clock.
 
-    Narrow on purpose: only the ``time`` name inside Hermes' compression modules is replaced (every other module,
-    the tool-result persistence, the engines' own ``perf_counter`` timing and the vendored Tameru TTL stamps keep
-    the real clock), and it is restored on exit even when the run raises.
+    Narrow on purpose: only the ``time`` name inside Hermes' compression/archive modules is replaced (every other
+    module, the engines' own ``perf_counter`` timing and the vendored Tameru TTL stamps keep the real clock), and it
+    is restored on exit even when the run raises. Archive persistence is included because its timestamped filenames
+    are transcript bytes; two arms of one comparison must see the same names.
     """
     mods = _clocked_modules()
     fake = _ClockedTime(clock)
@@ -856,6 +861,27 @@ def _tool_row(cid: str, step) -> dict:
     return {"role": "tool", "name": step.name, "tool_name": step.name, "content": step.result, "tool_call_id": cid}
 
 
+def _clear_replay_pruned_archives() -> None:
+    """Remove prior replay-session archive files before one offline replay.
+
+    Real Hermes names prune archives ``<session>_<utc-second>_<tool>_<call-hash>``. Two engine arms of one
+    comparison use the same scripted session id and can run inside that second; without this cleanup the second arm
+    receives ``_1`` filename suffixes, so host filesystem state changes the measured bytes independently of either
+    engine. Only this harness's own session prefix is removed, inside the test-isolated ``HERMES_HOME``.
+    """
+    try:
+        from hermes_constants import get_hermes_home
+        from session_rules.media import PRUNED_SUBDIR
+    except ImportError:
+        return
+    archive_dir = get_hermes_home() / PRUNED_SUBDIR
+    if not archive_dir.is_dir():
+        return
+    for path in archive_dir.glob("replay-session_*"):
+        if path.is_file():
+            path.unlink()
+
+
 def run_session(
     engine_factory: Callable[[], Any], *, turns: int | None = None, seed: int = 0, keep_final_request: bool = False,
     context_length: int = CONTEXT_LENGTH, scenario: str = DEFAULT_SCENARIO, realistic: bool = True,
@@ -885,6 +911,7 @@ def run_session(
     fully deterministic for a given (engine, turns, seed); ``timing`` is wall-clock and is not.
     ``price_log=True`` adds ``"price_log"`` (the pricing ledger, see ``_Session``); nothing else changes.
     """
+    _clear_replay_pruned_archives()
     spec = get_spec(scenario)
     turns = spec.turns if turns is None else turns
     script = spec.build(seed, turns)
