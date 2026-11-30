@@ -307,6 +307,10 @@ def test_an_excerptable_unread_round_keeps_hermes_head_tail_ux(home):
     demoted = [m for m in out if m.get("role") == "tool" and "--- begin excerpt ---" in str(m.get("content"))]
     assert demoted, "upstream unread excerpts were bypassed"
     assert all(not is_tameru_rendered(m["content"]) for m in demoted)
+    before = [m["content"] for m in demoted]
+    out2, _ = engine._prune_old_tool_results(out, protect_tail_count=4)
+    after = [m["content"] for m in out2 if m.get("role") == "tool" and "--- begin excerpt ---" in str(m.get("content"))]
+    assert after == before, "a later pressure pass must not demote the excerpt itself"
 
 
 def _japanese_log_chat() -> list[dict]:

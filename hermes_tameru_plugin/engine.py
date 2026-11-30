@@ -1522,10 +1522,12 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
             from agent.message_metadata import is_unread_excerpt
 
             msg = result[idx]
+            if is_unread_excerpt(msg):
+                return False
             content = msg.get("content", "")
             tool_name, tool_args = call_id_to_tool.get(msg.get("tool_call_id", ""), ("unknown", ""))
             excerpt_fits = (
-                msg.get("role") == "tool" and not is_unread_excerpt(msg)
+                msg.get("role") == "tool"
                 and _is_demotable_text(content, min_prune_chars)
                 and not _is_protected_skill_row(tool_name, tool_args, probe_skills)
                 and len(unread_excerpt_stub(tool_name, tool_args, content)) < len(content)
