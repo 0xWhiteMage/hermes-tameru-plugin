@@ -18,9 +18,10 @@ import types
 from pathlib import Path
 
 import pytest
-from engine_support import Chat, fake_summary_llm, pytest_failure
+from engine_support import Chat, fake_summary_llm, in_scope, pytest_failure
 from fixtures import hermes_payloads as hp
 
+from hermes_tameru_plugin.hermes_compat import tool_calls_by_id
 from hermes_tameru_plugin.render import classify_render, is_tameru_rendered, parse_header
 
 pytestmark = pytest.mark.real_hermes
@@ -262,8 +263,7 @@ def test_an_unread_pending_round_falls_back_through_the_instance_seam(home, enab
         from dataclasses import replace as dc_replace
         engine._settings = dc_replace(engine._settings, enabled=False)
     from agent.context_compressor import ContextCompressor
-    if not hasattr(ContextCompressor, "_demote_unread_at"):
-        pytest.skip("pinned Hermes predates the unread-row seam")
+    has_unread_seam = hasattr(ContextCompressor, "_demote_unread_at")
     rows = 100
     calls = [{
         "id": f"u{i}", "type": "function",
@@ -278,8 +278,21 @@ def test_an_unread_pending_round_falls_back_through_the_instance_seam(home, enab
         {"role": "tool", "tool_call_id": f"u{i}", "content": hp.terminal_result(("x" * 1240) + str(i)), "tool_name": "terminal"}
         for i in range(rows)
     )
-    out, n = engine._prune_old_tool_results(messages, protect_tail_count=4)
-    assert out is not messages and n > 0
+    if has_unread_seam:
+        out, n = engine._prune_old_tool_results(messages, protect_tail_count=4)
+        assert out is not messages and n > 0
+        return
+
+    probe = [dict(m) for m in messages]
+    idx = next(i for i, m in enumerate(probe) if m.get("role") == "tool")
+    with in_scope(engine, probe):
+        changed = engine._demote_unread_at(probe, idx, tool_calls_by_id(probe), 200)
+    assert changed
+    if enabled:
+        assert is_tameru_rendered(probe[idx]["content"])
+    else:
+        assert not is_tameru_rendered(probe[idx]["content"])
+        assert probe[idx]["content"] != messages[idx]["content"]
 
 
 def test_an_excerptable_unread_round_keeps_hermes_head_tail_ux(home):
