@@ -281,6 +281,20 @@ def test_quoted_credential_passphrases_are_redacted():
     inner = json.dumps({'password': 'correct horse battery\\', 'next': 'keep'}, separators=(',', ':'))
     serialized_backslash = _redact(json.dumps(inner))
     assert 'correct horse battery' not in serialized_backslash and r'\"next\":\"keep\"' in serialized_backslash
+    inner = json.dumps({'password': 'correct "horse" battery}', 'next': 'keep'}, separators=(',', ':'))
+    serialized_inner_quote = _redact(json.dumps(inner))
+    assert 'horse' not in serialized_inner_quote and r'\"next\":\"keep\"' in serialized_inner_quote
+    inner = json.dumps({'password': 'correct horse battery', 'next': 'keep'}, indent=2)
+    serialized_pretty = _redact(json.dumps(inner) + '\nunrelated instruction')
+    assert 'correct horse battery' not in serialized_pretty
+    assert r'\"next\": \"keep\"' in serialized_pretty and 'unrelated instruction' in serialized_pretty
+    split_cases = (
+        'password""="correct horse battery"',
+        'pass"word"="correct horse battery"',
+        '"pass"word="correct horse battery"',
+    )
+    for raw in split_cases:
+        assert 'correct horse battery' not in _redact(raw)
     shell_text = 'printf "password:"; ./restore-backups'
     assert _redact(shell_text) == shell_text
     oversized = _redact('password = "' + ('correct horse battery\n' * 700) + 'tail')

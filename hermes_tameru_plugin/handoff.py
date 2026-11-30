@@ -34,13 +34,28 @@ _SESSION_FIELDS = (
     "parent_session_id", "profile_name", "archived", "hidden",
 )
 _SAFE_FILE = re.compile(r"[^A-Za-z0-9_.-]+")
+
+
+def _quote_split_word(word: str) -> str:
+    """Regex spelling that also matches shell-split quoting inside ``word``."""
+    return "".join(re.escape(char) + r"\\?[\"']?" for char in word[:-1]) + re.escape(word[-1])
+
+
+_CREDENTIAL_WORD_PATTERN = "|".join(
+    _quote_split_word(word)
+    for word in (
+        "apikey", "api_key", "api-key", "token", "secret", "passphrase",
+        "password", "passwd", "privatekey", "private_key", "private-key",
+    )
+)
+_CREDENTIAL_KEY_PATTERN = r"([a-z0-9_]*(?:" + _CREDENTIAL_WORD_PATTERN + r")[a-z0-9_]*)"
 _CREDENTIAL_ASSIGNMENT = re.compile(
-    r"(?i)\b([a-z0-9_]*(?:api[_-]?key|token|secret|passphrase|password|passwd|private[_-]?key))"
-    r"(\s*[:=]\s*)([\"']?)[^\s\"']{6,}\3"
+    r"(?i)\b" + _CREDENTIAL_KEY_PATTERN
+    + r"((?:(?:\\?[\"']){2})*(?:\\?[\"'])?\s*[:=]\s*)([\"']?)[^\s\"']{6,}\3"
 )
 _QUOTED_CREDENTIAL_START = re.compile(
-    r"(?i)\b([a-z0-9_]*(?:api[_-]?key|token|secret|passphrase|password|passwd|private[_-]?key))"
-    r"((?:\\?[\"'])?\s*[:=]\s*)(\\?[\"'])"
+    r"(?i)\b" + _CREDENTIAL_KEY_PATTERN
+    + r"((?:(?:\\?[\"']){2})*(?:\\?[\"'])?\s*[:=]\s*)(\\?[\"'])"
 )
 _QUOTED_CREDENTIAL_SCAN_CHARS = 16_384
 
@@ -553,7 +568,10 @@ def _redact_quoted_credential_assignments(text: str) -> str:
         before_key = match.start() - 1
         while before_key >= 0 and text[before_key] in " 	":
             before_key -= 1
-        key_was_quoted = separator.startswith(("\\\"", "\\'", "\"", "'"))
+        key_was_quoted = bool(
+            separator.startswith(("\\\"", "\\'", "\"", "'"))
+            or "\"" in match.group(1) or "'" in match.group(1)
+        )
         closes_outer_shell_word = bool(
             not opener.startswith("\\")
             and not key_was_quoted
@@ -575,19 +593,16 @@ def _redact_quoted_credential_assignments(text: str) -> str:
                 found = text.find(opener, probe, scan_end)
                 if found == -1:
                     break
-                after = found + len(opener)
-                while after < len(text) and text[after] in " \t\r\n":
-                    after += 1
-                # A quote inside the serialized value is followed by ordinary value text.
-                # Require object punctuation (and, after a comma, another serialized key)
-                # so backslash-heavy content cannot hide the structural close.
-                structural = after >= len(text) or text[after] in "}]"
-                if not structural and after < len(text) and text[after] == ",":
-                    following = after + 1
-                    while following < len(text) and text[following] in " \t\r\n":
-                        following += 1
-                    structural = text.startswith(opener, following)
-                if structural:
+                slashes = 0
+                cursor = found
+                while cursor >= 0 and text[cursor] == "\\":
+                    slashes += 1
+                    cursor -= 1
+                # In serialized JSON a structural quote is encoded as ``\"``. Each literal
+                # backslash before it is doubled twice (four backslashes), while an escaped
+                # quote inside the value has three modulo four. The residue therefore
+                # distinguishes both even when the passphrase itself ends in backslashes.
+                if slashes % 4 == 1:
                     close_start = found
                     close_end = found + len(opener)
                     break
