@@ -397,6 +397,15 @@ def _line_count(text: str) -> int:
     return len(_LINE_BREAK_RE.split(text))
 
 
+def _without_host_archive_pointer(text: str) -> str:
+    """``text`` before Hermes' trusted archive metadata; only a pointer at the row's end is stripped."""
+    stripped = text.rstrip()
+    if "[tameru:" not in stripped[:400]:
+        return text
+    found = ARCHIVE_POINTER_RE.search(stripped)
+    return stripped[:found.start()].rstrip() if found is not None and found.end() == len(stripped) else text
+
+
 def _digest(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
 
@@ -722,14 +731,19 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
         content = msg.get("content")
         if msg.get("role") != "tool" or not isinstance(content, str):
             return None
-        fingerprint = _digest(content)
-        previous = self._activity.receipt(fingerprint)
+        fingerprints = dict.fromkeys((
+            _digest(content), _digest(_without_host_archive_pointer(content))))
+        previous = None
+        for fingerprint in fingerprints:
+            previous = self._activity.receipt(fingerprint)
+            if previous is not None:
+                break
         if previous is not None and same_occurrence(previous.identity, msg):
             return previous
         scope = _SCOPE.get()
         if scope is not None and scope.owner is self:
             for change in scope.changes.values():
-                if change.current_digest == fingerprint and same_occurrence(change.identity, msg):
+                if change.current_digest in fingerprints and same_occurrence(change.identity, msg):
                     return change
         return None
 
