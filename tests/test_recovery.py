@@ -955,7 +955,6 @@ class TestArchiveLookupAfterEviction:
 
     @pytest.mark.parametrize("marker", ["v1", "legacy"])
     def test_copied_row_resolves_by_own_ref_after_cold_restart(self, tmp_path, marker, monkeypatch):
-        from hermes_state import SessionDB
         from hermes_tameru_plugin.engine import READ_ORIGINAL_TOOL_NAME
         from hermes_tameru_plugin.render import classify_render, parse_header
         foreign = make_ref({"role": "tool"}, "unrelated victim bytes")
@@ -966,7 +965,7 @@ class TestArchiveLookupAfterEviction:
             raw = "legacy raw\n[…]\n" + "ordinary payload line\n" * 100
         assert classify_render(raw) == marker, "fixture must exercise the recognized shape"
 
-        db = SessionDB(tmp_path / "state.db")
+        db = RealSession(tmp_path / "state.db")
         try:
             db.create_session("sess-1", "cli")
             chat = Chat("run the job")
@@ -976,18 +975,18 @@ class TestArchiveLookupAfterEviction:
             # Ensure a real commit also when the legacy row is conservatively retained.
             chat.tool("other_fixture_reader", {}, "independent ordinary payload\n" * 200)
             messages = chat.finish()
-            db.append_messages_batch(
+            db.append_rows(
                 "sess-1", [m for m in messages if m["role"] != "system"])
             original_row = next(
-                m for m in db.get_messages("sess-1")
+                m for m in db.wire_rows("sess-1")
                 if m.get("role") == "tool" and m.get("tool_call_id") == tool_call_id)
-            live = db.get_messages_as_conversation("sess-1")
+            live = db.conversation("sess-1")
             stamped = next(m for m in live if m.get("role") == "tool"
                            and m.get("tool_call_id") == tool_call_id)
             assert stamped["content"] == raw
             before = copy.deepcopy(live)
             engine = make_engine()
-            engine.bind_session_state(db, "sess-1")
+            db.bind(engine, "sess-1")
             use_archive_commit(monkeypatch, engine)   # this test is about the archive-and-compact commit path
             pruned, count = engine.prune_tool_results_only(live, 10**6)
             assert count > 0 and pruned is not live
@@ -1004,8 +1003,8 @@ class TestArchiveLookupAfterEviction:
             assert own_ref == make_ref(stamped, raw)
             assert live == before, "caller messages must be unchanged"
 
-            active = db.get_messages("sess-1")
-            archived = db.get_messages("sess-1", include_compacted=True)
+            active = db.wire_rows("sess-1")
+            archived = db.wire_rows("sess-1", include_compacted=True)
             assert original_row["id"] not in {row["id"] for row in active}
             if marker == "v1":
                 assert any(row["id"] == original_row["id"] and row["content"] == raw for row in archived)
@@ -1016,10 +1015,10 @@ class TestArchiveLookupAfterEviction:
             engine._store.clear()
         finally:
             db.close()
-        db2 = SessionDB(tmp_path / "state.db")
+        db2 = RealSession(tmp_path / "state.db")
         try:
             fresh = make_engine()
-            fresh.bind_session_state(db2, "sess-1")
+            db2.bind(fresh, "sess-1")
             out = json.loads(fresh.handle_tool_call(READ_ORIGINAL_TOOL_NAME, {"ref": own_ref}))
             assert out["content"] == raw
             assert out["truncated"] is False
