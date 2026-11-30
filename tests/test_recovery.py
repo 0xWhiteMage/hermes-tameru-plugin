@@ -2,7 +2,8 @@
 
 The archive lookup is tested against a faithful fake in both modes (its rows have the shape of
 ``SessionDB.get_messages``: the per-occurrence tool uid is the ``tool_call_uid`` *column*, where the
-live message that was ref'd carried ``_tool_call_uid``), and against a real ``SessionDB`` on real Hermes.
+live message that was ref'd carried ``_tool_call_uid``), and against real Hermes session storage
+(legacy ``SessionDB`` and the newer ``persistence`` handle).
 """
 from __future__ import annotations
 
@@ -836,6 +837,47 @@ def test_a_real_session_db_hands_back_the_original_after_compaction(session_db):
     assert out["content"] == "row 200: FAILED hard" and out["total_lines"] == 200
     assert session_lookup_factory(session_db, "sess-1", make_ref)("00000000") is None
     assert session_lookup_factory(session_db, "another-session", make_ref)(ref) is None
+
+
+@pytest.mark.real_hermes
+def test_the_persistence_handle_resolves_a_compacted_original(tmp_path):
+    """Hermes' post-SessionDB storage handle still backs archive recovery after compaction."""
+    pytest.importorskip("persistence_assembly")
+    from persistence.conversation.messages import NewMessage
+    from persistence.conversation.sessions import NewSession
+    from persistence_assembly import open_persistence, profile_scope
+
+    from hermes_tameru_plugin.hermes_compat import persistence_session_reader
+    from hermes_tameru_plugin.render import make_ref
+
+    store = open_persistence(profile_scope(home=tmp_path), eager=True)
+    try:
+        store.sessions.create(NewSession(session_id="sess-1", source="cli"))
+        original = "\n".join(f"row {i}: fine" for i in range(1, 80)) + "\nrow 80: FAILED hard"
+        call_id = "call_persistence_archive"
+        rows = [
+            {"role": "assistant", "content": "", "tool_calls": [{
+                "id": call_id, "type": "function",
+                "function": {"name": "terminal", "arguments": json.dumps({"command": "server-log"})}}]},
+            {"role": "tool", "content": original, "tool_call_id": call_id, "tool_name": "terminal"},
+        ]
+        store.messages.append_batch("sess-1", [NewMessage.from_live(row) for row in rows])
+        stored = store.messages.read_transcript("sess-1")[-1].as_wire_row()
+        ref = make_ref({"_tool_call_uid": stored.get("tool_call_uid")}, original)
+        store.messages.compact("sess-1", [NewMessage.from_live({"role": "user", "content": "summary"})])
+
+        reader = persistence_session_reader(store)
+        assert reader is not None
+        lookup = session_lookup_factory(reader, "sess-1", make_ref)
+        assert lookup(ref) == original
+        assert lookup("0" * 16) is None
+
+        engine = make_engine()
+        engine.bind_session_state(session_db=None, session_id="sess-1", persistence=store)
+        engine_lookup = engine._session_original_lookup()
+        assert engine_lookup is not None and engine_lookup(ref) == original
+    finally:
+        store.close()
 
 
 @pytest.mark.real_hermes

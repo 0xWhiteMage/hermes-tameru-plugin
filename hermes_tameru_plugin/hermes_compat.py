@@ -549,6 +549,53 @@ def session_db_usable(db: Any) -> bool:
         return False
 
 
+class _PersistenceSessionReader:
+    """The storage-interface handle behind the legacy ``get_messages`` shape recovery already uses.
+
+    Hermes deprecates ``hermes_state.SessionDB`` in favour of the handle passed as
+    ``persistence=``. Keeping this adapter narrow means the archive lookup still sees plain row
+    dicts without importing Hermes' storage types at plugin load time.
+    """
+
+    def __init__(self, persistence: Any) -> None:
+        self._messages = persistence.messages
+
+    def get_messages(
+        self, session_id: str, include_inactive: bool = False, include_compacted: bool = False,
+        limit: int | None = None, offset: int = 0, latest: bool = False,
+        after_id: int | None = None, include_ancestors: bool = False,
+    ) -> list[dict[str, Any]]:
+        from persistence.conversation.messages import TranscriptRead, TranscriptView
+
+        if include_inactive:
+            view = TranscriptView.ALL
+        elif include_compacted:
+            view = TranscriptView.DISPLAY
+        else:
+            view = TranscriptView.ACTIVE
+        rows = self._messages.read_transcript(
+            session_id,
+            TranscriptRead(
+                view=view, limit=limit, offset=offset, latest=latest,
+                after_id=after_id, include_lineage=include_ancestors,
+            ),
+        )
+        return [row.as_wire_row() for row in rows]
+
+
+def persistence_session_reader(persistence: Any) -> Any | None:
+    """A minimal ``get_messages`` reader over Hermes' storage handle, or None when unavailable."""
+    if persistence is None or "Opaque" in type(persistence).__name__:
+        return None
+    try:
+        messages = getattr(persistence, "messages", None)
+        if not callable(getattr(messages, "read_transcript", None)):
+            return None
+        return _PersistenceSessionReader(persistence)
+    except Exception:
+        return None
+
+
 # ---- seam probe ------------------------------------------------------------------------------
 @dataclass(frozen=True)
 class SeamReport:
