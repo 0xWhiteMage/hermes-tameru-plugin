@@ -303,6 +303,12 @@ def test_quoted_credential_passphrases_are_redacted():
     assert _redact(shell_text) == shell_text
     usage_json = '{"token_count": 123456, "prompt_tokens": 123, "max_tokens": 456, "text":"keep"}'
     assert _redact(usage_json) == usage_json
+    usage_yaml = 'cache_read_tokens: 123456\noutput_tokens: 789012'
+    assert _redact(usage_yaml) == usage_yaml
+    assert _redact('prompt_tokens = correcthorsebattery') == 'prompt_tokens = ***'
+    assert _redact('aws_secret_usage = correcthorsebattery') == 'aws_secret_usage = ***'
+    assert 'correct horse battery' not in _redact('aws_secret_usage = "correct horse battery"')
+    assert 'correct horse battery' not in _redact('api_token_count = "correct horse battery"')
     numeric_json = _redact('{"password": 123456, "text":"keep"}')
     assert numeric_json == '{"password": ***, "text":"keep"}'
     shell_labels = (
@@ -330,6 +336,23 @@ def test_exported_handoff_redacts_quoted_credential_passphrases(tmp_path):
     exported = result.handoff_path.read_text() + result.digest_path.read_text()
     assert "correct horse battery" not in exported
     assert 'password = "***"' in exported
+
+
+def test_exported_handoff_preserves_numeric_usage_metadata_and_redacts_lookalike_credentials(tmp_path):
+    db = make_db(tmp_path / "state.db")
+    conn = sqlite3.connect(db)
+    conn.execute(
+        "UPDATE messages SET content=? WHERE id=1",
+        ('{"token_count": 123456, "prompt_tokens": 123, "max_tokens": 456, "text":"keep"} '
+         'aws_secret_usage = "correct horse battery"',),
+    )
+    conn.commit()
+    conn.close()
+    result = export_handoff(db, "old-session", tmp_path / "metadata-export")
+    exported = result.handoff_path.read_text() + result.digest_path.read_text()
+    assert '"token_count": 123456' in exported and '"prompt_tokens": 123' in exported and '"max_tokens": 456' in exported
+    assert "correct horse battery" not in exported
+    assert 'aws_secret_usage = "***"' in exported
 
 
 def test_exported_handoff_redacts_curl_inline_user_passwords(tmp_path):

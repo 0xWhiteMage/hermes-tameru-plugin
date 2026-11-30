@@ -58,21 +58,27 @@ _QUOTED_CREDENTIAL_START = re.compile(
     + r"((?:(?:\\?[\"']){2})*(?:\\?[\"'])?\s*[:=]\s*)(\\?[\"'])"
 )
 _QUOTED_CREDENTIAL_SCAN_CHARS = 16_384
-_CREDENTIAL_METADATA_SUFFIXES = ("_count", "_counts", "_usage")
-_CREDENTIAL_METADATA_KEYS = {
-    "input_tokens", "output_tokens", "total_tokens", "cache_read_tokens", "cache_write_tokens",
-    "prompt_tokens", "completion_tokens", "max_tokens", "token_limit", "token_limits",
+_USAGE_METRIC_KEYS = {
+    "token_count", "input_tokens", "output_tokens", "total_tokens", "cache_read_tokens",
+    "cache_write_tokens", "prompt_tokens", "completion_tokens", "max_tokens",
 }
 
 
-def _credential_metadata_key(key: str) -> bool:
-    """Token/secret words in measurement metadata are not credential keys."""
+def _usage_metric_key(key: str) -> bool:
     normalized = re.sub(r"[\\\"']", "", key).casefold()
-    return normalized in _CREDENTIAL_METADATA_KEYS or normalized.endswith(_CREDENTIAL_METADATA_SUFFIXES)
+    return normalized in _USAGE_METRIC_KEYS
+
+
+def _typed_usage_metric(match: re.Match[str]) -> bool:
+    """Only explicitly recognized numeric token-usage fields are exempt; lookalike credential keys are not."""
+    if not _usage_metric_key(match.group(1)) or match.group(3):
+        return False
+    value = match.group(0)[len(match.group(1) + match.group(2)):].rstrip(",}];")
+    return re.fullmatch(r"-?[0-9]+(?:\.[0-9]+)?", value) is not None
 
 
 def _mask_credential_assignment(match: re.Match[str]) -> str:
-    if _credential_metadata_key(match.group(1)):
+    if _typed_usage_metric(match):
         return match.group(0)
     masked = match.group(1) + match.group(2) + "***"
     if match.group(2).startswith(("\\\"", "\\'", "\"", "'")):
@@ -625,8 +631,6 @@ def _redact_quoted_credential_assignments(text: str) -> str:
     shell_word_start_at = _shell_word_start_tracker(text)
     for match in _QUOTED_CREDENTIAL_START.finditer(text):
         if match.start() < pos:
-            continue
-        if _credential_metadata_key(match.group(1)):
             continue
         opener = match.group(3)
         quote = opener[-1]
