@@ -312,6 +312,8 @@ def test_quoted_credential_passphrases_are_redacted():
     assert _redact('token_count: 128_000') == 'token_count: 128_000'
     compact_serialized = r'{\"token_count\":123456,\"password\":\"correcthorse\"}'
     assert 'correcthorse' not in _redact(compact_serialized) and r'\"token_count\":123456' in _redact(compact_serialized)
+    long_compact = ','.join('token_count=123456' for _ in range(200)) + ',password=correcthorse'
+    assert 'correcthorse' not in _redact(long_compact)
     assert _redact('aws_secret_usage = correcthorsebattery') == 'aws_secret_usage = ***'
     assert 'correct horse battery' not in _redact('aws_secret_usage = "correct horse battery"')
     assert 'correct horse battery' not in _redact('api_token_count = "correct horse battery"')

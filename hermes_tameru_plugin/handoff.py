@@ -84,18 +84,26 @@ def _usage_number_length(match: re.Match[str]) -> int | None:
     return end if end == len(value) or value[end] in ",}];" else None
 
 
-def _mask_credential_assignment(match: re.Match[str]) -> str:
-    usage_len = _usage_number_length(match)
-    if usage_len is not None:
-        offset = len(match.group(1) + match.group(2)) + usage_len
-        rest = match.group(0)[offset:]
-        return match.group(0)[:offset] + (_redact(rest) if rest else "")
+def _mask_credential_assignment_plain(match: re.Match[str]) -> str:
     masked = match.group(1) + match.group(2) + "***"
     if match.group(2).startswith(("\\\"", "\\'", "\"", "'")):
         suffix_len = len(match.group(0)) - len(match.group(0).rstrip(",}];"))
         if suffix_len:
             masked += match.group(0)[-suffix_len:]
     return masked
+
+
+def _mask_credential_assignment(match: re.Match[str], depth: int = 0) -> str:
+    usage_len = _usage_number_length(match)
+    if usage_len is not None:
+        offset = len(match.group(1) + match.group(2)) + usage_len
+        rest = match.group(0)[offset:]
+        if not rest:
+            return match.group(0)
+        if depth >= 16:
+            return match.group(0)[:offset] + _CREDENTIAL_ASSIGNMENT.sub(_mask_credential_assignment_plain, rest)
+        return match.group(0)[:offset] + _redact(rest, _depth=depth + 1)
+    return _mask_credential_assignment_plain(match)
 
 
 def _shell_word_start_tracker(text: str):
@@ -732,7 +740,7 @@ def _redact_quoted_credential_assignments(text: str) -> str:
     return "".join(parts)
 
 
-def _redact(text: str) -> str:
+def _redact(text: str, _depth: int = 0) -> str:
     # Mask authorization credentials first, then hide every authorization-shaped word while the
     # broader host redactor runs. Hermes intentionally treats those words as secret keys, but it
     # cannot tell a header apart from prose such as "reauthorization:"; restoring placeholders
@@ -751,7 +759,7 @@ def _redact(text: str) -> str:
     except Exception:
         pass
     redacted = _redact_quoted_credential_assignments(redacted)
-    redacted = _CREDENTIAL_ASSIGNMENT.sub(_mask_credential_assignment, redacted)
+    redacted = _CREDENTIAL_ASSIGNMENT.sub(lambda match: _mask_credential_assignment(match, _depth), redacted)
     redacted = _BEARER.sub(lambda match: match.group(1) + "***", redacted)
     for index in range(len(protected) - 1, -1, -1):
         redacted = redacted.replace(f"TameruShield{index}", protected[index])
