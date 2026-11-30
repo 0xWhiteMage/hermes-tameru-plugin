@@ -553,6 +553,11 @@ def _redact(text: str) -> str:
     return redacted
 
 
+def _redacted_session(session: dict[str, Any]) -> dict[str, Any]:
+    """Session metadata safe to write to the machine-readable manifest."""
+    return {key: _redact(value) if isinstance(value, str) else value for key, value in session.items()}
+
+
 def _table_columns(conn: sqlite3.Connection, table: str) -> set[str]:
     return {str(row[1]) for row in conn.execute(f"PRAGMA table_info({table})")}
 
@@ -863,14 +868,14 @@ def export_handoff(db_path: Path, session_id: str, output_dir: Path | None = Non
         "schema": SCHEMA,
         "exported_at": stamp,
         "source_db": str(db_path),
-        "session": session,
+        "session": _redacted_session(session),
         "counts": {
             "rows": len(rows), "users": sum(1 for row in rows if row.get("role") == "user" and not is_compaction_summary(row)),
             "summaries": sum(1 for row in rows if is_compaction_summary(row)), "tail_rows": len(tail),
         },
         "open_ends": {"unanswered_tool_calls": unanswered, "orphan_tool_results": orphans},
         "files": {"handoff": "handoff.md", "digest": "digest.txt"},
-        "redaction": "credential-shaped material is redacted in handoff.md and digest.txt",
+        "redaction": "credential-shaped material is redacted in handoff.md, digest.txt and manifest session metadata",
     }
     handoff_path = target / "handoff.md"
     digest_path = target / "digest.txt"

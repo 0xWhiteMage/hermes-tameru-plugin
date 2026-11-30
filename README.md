@@ -92,9 +92,9 @@ When a session already grew past the model window or died before compression, `/
 
 - `handoff.md` — session metadata, open ends, full user mandate history, compaction summaries, artifact trail and a bounded recent tail
 - `digest.txt` — every row in order; user messages and compaction summaries stay whole, other bodies are truncated
-- `manifest.json` — machine-readable counts, file names and tool-call pairing gaps
+- `manifest.json` — machine-readable counts, file names, redacted session metadata and tool-call pairing gaps
 
-Credential-shaped material is redacted in both text outputs. The same exporter is available outside chat as `python -m hermes_tameru_plugin.handoff STATE_DB SESSION_ID --out DIR`.
+Credential-shaped material is redacted in both text outputs and in the manifest's session metadata. The same exporter is available outside chat as `python -m hermes_tameru_plugin.handoff STATE_DB SESSION_ID --out DIR`.
 
 ## Settings
 

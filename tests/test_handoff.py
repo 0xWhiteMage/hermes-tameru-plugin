@@ -32,7 +32,7 @@ def make_db(path: Path, session_id: str = "old-session") -> Path:
     conn.executescript(SCHEMA)
     conn.execute(
         "INSERT INTO sessions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        (session_id, "Checkout rescue", "test-model", 100.0, None, None, 5, 600_000, 20_000, "/repo/checkout"),
+        (session_id, "Checkout rescue API_KEY=sk-testabcdef1234567890", "test-model", 100.0, None, None, 5, 600_000, 20_000, "/repo/checkout"),
     )
     long_user = "Fix the checkout regression without losing the stock reservation behavior.\n" + "detail\n" * 500
     secret = "API_KEY=sk-testabcdef1234567890\nAuthorization: Basic dXNlcjpwYXNzd29yZA=="
@@ -76,6 +76,8 @@ def test_export_writes_a_layered_read_only_handoff(tmp_path):
     assert "no tool result" not in handoff
     assert manifest["counts"] == {"rows": 5, "users": 1, "summaries": 1, "tail_rows": 5}
     assert manifest["open_ends"] == {"unanswered_tool_calls": [], "orphan_tool_results": []}
+    assert manifest["session"]["title"] == "Checkout rescue API_KEY=***"
+    assert "sk-testabcdef1234567890" not in result.manifest_path.read_text(encoding="utf-8")
 
 
 def test_export_never_overwrites_an_existing_export(tmp_path):
