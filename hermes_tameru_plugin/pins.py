@@ -71,18 +71,20 @@ def clean_pin(text: Any) -> str:
 
 
 class PinState:
-    """The pins of one chat, oldest first."""
+    """The active pins of one chat, oldest first, plus legacy hidden rows held for an explicit migration decision."""
 
     def __init__(self) -> None:
         self.items: list[str] = []
+        self.held: list[str] = []
+        self._order: list[tuple[str, object]] = []
 
     def add(self, text: Any) -> str:
         line = clean_pin(text)
         if line in self.items:
             raise PolicyError("Already pinned.")
-        if len(self.items) >= MAX_PINS:
+        if len(self.items) + len(self.held) >= MAX_PINS:
             raise PolicyError(f"{MAX_PINS} pins at most. Unpin one first.")
-        if sum(len(p) for p in self.items) + len(line) > TOTAL_CHARS:
+        if sum(len(p) for p in self.items) + sum(len(p) for p in self.held) + len(line) > TOTAL_CHARS:
             raise PolicyError("The pins are too long together. Unpin one first.")
         self.items.append(line)
         return line
@@ -95,17 +97,97 @@ class PinState:
         return self.items.pop(number - 1)
 
     def load(self, record: Any) -> None:
-        """Restore saved pins; anything that does not clean up or does not fit is ignored."""
+        """Restore saved pins. Rows with invisible text stay inactive in ``held`` until the user chooses a migration."""
         self.items = []
+        self.held = []
+        self._order = []
         if not isinstance(record, list):
             return
         for text in record[:MAX_PINS]:
+            if isinstance(text, str) and any(_hidden_character(char) for char in text):
+                self._order.append(("held", len(self.held)))
+                self.held.append(text)
+                continue
             try:
-                # Saved rows predate the refusal. Strip the invisible part on restore, keeping the instruction the
-                # user could see instead of silently losing the whole pin; new pins are still refused above.
-                self.add(_without_hidden(text))
+                line = self.add(text)
             except PolicyError:
                 continue
+            self._order.append(("active", line))
+
+    def durable_items(self) -> list[str]:
+        """The rows to persist now: active pins plus held rows in their original text until the user decides."""
+        if not self.held:
+            return list(self.items)
+        result: list[str] = []
+        held_done: set[int] = set()
+        for kind, key in self._order:
+            if kind == "active" and key in self.items and key not in result:
+                result.append(key)
+            elif kind == "held" and isinstance(key, int) and key not in held_done and key < len(self.held):
+                result.append(self.held[key])
+                held_done.add(key)
+        for index, text in enumerate(self.held):
+            if index not in held_done:
+                result.append(text)
+        for text in self.items:
+            if text not in result:
+                result.append(text)
+        return result
+
+    def migration_plan(self) -> dict[str, Any]:
+        """What ``migrate_held`` would keep, without changing anything."""
+        trial = PinState()
+        migrated = 0
+        dropped = 0
+        active = set(self.items)
+        order = self._order or [("active", text) for text in self.items] + [("held", index) for index in range(len(self.held))]
+        held_done: set[int] = set()
+        for kind, key in order:
+            if kind == "active":
+                if key in active:
+                    try:
+                        trial.add(key)
+                    except PolicyError:
+                        pass
+                continue
+            if not isinstance(key, int) or key in held_done or key >= len(self.held):
+                continue
+            held_done.add(key)
+            try:
+                trial.add(_without_hidden(self.held[key]))
+                migrated += 1
+            except PolicyError:
+                dropped += 1
+        for index, text in enumerate(self.held):
+            if index in held_done:
+                continue
+            try:
+                trial.add(_without_hidden(text))
+                migrated += 1
+            except PolicyError:
+                dropped += 1
+        for text in self.items:
+            if text not in trial.items:
+                try:
+                    trial.add(text)
+                except PolicyError:
+                    pass
+        return {"items": list(trial.items), "migrated": migrated, "dropped": dropped, "held": len(self.held)}
+
+    def migrate_held(self) -> dict[str, Any]:
+        """Apply the explicit hidden-text migration chosen by the user and return what changed."""
+        plan = self.migration_plan()
+        self.items = list(plan["items"])
+        self.held = []
+        self._order = []
+        return plan
+
+    def discard_held(self) -> int:
+        """Drop held rows after the user explicitly chooses not to migrate them."""
+        count = len(self.held)
+        self.held = []
+        self._order = []
+        return count
 
 
 def merge_pins(summary: str, state: PinState | None) -> str:

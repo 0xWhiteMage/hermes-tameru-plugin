@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import threading
+from types import SimpleNamespace
 
 import pytest
 from engine_support import make_engine
@@ -51,10 +53,56 @@ def test_invisible_characters_are_refused(bad):
         clean_pin(bad)
 
 
-def test_saved_pins_from_before_the_refusal_are_restored_without_hidden_text():
+def test_saved_pins_with_hidden_text_stay_inactive_and_unrewritten_until_a_decision():
+    hidden = "keep tests\u200b green"
     state = PinState()
-    state.load(["keep tests\u200b green", "family \U0001f468\u200d\U0001f469\u200d\U0001f467"])
-    assert state.items == ["keep tests green", "family \U0001f468\U0001f469\U0001f467"]
+    state.load([hidden, "ordinary instruction"])
+    assert state.items == ["ordinary instruction"] and state.held == [hidden]
+    assert state.durable_items() == [hidden, "ordinary instruction"]
+    plan = state.migration_plan()
+    assert plan["items"] == ["keep tests green", "ordinary instruction"]
+    assert plan["migrated"] == 1 and plan["dropped"] == 0
+    assert state.held == [hidden] and state.durable_items() == [hidden, "ordinary instruction"]
+
+
+def test_pin_migration_requires_the_confirm_step_and_then_rewrites_held_rows():
+    from hermes_tameru_plugin.pin_commands import pin_command
+
+    hidden = "keep tests\u200b green"
+    state = PinState()
+    state.load([hidden])
+    writes = []
+
+    class Store:
+        def write(self, sid, part, record):
+            writes.append(record)
+            return True
+
+    engine = SimpleNamespace(_pins=state, _chat_store=Store(), _session_id="s1",
+                             _activity=SimpleNamespace(lifecycle_lock=threading.Lock()),
+                             activity_snapshot=lambda: {"schema": 1})
+    preview = pin_command("pins", engine, ["migrate"], session_id="s1", lifecycle_id="life", json_mode=False)
+    assert preview["pin"]["migration"]["migrated"] == 1
+    assert state.held == [hidden] and writes == []
+    done = pin_command("pins", engine, ["migrate", "confirm"], session_id="s1", lifecycle_id="life", json_mode=False)
+    assert done["pin"]["migration"]["migrated"] == 1
+    assert state.items == ["keep tests green"] and state.held == []
+    assert writes == [{"version": 1, "pins": ["keep tests green"]}]
+
+
+def test_pin_discard_requires_the_confirm_step_before_removing_held_rows():
+    from hermes_tameru_plugin.pin_commands import pin_command
+
+    hidden = "keep tests\u200b green"
+    state = PinState()
+    state.load([hidden])
+    engine = SimpleNamespace(_pins=state, _chat_store=None, _session_id="s1",
+                             _activity=SimpleNamespace(lifecycle_lock=threading.Lock()),
+                             activity_snapshot=lambda: {"schema": 1})
+    pin_command("pins", engine, ["discard"], session_id="s1", lifecycle_id="life", json_mode=False)
+    assert state.held == [hidden]
+    pin_command("pins", engine, ["discard", "confirm"], session_id="s1", lifecycle_id="life", json_mode=False)
+    assert state.items == [] and state.held == []
 
 
 def test_user_asked_is_never_stored_as_such():

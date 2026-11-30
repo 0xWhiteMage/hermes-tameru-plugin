@@ -8,19 +8,56 @@ from __future__ import annotations
 from .posture_commands import _split_lifecycle
 from .session_policy import PolicyError
 
-PIN_HELP = "Use /tameru pin TEXT, /tameru unpin NUMBER or /tameru pins."
+PIN_HELP = "Use /tameru pin TEXT, /tameru unpin NUMBER, /tameru pins, or /tameru pins migrate|discard [confirm]."
 
 
 def pin_command(verb: str, engine, parts, *, session_id, lifecycle_id, json_mode):
     requested_life, args = _split_lifecycle(parts)
     if requested_life is not None and requested_life != lifecycle_id:
         raise PolicyError("The active session changed. Open context details again.")
-    if json_mode and requested_life is None and verb != "pins":
+    confirmed_migration = verb == "pins" and len(args) == 2 and args[1] == "confirm" and args[0] in ("migrate", "discard")
+    if json_mode and requested_life is None and (verb != "pins" or confirmed_migration):
         raise PolicyError("Refresh context details before changing anything.")
     if verb == "pins":
-        if args:
+        if not args:
+            held = len(engine._pins.held)
+            message = f"{len(engine._pins.items)} pinned." if engine._pins.items else "Nothing is pinned."
+            if held:
+                message += (f" {held} saved pin{'s' if held != 1 else ''} hold invisible characters and stay inactive. "
+                            "Run /tameru pins migrate to review migration, or /tameru pins discard to remove them.")
+            outcome = {"message": message}
+        elif args == ["migrate"] or args == ["discard"]:
+            action = args[0]
+            held = len(engine._pins.held)
+            if not held:
+                raise PolicyError("No saved pins are waiting for a migration decision.")
+            if action == "migrate":
+                plan = engine._pins.migration_plan()
+                outcome = {"message": (f"Migration would rewrite the saved pin record: {plan['migrated']} held pin{'s' if plan['migrated'] != 1 else ''} "
+                                       f"would become visible again and {plan['dropped']} would be dropped because the visible text still cannot be pinned. "
+                                       "Run /tameru pins migrate confirm to do it."),
+                           "migration": plan}
+            else:
+                outcome = {"message": (f"Discarding would rewrite the saved pin record and remove {held} inactive pin{'s' if held != 1 else ''} "
+                                       "that hold invisible characters. Run /tameru pins discard confirm to do it."),
+                           "migration": {"held": held}}
+        elif confirmed_migration:
+            from .session_pins import save
+
+            action = args[0]
+            with engine._activity.lifecycle_lock:
+                if action == "migrate":
+                    plan = engine._pins.migrate_held()
+                    outcome = {"message": (f"Saved pins migrated: {plan['migrated']} visible again, {plan['dropped']} dropped. "
+                                           "The inactive originals were rewritten."),
+                               "migration": plan}
+                else:
+                    count = engine._pins.discard_held()
+                    outcome = {"message": f"Discarded {count} inactive pin{'s' if count != 1 else ''} holding invisible characters.",
+                               "migration": {"held": count, "migrated": 0, "dropped": count}}
+            save(engine)
+        else:
             raise PolicyError(PIN_HELP)
-        outcome = {"message": f"{len(engine._pins.items)} pinned." if engine._pins.items else "Nothing is pinned."}
     elif verb == "pin":
         if not args:
             raise PolicyError(PIN_HELP)

@@ -20,7 +20,7 @@ def save(engine) -> bool:
             store, sid = _owner(engine)
             if store is None or not sid:
                 return False
-            return store.write(sid, PART, {"version": 1, "pins": list(engine._pins.items)})
+            return store.write(sid, PART, {"version": 1, "pins": engine._pins.durable_items()})
     except Exception:
         return False
 
