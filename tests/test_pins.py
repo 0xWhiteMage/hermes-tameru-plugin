@@ -51,6 +51,8 @@ def test_text_that_cannot_be_pinned_is_refused_with_a_reason(bad):
     "passphrase = correcthorsebattery",
     'passphrase = "correct horse battery"',
     "passphrase = correct horse battery",
+    "passphrase = correct horse battery 123!",
+    "passphrase = correct horse battery 123",
     "password = 16-character abc123SECRET",
     "DB_PASSWORD=16-character minimum",
     "apiToken: 16-character minimum",

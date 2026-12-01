@@ -34,7 +34,7 @@ _PIN_CREDENTIAL_SHAPES = tuple(re.compile(pattern, re.IGNORECASE) for pattern in
     r"\bssh-(?:rsa|dss|ed25519|ecdsa)\s+AAAA[A-Za-z0-9+/]{20,}",
     r"""(?<![\w-])(?:(?:password|passwd|passphrase|secret|token)\s*[:=]\s*(?!\d+\s*-?\s*(?:character|char|chars)\b\s+(?:minimum|min|maximum|max)\b(?:\s+(?:with|and|plus|requiring|require|including|one|two|three|uppercase|lowercase|letter|letters|number|numbers|digit|digits|symbol|symbols|special|characters?|mixed|case)\b)*\s*[.!?]?\s*$)(?:\"(?:\\.|[^\"\\]){8,}\"|'(?:\\.|[^'\\]){8,}'|(?=[^\s]*[0-9_./+=-])[^\s]{8,}|[^\s]{8,}(?=\s*(?:[.,;!?]?\s*$)))|(?:(?:[a-z0-9]+[_-])(?:password|passwd|passphrase|secret|token|secret[_-]?key)|secret[_-]?key|api[_-]?key|apiToken|access[_-]?token|auth[_-]?token|account[_-]?key)\s*[:=]\s*(?:\"(?:\\.|[^\"\\]){8,}\"|'(?:\\.|[^'\\]){8,}'|(?=[^\s]*[0-9_./+=-])[^\s]{8,}|[^\s]{8,}(?=\s*(?:[.,;!?]?\s*$))))""",
     r"\bauthorization\s*[:=]\s*(?:bearer|basic|token|digest)\s+\S{8,}",
-    r"^\s*(?:password|passwd|passphrase)\s*[:=]\s*[A-Za-z]+(?:\s+[A-Za-z]+)+\s*[.!?]?\s*$",
+    r"^\s*(?:password|passwd|passphrase)\s*[:=]\s*(?!\d+\s*-?\s*(?:character|char|chars)\b\s+(?:minimum|min|maximum|max)\b(?:\s+(?:with|and|plus|requiring|require|including|one|two|three|uppercase|lowercase|letter|letters|number|numbers|digit|digits|symbol|symbols|special|characters?|mixed|case)\b)*\s*[.!?]?\s*$)\S+(?:\s+\S+)+\s*[.!?]?\s*$",
     r"\baccountkey\s*=\s*[A-Za-z0-9+/=]{16,}",
     r"https://hooks\.slack\.com/services/[A-Za-z0-9/]{20,}",
     r"https://(?:discord|discordapp)\.com/api/webhooks/[0-9]{10,}/[A-Za-z0-9_-]{20,}",
