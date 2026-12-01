@@ -911,18 +911,21 @@ def _isolated_replay_pruned_archives():
         return
     base_home = hermes_constants.get_hermes_home()
     run_home = base_home / ".replay-runs" / uuid.uuid4().hex
-    run_home.mkdir(parents=True, exist_ok=False)
-    config = base_home / "config.yaml"
-    if config.is_file():
-        shutil.copy2(config, run_home / "config.yaml")
-    token = hermes_constants.set_hermes_home_override(run_home)
     preserve_run = bool(os.environ.get("TAMERU_EVAL_HERMES_HOME", "").strip()) or (
         os.environ.get("TAMERU_EVAL_KEEP_HERMES_HOME", "").strip() == "1"
     )
+    token = None
     try:
+        # Setup lives inside the cleanup scope: a copy or activation failure still removes the partial run directory.
+        run_home.mkdir(parents=True, exist_ok=False)
+        config = base_home / "config.yaml"
+        if config.is_file():
+            shutil.copy2(config, run_home / "config.yaml")
+        token = hermes_constants.set_hermes_home_override(run_home)
         yield run_home
     finally:
-        hermes_constants.reset_hermes_home_override(token)
+        if token is not None:
+            hermes_constants.reset_hermes_home_override(token)
         if not preserve_run:
             shutil.rmtree(run_home, ignore_errors=True)
             try:

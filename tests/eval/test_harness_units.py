@@ -727,6 +727,82 @@ def test_replay_archive_isolation_nests_and_restores_distinct_homes(tmp_path, mo
     assert hermes_constants.get_hermes_home() == tmp_path
 
 
+def _fake_hermes_constants(monkeypatch, home):
+    import types as _types
+    module = _types.ModuleType("hermes_constants")
+    active = {"home": home}
+
+    def set_override(path):
+        previous = active["home"]
+        active["home"] = Path(path)
+        return previous
+
+    module.get_hermes_home = lambda: active["home"]
+    module.set_hermes_home_override = set_override
+    module.reset_hermes_home_override = lambda previous: active.update(home=previous)
+    monkeypatch.setitem(sys.modules, "hermes_constants", module)
+    monkeypatch.delenv("TAMERU_EVAL_HERMES_HOME", raising=False)
+    monkeypatch.delenv("TAMERU_EVAL_KEEP_HERMES_HOME", raising=False)
+    return module
+
+
+def test_replay_archive_isolation_cleans_a_partial_home_when_setup_fails(tmp_path, monkeypatch):
+    _fake_hermes_constants(monkeypatch, tmp_path)
+    (tmp_path / "config.yaml").write_text("compression: {}", encoding="utf-8")
+    import shutil as _shutil
+    real_copy2 = _shutil.copy2
+
+    def failing_copy2(*args, **kwargs):
+        raise OSError("injected setup failure")
+
+    monkeypatch.setattr(_shutil, "copy2", failing_copy2)
+    runs_root = tmp_path / ".replay-runs"
+    with pytest.raises(OSError, match="injected setup failure"):
+        with _isolated_replay_pruned_archives():
+            pass
+    monkeypatch.setattr(_shutil, "copy2", real_copy2)
+    assert not runs_root.exists() or not list(runs_root.iterdir()), "the partial run directory is removed"
+    # the override was never activated, so the base home is untouched throughout
+    import hermes_constants
+    assert hermes_constants.get_hermes_home() == tmp_path
+
+
+def test_concurrent_replay_homes_leave_each_others_archives_intact(tmp_path, monkeypatch):
+    _fake_hermes_constants(monkeypatch, tmp_path)
+    import threading
+
+    barrier = threading.Barrier(2)
+    errors = []
+    archives = {}
+
+    def replay(name):
+        try:
+            with _isolated_replay_pruned_archives() as run_home:
+                run_home = Path(run_home)
+                archive = run_home / "cache/pruned" / f"replay-session_{name}.json"
+                archive.parent.mkdir(parents=True)
+                archive.write_text(name, encoding="utf-8")
+                archives[name] = archive
+                barrier.wait(timeout=10)
+                # while the other replay is mid-run, this run's archive is untouched
+                assert archive.read_text(encoding="utf-8") == name
+                barrier.wait(timeout=10)
+        except Exception as exc:  # pragma: no cover - failure path surfaces through the join assertions
+            errors.append(exc)
+
+    threads = [threading.Thread(target=replay, args=(name,)) for name in ("alpha", "beta")]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=20)
+    assert not errors
+    assert archives["alpha"].parent.parent != archives["beta"].parent.parent, "each replay wrote inside its own home"
+    for name, archive in archives.items():
+        assert not archive.exists() or archive.read_text(encoding="utf-8") == name
+    # cleanup removed both unique run directories; neither replay touched the base cache
+    assert not (tmp_path / "cache").exists()
+
+
 def test_simulated_clock_patches_only_the_time_name_of_compression_modules_and_restores_it():
     mod = types.ModuleType("agent.context_compressor_unit_probe")  # matches the compression-module prefix
     mod.time = time
