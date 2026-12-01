@@ -50,6 +50,7 @@ def test_text_that_cannot_be_pinned_is_refused_with_a_reason(bad):
     "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQC7abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz user@example",
     "passphrase = correcthorsebattery",
     'passphrase = "correct horse battery"',
+    "passphrase = correct horse battery",
 ])
 def test_credential_shapes_measured_to_reach_pins_are_refused(secret):
     with pytest.raises(PolicyError):
