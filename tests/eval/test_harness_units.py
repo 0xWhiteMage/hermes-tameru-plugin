@@ -853,6 +853,35 @@ def test_concurrent_clocked_replays_are_serialized_and_each_sees_its_own_time():
         mod.time = time
 
 
+def test_clock_setup_failure_restores_overrides_and_lets_a_later_replay_proceed(monkeypatch):
+    mod = types.ModuleType("agent.context_compressor_setup_probe")  # matches the compression-module prefix
+    mod.time = time
+    sys.modules[mod.__name__] = mod
+    import importlib as _importlib
+    real_import = _importlib.import_module
+
+    def exploding_import(name, *args, **kwargs):
+        if name == "tools.tool_result_storage":
+            raise RuntimeError("injected setup failure")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(_importlib, "import_module", exploding_import)
+    try:
+        with pytest.raises(RuntimeError, match="injected setup failure"):
+            with simulated_clock(VirtualClock()):
+                pass  # pragma: no cover - the setup raises before the body
+        monkeypatch.undo()
+        assert mod.time is time, "the clock override applied before the failure is restored"
+        # the lock is released: a later clocked replay proceeds and restores cleanly
+        with simulated_clock(VirtualClock()) as clock:
+            clock.advance(5)
+            assert mod.time is not time
+        assert mod.time is time
+    finally:
+        sys.modules.pop(mod.__name__, None)
+        mod.time = time
+
+
 def test_simulated_clock_patches_only_the_time_name_of_compression_modules_and_restores_it():
     mod = types.ModuleType("agent.context_compressor_unit_probe")  # matches the compression-module prefix
     mod.time = time

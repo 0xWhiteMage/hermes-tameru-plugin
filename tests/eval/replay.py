@@ -415,29 +415,33 @@ def simulated_clock(clock: VirtualClock):
     are transcript bytes and two arms of one comparison must see the same names. Everything is restored on exit, even
     when the run raises.
     """
-    _CLOCK_LOCK.acquire()
-    mods = _clocked_modules()
-    fake = _ClockedTime(clock)
-    for mod in mods:
-        mod.time = fake
-    archive_mod = None
-    archive_time = time
-    try:
-        import importlib
-        archive_mod = importlib.import_module("tools.tool_result_storage")
-    except ImportError:
+    # Lock context, and setup inside the cleanup scope: a setup error (module scan or archive import)
+    # restores whatever clock overrides were already applied and releases the lock, so a later arm never waits forever.
+    with _CLOCK_LOCK:
+        mods: list[Any] = []
         archive_mod = None
-    if archive_mod is not None and getattr(archive_mod, "time", None) is time:
-        archive_time = archive_mod.time
-        archive_mod.time = _ArchiveClockedTime(clock)
-    try:
-        yield clock
-    finally:
-        for mod in mods:
-            mod.time = time
-        if archive_mod is not None and getattr(archive_mod, "time", None) is not time:
-            archive_mod.time = archive_time
-        _CLOCK_LOCK.release()
+        archive_time = time
+        archive_patched = False
+        try:
+            mods = _clocked_modules()
+            fake = _ClockedTime(clock)
+            for mod in mods:
+                mod.time = fake
+            import importlib
+            try:
+                archive_mod = importlib.import_module("tools.tool_result_storage")
+            except ImportError:
+                archive_mod = None
+            if archive_mod is not None and getattr(archive_mod, "time", None) is time:
+                archive_time = archive_mod.time
+                archive_mod.time = _ArchiveClockedTime(clock)
+                archive_patched = True
+            yield clock
+        finally:
+            for mod in mods:
+                mod.time = time
+            if archive_patched and getattr(archive_mod, "time", None) is not time:
+                archive_mod.time = archive_time
 
 
 # =================================================================================================
