@@ -321,6 +321,9 @@ def test_quoted_credential_passphrases_are_redacted():
     literal_out = _redact(literal)
     assert "token_count=123456" in literal_out and huge in literal_out
 
+    long_collision = "_" * 65_000 + "TameruUsage0\ntoken_count=123456"
+    assert _redact(long_collision) == long_collision
+
     compact_serialized = r'{\"token_count\":123456,\"password\":\"correcthorse\"}'
     assert 'correcthorse' not in _redact(compact_serialized) and r'\"token_count\":123456' in _redact(compact_serialized)
     long_compact = ','.join('token_count=123456' for _ in range(200)) + ',password=correcthorse'
