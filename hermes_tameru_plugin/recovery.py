@@ -38,6 +38,8 @@ DEFAULT_MAX_CHARS = 12_000
 MAX_MAX_CHARS = 50_000
 MAX_GREP_CHARS = 200
 MAX_SCAN_ROWS = 20_000    # newest session rows a lookup considers
+ARCHIVE_PAGE_ROWS = 500   # rows per archive page, so a recovery deadline is checked between database reads
+GREP_CLEANUP_ALLOWANCE = 0.1  # documented seconds reserved for killing/reaping a grep child and joining its pump threads
 DEFAULT_GREP_TIMEOUT = 2.0        # seconds a grep that may backtrack can run (in a child process) before it is killed
 DEFAULT_GREP_LINE_CHARS = 20_000  # chars of each line a grep scans (defence in depth; the rest of the line is not searched)
 
@@ -280,14 +282,17 @@ def _grep_hits(
     except subprocess.TimeoutExpired:
         timed_out = True
         proc.kill()
-        proc.wait()
+        try:
+            proc.wait(timeout=GREP_CLEANUP_ALLOWANCE / 2)
+        except subprocess.TimeoutExpired:
+            pass
     if timed_out and proc.stdin is not None:
         try:
             proc.stdin.close()       # unblock a writer still waiting on the pipe after the kill
         except Exception:
             pass
-    writer.join(0.1)
-    reader.join(0.1)
+    writer.join(GREP_CLEANUP_ALLOWANCE / 5)
+    reader.join(GREP_CLEANUP_ALLOWANCE / 5)
     if deadline is not None and deadline.expired():
         return None, _operation_timeout_message(timeout)
     if timed_out:
@@ -548,8 +553,9 @@ def expand(
     told by Hermes' wrapper at the start of its text) is wrapped whole as untrusted data, like the result was.
 
     The whole read is bounded by ``grep_timeout`` seconds end to end. A ``grep`` with any repeat or alternation runs in
-    a child process killed inside that budget (an error asks the model to simplify the pattern); each line is searched in
-    its first ``grep_line_chars`` chars (``lines_capped`` counts the lines that were longer).
+    a child process killed inside that budget (an error asks the model to simplify the pattern); process reaping and pump-thread
+    cleanup have a separate measured allowance of at most ``GREP_CLEANUP_ALLOWANCE`` seconds because a kill cannot itself be
+    interrupted. Each line is searched in its first ``grep_line_chars`` chars (``lines_capped`` counts the lines that were longer).
     """
     try:
         deadline = _Deadline(grep_timeout)
@@ -586,6 +592,7 @@ def screen_original(text: str | None) -> str | None:
 def lookup_original(
     store: OriginalStore, ref: str,
     session_lookup: Callable[[str], str | None] | None, *, cache: bool,
+    deadline: _Deadline | None = None,
 ) -> tuple[StoredOriginal | None, str]:
     """Resolve ``ref`` to one ``(StoredOriginal | None, 'memory'|'archive')``.
 
@@ -595,6 +602,8 @@ def lookup_original(
     wrong original. ``cache=True`` records the archive hit under the selected
     canonical key; ``cache=False`` never touches the store.
     """
+    if isinstance(session_lookup, _SessionLookup):
+        session_lookup.deadline = deadline
     if len(ref) == 8 and isinstance(session_lookup, _SessionLookup):
         memory = store.matches(ref)
         if len(memory) > 1:
@@ -632,6 +641,8 @@ def lookup_original(
     if session_lookup is not None:
         try:
             text = session_lookup(ref)
+        except _RecoveryTimeout:
+            raise
         except Exception:
             text = None
         if text is not None:
@@ -680,7 +691,7 @@ def _expand(
                 "repeat, \\s+, .*)."
             )
 
-    entry, _source = lookup_original(store, ref, session_lookup, cache=True)
+    entry, _source = lookup_original(store, ref, session_lookup, cache=True, deadline=deadline)
     if _source == SECRET_SOURCE:
         return _error("That output held a credential, so Tameru does not keep or show it. "
                       "Re-run the command if you need it again.")
@@ -802,32 +813,59 @@ def _resolve_ref(keys: Any, ref: str) -> str | None:
 
 def _ref_index(
     rows: list[tuple[dict, str]], make_ref: Callable[[dict, str], str], *, fallback: bool,
+    deadline: _Deadline | None = None,
 ) -> dict[str, str]:
     """``ref -> original`` over ``rows``, from each row's likeliest identity (or its fallbacks)."""
     index: dict[str, str] = {}
-    for row, content in rows:
+    for position, (row, content) in enumerate(rows):
+        if deadline is not None and position % 64 == 0:
+            deadline.check()
         views = _identity_views(row)
         for view in views[1:] if fallback else views[:1]:
             index.setdefault(make_ref(view, content), content)
+    if deadline is not None:
+        deadline.check()
     return index
 
 
-def _archived_messages(session_db: Any, session_id: str) -> list:
-    """Every row of ``session_id`` the archive holds, compaction-archived ones included.
+def _archived_message_pages(session_db: Any, session_id: str, kwargs: dict[str, Any],
+                            deadline: _Deadline | None) -> list:
+    """Newest archive rows in chronological order, paged so the recovery deadline is checked between reads."""
+    pages: list[list] = []
+    offset = 0
+    while offset < MAX_SCAN_ROWS:
+        if deadline is not None:
+            deadline.check()
+        limit = min(ARCHIVE_PAGE_ROWS, MAX_SCAN_ROWS - offset)
+        page = session_db.get_messages(session_id, **kwargs, limit=limit, offset=offset, latest=True)
+        if deadline is not None:
+            deadline.check()
+        if not page:
+            break
+        pages.insert(0, list(page))
+        if len(page) < limit:
+            break
+        offset += len(page)
+    return [row for page in pages for row in page]
 
-    After a compaction that rotated the session (Hermes' parent -> child split) the rows a ref names stay in the
-    parent session, so the read covers the verified compression lineage when this Hermes can (``include_ancestors``);
-    an older ``get_messages`` without that argument gives the session alone.
+
+def _archived_messages(session_db: Any, session_id: str, deadline: _Deadline | None = None) -> list:
+    """Every bounded row of ``session_id`` the archive holds, compaction-archived ones included.
+
+    Current Hermes pages backwards from the newest rows, so the scan never materializes older rows outside
+    ``MAX_SCAN_ROWS`` and the shared recovery deadline is checked between database reads. Older Hermes without
+    paging arguments falls back to the former whole-read shape.
     """
-    # Newer Hermes dedupes ``include_compacted`` reads to one row per logical message (the live, shortened one), so
-    # the superseded originals only come back with ``include_inactive``; older Hermes has no such argument.
     for kwargs in (dict(include_inactive=True, include_compacted=True, include_ancestors=True),
                    dict(include_compacted=True, include_ancestors=True),
                    dict(include_compacted=True)):
         try:
-            return session_db.get_messages(session_id, **kwargs)
+            return _archived_message_pages(session_db, session_id, kwargs, deadline)
         except TypeError:
-            continue
+            try:
+                return session_db.get_messages(session_id, **kwargs)
+            except TypeError:
+                continue
     return session_db.get_messages(session_id)
 
 
@@ -845,6 +883,7 @@ class _SessionLookup:
                  make_ref: Callable[[dict, str], str],
                  project: Callable[[str], str] | None = None) -> None:
         self.db = session_db
+        self.deadline: _Deadline | None = None
         self.sid = session_id
         self.maker = make_ref
         self.project = project
@@ -855,16 +894,19 @@ class _SessionLookup:
     def _index(self, position: int) -> dict[str, str] | None:
         try:
             if self.rows is None:
-                messages = _archived_messages(self.db, self.sid)
-                self.rows = [
-                    (row, row["content"]) for row in messages[-MAX_SCAN_ROWS:]
-                    if isinstance(row, dict) and row.get("role") == "tool"
-                    and isinstance(row.get("content"), str)
-                ]
+                messages = _archived_messages(self.db, self.sid, self.deadline)
+                self.rows = []
+                for row_position, row in enumerate(messages[-MAX_SCAN_ROWS:]):
+                    if self.deadline is not None and row_position % 64 == 0:
+                        self.deadline.check()
+                    if isinstance(row, dict) and row.get("role") == "tool" and isinstance(row.get("content"), str):
+                        self.rows.append((row, row["content"]))
             while len(self.indexes) <= position and len(self.indexes) < 2:
                 self.indexes.append(
-                    _ref_index(self.rows, self.maker, fallback=bool(self.indexes)))
+                    _ref_index(self.rows, self.maker, fallback=bool(self.indexes), deadline=self.deadline))
             return self.indexes[position] if position < len(self.indexes) else None
+        except _RecoveryTimeout:
+            raise
         except Exception:
             return None
 
@@ -881,7 +923,9 @@ class _SessionLookup:
                 return None
             if self._digests is None:
                 self._digests = {}
-                for _, raw in self.rows:
+                for position, (_, raw) in enumerate(self.rows):
+                    if self.deadline is not None and position % 64 == 0:
+                        self.deadline.check()
                     digest = hashlib.sha256(raw.encode("utf-8", "surrogatepass")).hexdigest()
                     self._digests.setdefault(digest, raw)
             # A ref was made from one id the message carried at the time (render._UID_KEYS order); the stored copy
@@ -896,6 +940,8 @@ class _SessionLookup:
                 return None
             raw = next(iter(found))
             return self.project(raw) if self.project is not None else raw
+        except _RecoveryTimeout:
+            raise
         except Exception:
             return None
 
@@ -936,6 +982,8 @@ class _SessionLookup:
             if content is None:
                 return None
             return self.project(content) if self.project is not None else content
+        except _RecoveryTimeout:
+            raise
         except Exception:
             return None
 

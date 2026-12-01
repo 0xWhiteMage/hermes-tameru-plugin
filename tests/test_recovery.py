@@ -23,6 +23,8 @@ from hermes_tameru_plugin.recovery import (
     MAX_GREP_CHARS,
     MAX_MAX_CHARS,
     MAX_SCAN_ROWS,
+    ARCHIVE_PAGE_ROWS,
+    GREP_CLEANUP_ALLOWANCE,
     OriginalStore,
     StoredOriginal,
     expand,
@@ -369,7 +371,7 @@ def test_expand_deadline_stops_and_reaps_the_grep_child(monkeypatch):
     started = time.monotonic()
     out = json.loads(expand(stocked(text), {"ref": REF, "grep": "x*"}, grep_timeout=0.2))
     elapsed = time.monotonic() - started
-    assert "timed out" in out["error"] and elapsed < 1.5
+    assert "timed out" in out["error"] and elapsed < 0.2 + GREP_CLEANUP_ALLOWANCE + 0.15
     assert popens and all(proc.poll() is not None for proc in popens)
 
 
@@ -625,9 +627,10 @@ def test_the_scan_is_read_once_per_lookup_callable():
     assert db.calls == [], "nothing is read before the first lookup"
     assert lookup(ref) == text and lookup(ref) == text and lookup("00000000") is None
     assert lookup("00000000") is None
-    assert db.calls == [("sess-1", True, {"include_inactive": True, "include_ancestors": True})], (
-        "one read, with the compaction-archived and superseded rows and the compression lineage included"
-    )
+    assert db.calls == [("sess-1", True, {
+        "include_inactive": True, "include_ancestors": True,
+        "limit": ARCHIVE_PAGE_ROWS, "offset": 0, "latest": True,
+    })], "one paged read, with archived/superseded rows and compression lineage included"
 
 
 def test_the_scan_is_bounded_to_the_newest_rows():
@@ -640,6 +643,23 @@ def test_the_scan_is_bounded_to_the_newest_rows():
     assert lookup(oldest) is None, "the 5 oldest rows are beyond the scan bound"
     edge = 5
     assert lookup(make_ref(live(texts[edge], call_uid=f"t-{edge}", msg_uid=f"m-{edge}"), texts[edge])) == texts[edge]
+
+
+def test_archive_lookup_pages_obey_the_public_recovery_deadline():
+    class SlowPagedDB:
+        def get_messages(self, session_id, limit=None, offset=0, latest=False, **kwargs):
+            time.sleep(0.03)
+            if not latest or limit is None:
+                return []
+            return [db_row("row", call_uid=f"t-{offset}-{i}", msg_uid=f"m-{offset}-{i}") for i in range(limit)]
+
+    lookup = session_lookup_factory(SlowPagedDB(), "s", make_ref)
+    started = time.monotonic()
+    out = json.loads(expand(
+        OriginalStore(2, 10_000), {"ref": "a" * 16}, session_lookup=lookup, grep_timeout=0.05,
+    ))
+    elapsed = time.monotonic() - started
+    assert "timed out" in out["error"] and elapsed < 0.2
 
 
 def test_the_lookup_never_raises():
@@ -1112,7 +1132,8 @@ def test_archived_reads_ask_for_superseded_rows_and_fall_back_for_older_hermes()
             return ["rows"]
 
     assert _archived_messages(Newest(), "s") == ["rows"]
-    assert calls == [dict(include_inactive=True, include_compacted=True, include_ancestors=True)]
+    assert calls == [dict(include_inactive=True, include_compacted=True, include_ancestors=True,
+                          limit=ARCHIVE_PAGE_ROWS, offset=0, latest=True)]
 
     calls.clear()
 
