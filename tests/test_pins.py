@@ -10,7 +10,7 @@ from engine_support import make_engine
 from test_autotune_engine import _MetaDB, bind_meta
 
 from hermes_tameru_plugin.config import TameruSettings
-from hermes_tameru_plugin.pins import HEADING, MAX_PINS, PIN_CHARS, TOTAL_CHARS, PinState, clean_pin, merge_pins
+from hermes_tameru_plugin.pins import HEADING, MAX_PINS, PIN_CHARS, RESTORE_CANDIDATES, TOTAL_CHARS, PinState, clean_pin, merge_pins
 from hermes_tameru_plugin.session_policy import PolicyError
 
 SECRET = "gh" + "p_" + "A1b2C3d4E5" * 3
@@ -63,6 +63,41 @@ def test_saved_pins_with_hidden_text_stay_inactive_and_unrewritten_until_a_decis
     assert plan["items"] == ["keep tests green", "ordinary instruction"]
     assert plan["migrated"] == 1 and plan["dropped"] == 0
     assert state.held == [hidden] and state.durable_items() == [hidden, "ordinary instruction"]
+
+
+def test_restore_candidate_cap_composes_with_legacy_hidden_pins():
+    hidden = "keep tests\u200b green"
+    invalid = "x" * (PIN_CHARS + 1)
+    state = PinState()
+    issue = state.load([invalid] * (RESTORE_CANDIDATES - 2) + ["ordinary instruction", hidden])
+    assert issue is None
+    assert state.items == ["ordinary instruction"] and state.held == [hidden]
+    assert state.durable_items() == ["ordinary instruction", hidden]
+
+
+def test_restore_candidate_cap_still_reports_exhaustion_before_later_hidden_rows():
+    hidden = "keep tests\u200b green"
+    invalid = "x" * (PIN_CHARS + 1)
+    state = PinState()
+    issue = state.load([invalid] * RESTORE_CANDIDATES + ["ordinary instruction", hidden])
+    assert issue == f"Only the first {RESTORE_CANDIDATES} saved pin entries were checked; later entries were not restored."
+    assert state.items == [] and state.held == [] and state.durable_items() == []
+
+
+def test_candidate_cap_exhaustion_is_reported_when_saved_pins_are_bound():
+    from hermes_tameru_plugin.session_pins import bind_pins
+
+    hidden = "keep tests\u200b green"
+    invalid = "x" * (PIN_CHARS + 1)
+
+    class Store:
+        def read(self, sid, part):
+            return {"version": 1, "pins": [invalid] * RESTORE_CANDIDATES + ["ordinary instruction", hidden]}
+
+    engine = SimpleNamespace(_chat_store=Store(), _session_id="s1", _pins=PinState(), _warnings=[])
+    bind_pins(engine)
+    assert engine._pins.items == [] and engine._pins.held == []
+    assert engine._warnings == [f"Only the first {RESTORE_CANDIDATES} saved pin entries were checked; later entries were not restored."]
 
 
 def test_pin_migration_requires_the_confirm_step_and_then_rewrites_held_rows():

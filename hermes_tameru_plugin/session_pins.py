@@ -44,6 +44,9 @@ def bind_pins(engine, *, rotation: bool = False) -> None:
             return
         record = store.read(sid, PART)
         if isinstance(record, dict) and record.get("version") == 1:
-            engine._pins.load(record.get("pins"))
+            issue = engine._pins.load(record.get("pins"))
+            warnings = getattr(engine, "_warnings", None)
+            if issue and isinstance(warnings, list) and issue not in warnings:
+                warnings.append(issue)
     except Exception:
         return

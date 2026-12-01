@@ -21,6 +21,7 @@ from .tameru.compress_context import contains_secret
 
 HEADING = "## Pinned by you (Tameru, verbatim)"
 MAX_PINS = 5
+RESTORE_CANDIDATES = 20
 PIN_CHARS = 300
 TOTAL_CHARS = 1500
 _CONTROL = re.compile(r"[\x00-\x1f\x7f\u2028\u2029\u202a-\u202e\u2066-\u2069]")   # control characters, line separators and direction overrides, written as escapes
@@ -110,14 +111,20 @@ class PinState:
             raise PolicyError("There is no pin with that number. /tameru pins lists them.")
         return self.items.pop(number - 1)
 
-    def load(self, record: Any) -> None:
-        """Restore saved pins. Rows with invisible text stay inactive in ``held`` until the user chooses a migration."""
+    def load(self, record: Any) -> str | None:
+        """Restore saved pins, checking at most ``RESTORE_CANDIDATES`` rows; hidden rows stay inactive in ``held``."""
         self.items = []
         self.held = []
         self._order = []
         if not isinstance(record, list):
-            return
-        for text in record[:MAX_PINS]:
+            return None
+        examined = 0
+        for text in record:
+            if len(self.items) + len(self.held) >= MAX_PINS:
+                return None
+            if examined >= RESTORE_CANDIDATES:
+                return f"Only the first {RESTORE_CANDIDATES} saved pin entries were checked; later entries were not restored."
+            examined += 1
             if isinstance(text, str) and any(_hidden_character(char) for char in text):
                 self._order.append(("held", len(self.held)))
                 self.held.append(text)
@@ -127,6 +134,7 @@ class PinState:
             except PolicyError:
                 continue
             self._order.append(("active", line))
+        return None
 
     def durable_items(self) -> list[str]:
         """The rows to persist now: active pins plus held rows in their original text until the user decides."""
