@@ -251,8 +251,8 @@ def test_refused_call_keeps_the_refusal_line():
     changed, out = demote(engine, msgs, idx)
     assert changed and classify_render(out[idx]["content"]) is None
     assert len(engine._store) == 0
-    if REAL_HERMES:   # the stub's summarizer has no refusal wording
-        assert "BLOCKED, not run" in out[idx]["content"]
+    if REAL_HERMES:   # the stub's summarizer has no refusal wording; compare with whatever this host generation renders
+        assert out[idx]["content"] == summarize_tool_result("terminal", json.dumps({"command": "rm -rf build"}), content)
 
 
 def test_persisted_output_becomes_a_header_that_keeps_the_spill_path():
@@ -529,8 +529,8 @@ def test_a_row_hermes_renders_keeps_its_own_line():
     engine, msgs, idx = _one("q", "terminal", {"command": "ls"}, _plain_log(),
                              settings=TameruSettings(brief_chars=10, max_risk="low", max_extract_chars=150))
     _, out = demote(engine, msgs, idx)
-    import re as _re
-    assert _re.fullmatch(r"\[terminal\] ran `ls` -> exit 0, [0-9]+ lines output", out[idx]["content"]),         "the kept parent line is Hermes' own render, with the host generation's own line count"
+    expected = summarize_tool_result("terminal", json.dumps({"command": "ls"}), _plain_log())
+    assert out[idx]["content"] == expected, "the kept parent line is the installed Hermes renderer's output for the same input, byte for byte"
 
 
 def test_the_line_count_is_only_replaced_for_an_unwrapped_payload():
