@@ -828,45 +828,46 @@ def _ref_index(
     return index
 
 
-def _archived_message_pages(session_db: Any, session_id: str, kwargs: dict[str, Any],
-                            deadline: _Deadline | None) -> list:
-    """Newest archive rows in chronological order, paged so the recovery deadline is checked between reads."""
-    pages: list[list] = []
-    offset = 0
-    while offset < MAX_SCAN_ROWS:
-        if deadline is not None:
-            deadline.check()
-        limit = min(ARCHIVE_PAGE_ROWS, MAX_SCAN_ROWS - offset)
-        page = session_db.get_messages(session_id, **kwargs, limit=limit, offset=offset, latest=True)
-        if deadline is not None:
-            deadline.check()
-        if not page:
-            break
-        pages.insert(0, list(page))
-        if len(page) < limit:
-            break
-        offset += len(page)
-    return [row for page in pages for row in page]
+def _iter_archive_pages(session_db: Any, session_id: str, deadline: _Deadline | None = None):
+    """Yield archive pages newest-first, checking the recovery deadline between database reads.
 
-
-def _archived_messages(session_db: Any, session_id: str, deadline: _Deadline | None = None) -> list:
-    """Every bounded row of ``session_id`` the archive holds, compaction-archived ones included.
-
-    Current Hermes pages backwards from the newest rows, so the scan never materializes older rows outside
-    ``MAX_SCAN_ROWS`` and the shared recovery deadline is checked between database reads. Older Hermes without
-    paging arguments falls back to the former whole-read shape.
+    Each page is chronological within itself. Older Hermes without paging arguments yields its former
+    whole-read result as one page.
     """
     for kwargs in (dict(include_inactive=True, include_compacted=True, include_ancestors=True),
                    dict(include_compacted=True, include_ancestors=True),
                    dict(include_compacted=True)):
         try:
-            return _archived_message_pages(session_db, session_id, kwargs, deadline)
+            offset = 0
+            while offset < MAX_SCAN_ROWS:
+                if deadline is not None:
+                    deadline.check()
+                limit = min(ARCHIVE_PAGE_ROWS, MAX_SCAN_ROWS - offset)
+                page = session_db.get_messages(session_id, **kwargs, limit=limit, offset=offset, latest=True)
+                if deadline is not None:
+                    deadline.check()
+                if not page:
+                    break
+                yield list(page)
+                if len(page) < limit:
+                    break
+                offset += len(page)
+            return
         except TypeError:
             try:
-                return session_db.get_messages(session_id, **kwargs)
+                yield list(session_db.get_messages(session_id, **kwargs))
+                return
             except TypeError:
                 continue
-    return session_db.get_messages(session_id)
+    yield list(session_db.get_messages(session_id))
+
+
+def _archived_messages(session_db: Any, session_id: str, deadline: _Deadline | None = None) -> list:
+    """The bounded newest archive rows in chronological order, compaction-archived ones included."""
+    pages = []
+    for page in _iter_archive_pages(session_db, session_id, deadline):
+        pages.insert(0, page)
+    return [row for page in pages for row in page]
 
 
 class _SessionLookup:
@@ -888,13 +889,64 @@ class _SessionLookup:
         self.maker = make_ref
         self.project = project
         self.rows: list[tuple[dict, str]] | None = None
+        self._pages: list[list] = []
+        self._page_iterator = None
+        self._pages_complete = False
         self.indexes: list[dict[str, str]] = []
         self._digests: dict[str, str] | None = None
+
+    def _page_iter(self):
+        """Yield cached archive pages, then resume the underlying paged read without duplicating pages."""
+        position = 0
+        while True:
+            if position < len(self._pages):
+                yield self._pages[position]
+            elif self._pages_complete:
+                return
+            else:
+                if self._page_iterator is None:
+                    self._page_iterator = iter(_iter_archive_pages(self.db, self.sid, self.deadline))
+                try:
+                    page = next(self._page_iterator)
+                except StopIteration:
+                    self._pages_complete = True
+                    return
+                except Exception:
+                    self._page_iterator = None
+                    self._pages = []
+                    raise
+                if len(page) > ARCHIVE_PAGE_ROWS:
+                    page = page[-MAX_SCAN_ROWS:]
+                self._pages.append(page)
+                yield page
+            position += 1
+
+    @staticmethod
+    def _tool_rows(page: list, deadline: _Deadline | None) -> list[tuple[dict, str]]:
+        rows = []
+        for row_position, row in enumerate(page):
+            if deadline is not None and row_position % 64 == 0:
+                deadline.check()
+            if isinstance(row, dict) and row.get("role") == "tool" and isinstance(row.get("content"), str):
+                rows.append((row, row["content"]))
+        return rows
+
+    def _exact_archive_text(self, ref: str) -> str | None:
+        """An exact 16-hex hit, scanning newest pages first and stopping as soon as it is proved."""
+        for fallback in (False, True):
+            for page in self._page_iter():
+                rows = self._tool_rows(page, self.deadline)
+                index = _ref_index(rows, self.maker, fallback=fallback, deadline=self.deadline)
+                content = index.get(ref)
+                if content is not None:
+                    return content
+        return None
 
     def _index(self, position: int) -> dict[str, str] | None:
         try:
             if self.rows is None:
-                messages = _archived_messages(self.db, self.sid, self.deadline)
+                pages = list(self._page_iter())
+                messages = [row for page in reversed(pages) for row in page]
                 self.rows = []
                 for row_position, row in enumerate(messages[-MAX_SCAN_ROWS:]):
                     if self.deadline is not None and row_position % 64 == 0:
@@ -970,15 +1022,7 @@ class _SessionLookup:
                 if not found or len(found) != 1:
                     return None
                 return next(iter(found.values()))
-            index = self._index(0)
-            if index is None:
-                return None
-            content = index.get(ref)
-            if content is None:
-                index = self._index(1)
-                if index is None:
-                    return None
-                content = index.get(ref)
+            content = self._exact_archive_text(ref)
             if content is None:
                 return None
             return self.project(content) if self.project is not None else content

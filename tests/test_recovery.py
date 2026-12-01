@@ -645,6 +645,26 @@ def test_the_scan_is_bounded_to_the_newest_rows():
     assert lookup(make_ref(live(texts[edge], call_uid=f"t-{edge}", msg_uid=f"m-{edge}"), texts[edge])) == texts[edge]
 
 
+def test_exact_archive_hit_on_the_first_page_does_not_scan_later_pages():
+    text = "first page hit " * 20
+    row = db_row(text, call_uid="first-page", msg_uid="first-page")
+    ref = make_ref(live(text, call_uid="first-page", msg_uid="first-page"), text)
+
+    class PagedDB:
+        calls = 0
+
+        def get_messages(self, session_id, limit=None, offset=0, latest=False, **kwargs):
+            self.calls += 1
+            assert latest and limit == ARCHIVE_PAGE_ROWS
+            if offset:
+                raise AssertionError("a later page was read")
+            return [row] + [db_row("older", call_uid=f"x{i}", msg_uid=f"x{i}") for i in range(limit - 1)]
+
+    db = PagedDB()
+    assert session_lookup_factory(db, "s", make_ref)(ref) == text
+    assert db.calls == 1
+
+
 def test_archive_lookup_pages_obey_the_public_recovery_deadline():
     class SlowPagedDB:
         def get_messages(self, session_id, limit=None, offset=0, latest=False, **kwargs):
