@@ -67,6 +67,8 @@ def test_credential_shapes_measured_to_reach_pins_are_refused(secret):
     "lowercasefilename1234567890abcdef",
     "Authorization: require approval before deployment",
     "Password: 16-character minimum",
+    "Password: 16-character minimum with symbols",
+    "Password: 16-character minimum and one uppercase letter",
 ])
 def test_ordinary_pin_instructions_are_not_refused_as_credentials(ordinary):
     assert clean_pin(ordinary) == ordinary
