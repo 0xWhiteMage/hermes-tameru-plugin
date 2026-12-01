@@ -675,6 +675,20 @@ def test_exact_archive_hit_on_the_first_page_does_not_scan_later_pages():
     assert db.calls == 1
 
 
+def test_paged_host_without_lineage_kwargs_still_recovers_an_archive_original():
+    text = "paged without lineage " * 20
+    row = db_row(text, call_uid="paged", msg_uid="paged")
+    ref = make_ref(live(text, call_uid="paged", msg_uid="paged"), text)
+
+    class PagedNoAncestorsDB:
+        def get_messages(self, session_id, include_inactive=False, include_compacted=False,
+                         limit=None, offset=0, latest=False):
+            assert latest and limit == ARCHIVE_PAGE_ROWS and include_compacted
+            return [row] if offset == 0 else []
+
+    assert session_lookup_factory(PagedNoAncestorsDB(), "s", make_ref)(ref) == text
+
+
 def test_archive_lookup_pages_obey_the_public_recovery_deadline():
     class SlowPagedDB:
         def get_messages(self, session_id, limit=None, offset=0, latest=False, **kwargs):

@@ -857,12 +857,14 @@ def _archive_call(session_db: Any, session_id: str, deadline: _Deadline | None, 
 def _iter_archive_pages(session_db: Any, session_id: str, deadline: _Deadline | None = None):
     """Yield archive pages newest-first, checking the recovery deadline between database reads.
 
-    Each page is chronological within itself. Older Hermes without paging arguments yields its former
-    whole-read result as one page.
+    Each page is chronological within itself. With a deadline, hosts that cannot page (or otherwise bound)
+    the read are unavailable rather than allowed to block the tool; without one, older Hermes keeps the
+    former whole-read compatibility fallback.
     """
-    for kwargs in (dict(include_inactive=True, include_compacted=True, include_ancestors=True),
-                   dict(include_compacted=True, include_ancestors=True),
-                   dict(include_compacted=True)):
+    variants = (dict(include_inactive=True, include_compacted=True, include_ancestors=True),
+                dict(include_compacted=True, include_ancestors=True),
+                dict(include_compacted=True))
+    for kwargs in variants:
         try:
             offset = 0
             while offset < MAX_SCAN_ROWS:
@@ -880,21 +882,19 @@ def _iter_archive_pages(session_db: Any, session_id: str, deadline: _Deadline | 
                 offset += len(page)
             return
         except TypeError:
-            if deadline is not None and not _archive_deadline_parameters(session_db):
-                raise _ArchiveUnavailable(
-                    "session archive recovery is unavailable on this Hermes host: it has no bounded archive read, "
-                    "so the recovery deadline cannot be honored"
-                )
+            if deadline is not None:
+                continue
             try:
-                yield list(_archive_call(session_db, session_id, deadline, **kwargs))
+                yield list(_archive_call(session_db, session_id, None, **kwargs))
                 return
             except TypeError:
                 continue
-    if deadline is not None and not _archive_deadline_parameters(session_db):
-        raise _ArchiveUnavailable(
-            "session archive recovery is unavailable on this Hermes host: it has no bounded archive read, "
-            "so the recovery deadline cannot be honored"
-        )
+    if deadline is not None:
+        if not _archive_deadline_parameters(session_db):
+            raise _ArchiveUnavailable(
+                "session archive recovery is unavailable on this Hermes host: it has no bounded archive read, "
+                "so the recovery deadline cannot be honored"
+            )
     yield list(_archive_call(session_db, session_id, deadline))
 
 
