@@ -39,8 +39,11 @@ _PIN_CREDENTIAL_SHAPES = tuple(re.compile(pattern, re.IGNORECASE) for pattern in
     r"https://hooks\.slack\.com/services/[A-Za-z0-9/]{20,}",
     r"https://(?:discord|discordapp)\.com/api/webhooks/[0-9]{10,}/[A-Za-z0-9_-]{20,}",
     r"\b(?=[0-9a-f]*[0-9])[0-9a-f]{32,}\b",
-    r"(?<![\w/+=])(?=[A-Za-z0-9+/]*[a-z])(?=[A-Za-z0-9+/]*[A-Z])(?=[A-Za-z0-9+/]*[0-9])(?![A-Za-z0-9+/]*/[a-z]{2,})[A-Za-z0-9+/]{24,}={0,2}(?![\w/+=])",
-))
+)) + (
+    # Mixed-case detection is meaningful only when this one shape is case-sensitive; the
+    # case-insensitive vendor/keyword shapes are compiled above.
+    re.compile(r"(?<![\w/+=])(?=[A-Za-z0-9+/]*[a-z])(?=[A-Za-z0-9+/]*[A-Z])(?=[A-Za-z0-9+/]*[0-9])(?![A-Za-z0-9+/]*/[a-z]{2,})[A-Za-z0-9+/]{24,}={0,2}(?![\w/+=])"),
+)
 
 
 def _pin_credential_shaped(text: str) -> bool:
