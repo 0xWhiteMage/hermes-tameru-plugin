@@ -32,7 +32,7 @@ _SECTION = re.compile(rf"^{re.escape(HEADING)}[^\n]*(?:\n|\Z).*?(?=^## |\Z)", re
 # deliberately narrow enough for ordinary instructions about tokens, passphrases and design tokens.
 _PIN_CREDENTIAL_SHAPES = tuple(re.compile(pattern, re.IGNORECASE) for pattern in (
     r"\bssh-(?:rsa|dss|ed25519|ecdsa)\s+AAAA[A-Za-z0-9+/]{20,}",
-    r"""(?<![\w-])(?:(?:[a-z0-9]+[_-])?(?:password|passwd|passphrase|secret|token|secret[_-]?key)|api[_-]?key|apiToken|access[_-]?token|auth[_-]?token|account[_-]?key)\s*[:=]\s*(?!\d+\s*-?\s*(?:character|char|chars)\b)(?:\"(?:\\.|[^\"\\]){8,}\"|'(?:\\.|[^'\\]){8,}'|(?=[^\s]*[0-9_./+=-])[^\s]{8,}|[^\s]{8,}(?=\s*(?:[.,;!?]?\s*$)))""",
+    r"""(?<![\w-])(?:(?:[a-z0-9]+[_-])?(?:password|passwd|passphrase|secret|token|secret[_-]?key)|api[_-]?key|apiToken|access[_-]?token|auth[_-]?token|account[_-]?key)\s*[:=]\s*(?!\d+\s*-?\s*(?:character|char|chars)\b\s+(?:minimum|min|maximum|max)\s*[.!?]?\s*$)(?:\"(?:\\.|[^\"\\]){8,}\"|'(?:\\.|[^'\\]){8,}'|(?=[^\s]*[0-9_./+=-])[^\s]{8,}|[^\s]{8,}(?=\s*(?:[.,;!?]?\s*$)))""",
     r"\bauthorization\s*[:=]\s*(?:bearer|basic|token|digest)\s+\S{8,}",
     r"^\s*(?:password|passwd|passphrase)\s*[:=]\s*[A-Za-z]+(?:\s+[A-Za-z]+)+\s*[.!?]?\s*$",
     r"\baccountkey\s*=\s*[A-Za-z0-9+/=]{16,}",

@@ -51,6 +51,7 @@ def test_text_that_cannot_be_pinned_is_refused_with_a_reason(bad):
     "passphrase = correcthorsebattery",
     'passphrase = "correct horse battery"',
     "passphrase = correct horse battery",
+    "password = 16-character abc123SECRET",
 ])
 def test_credential_shapes_measured_to_reach_pins_are_refused(secret):
     with pytest.raises(PolicyError):
