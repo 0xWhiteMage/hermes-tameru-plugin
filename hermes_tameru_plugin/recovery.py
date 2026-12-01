@@ -18,6 +18,7 @@ imported when a lookup first runs, so a plugin dir without it still loads.
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 import re
 import subprocess
@@ -286,11 +287,6 @@ def _grep_hits(
             proc.wait(timeout=GREP_CLEANUP_ALLOWANCE / 2)
         except subprocess.TimeoutExpired:
             pass
-    if timed_out and proc.stdin is not None:
-        try:
-            proc.stdin.close()       # unblock a writer still waiting on the pipe after the kill
-        except Exception:
-            pass
     writer.join(GREP_CLEANUP_ALLOWANCE / 5)
     reader.join(GREP_CLEANUP_ALLOWANCE / 5)
     if deadline is not None and deadline.expired():
@@ -555,7 +551,10 @@ def expand(
     The whole read is bounded by ``grep_timeout`` seconds end to end. A ``grep`` with any repeat or alternation runs in
     a child process killed inside that budget (an error asks the model to simplify the pattern); process reaping and pump-thread
     cleanup have a separate measured allowance of at most ``GREP_CLEANUP_ALLOWANCE`` seconds because a kill cannot itself be
-    interrupted. Each line is searched in its first ``grep_line_chars`` chars (``lines_capped`` counts the lines that were longer).
+    interrupted. Archive hosts that accept a ``timeout``/``deadline`` fetch argument receive the remaining budget; current Hermes
+    exposes neither, so one database read cannot be interrupted and the deadline is enforced cooperatively immediately after it returns.
+    Older whole-read hosts are explicitly the least bounded path. Each line is searched in its first ``grep_line_chars`` chars
+    (``lines_capped`` counts the lines that were longer).
     """
     try:
         deadline = _Deadline(grep_timeout)
@@ -828,6 +827,20 @@ def _ref_index(
     return index
 
 
+def _archive_call(session_db: Any, session_id: str, deadline: _Deadline | None, **kwargs):
+    """One archive read, forwarding the remaining budget to hosts with an explicit timeout/deadline parameter."""
+    if deadline is not None:
+        try:
+            parameters = inspect.signature(session_db.get_messages).parameters
+        except (TypeError, ValueError):
+            parameters = {}
+        if "timeout" in parameters:
+            kwargs["timeout"] = max(0.0, deadline.remaining())
+        elif "deadline" in parameters:
+            kwargs["deadline"] = deadline.at
+    return session_db.get_messages(session_id, **kwargs)
+
+
 def _iter_archive_pages(session_db: Any, session_id: str, deadline: _Deadline | None = None):
     """Yield archive pages newest-first, checking the recovery deadline between database reads.
 
@@ -843,7 +856,7 @@ def _iter_archive_pages(session_db: Any, session_id: str, deadline: _Deadline | 
                 if deadline is not None:
                     deadline.check()
                 limit = min(ARCHIVE_PAGE_ROWS, MAX_SCAN_ROWS - offset)
-                page = session_db.get_messages(session_id, **kwargs, limit=limit, offset=offset, latest=True)
+                page = _archive_call(session_db, session_id, deadline, **kwargs, limit=limit, offset=offset, latest=True)
                 if deadline is not None:
                     deadline.check()
                 if not page:
@@ -855,11 +868,11 @@ def _iter_archive_pages(session_db: Any, session_id: str, deadline: _Deadline | 
             return
         except TypeError:
             try:
-                yield list(session_db.get_messages(session_id, **kwargs))
+                yield list(_archive_call(session_db, session_id, deadline, **kwargs))
                 return
             except TypeError:
                 continue
-    yield list(session_db.get_messages(session_id))
+    yield list(_archive_call(session_db, session_id, deadline))
 
 
 def _archived_messages(session_db: Any, session_id: str, deadline: _Deadline | None = None) -> list:

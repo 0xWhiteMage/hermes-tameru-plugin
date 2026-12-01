@@ -367,12 +367,22 @@ def test_expand_deadline_stops_and_reaps_the_grep_child(monkeypatch):
         popens.append(proc)
         return proc
 
+    threads = []
+    real_thread = threading.Thread
+
+    class SeenThread(real_thread):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            threads.append(self)
+
     monkeypatch.setattr(subprocess, "Popen", counting_popen)
+    monkeypatch.setattr(threading, "Thread", SeenThread)
     started = time.monotonic()
     out = json.loads(expand(stocked(text), {"ref": REF, "grep": "x*"}, grep_timeout=0.2))
     elapsed = time.monotonic() - started
     assert "timed out" in out["error"] and elapsed < 0.2 + GREP_CLEANUP_ALLOWANCE + 0.15
     assert popens and all(proc.poll() is not None for proc in popens)
+    assert len(threads) == 2 and all(not thread.is_alive() for thread in threads)
 
 
 def test_grep_timer_starts_after_the_lazy_scan_reaches_the_range():
@@ -677,6 +687,21 @@ def test_archive_lookup_pages_obey_the_public_recovery_deadline():
     started = time.monotonic()
     out = json.loads(expand(
         OriginalStore(2, 10_000), {"ref": "a" * 16}, session_lookup=lookup, grep_timeout=0.05,
+    ))
+    elapsed = time.monotonic() - started
+    assert "timed out" in out["error"] and elapsed < 0.2
+
+
+def test_archive_whole_read_fallback_enforces_the_deadline_after_the_host_call():
+    class OldHostDB:
+        def get_messages(self, session_id):
+            time.sleep(0.03)
+            return []
+
+    lookup = session_lookup_factory(OldHostDB(), "s", make_ref)
+    started = time.monotonic()
+    out = json.loads(expand(
+        OriginalStore(2, 10_000), {"ref": "a" * 16}, session_lookup=lookup, grep_timeout=0.01,
     ))
     elapsed = time.monotonic() - started
     assert "timed out" in out["error"] and elapsed < 0.2
