@@ -53,6 +53,8 @@ def test_text_that_cannot_be_pinned_is_refused_with_a_reason(bad):
     "passphrase = correct horse battery",
     "passphrase = correct horse battery 123!",
     "passphrase = correct horse battery 123",
+    "passphrase = use choose prefer 99999999 characters",
+    "passphrase = 99999999 characters",
     "password = 16-character abc123SECRET",
     "DB_PASSWORD=16-character minimum",
     "apiToken: 16-character minimum",
@@ -75,6 +77,8 @@ def test_credential_shapes_measured_to_reach_pins_are_refused(secret):
     "Password: at least 16 characters",
     "Password: use at least 16 characters.",
     "Password: 16 characters or more",
+    "Password: 16-character minimum with one or more symbols",
+    "Password: 16 character minimum with one or more symbols",
     "For the session token: 16-character minimum with symbols",
     "Password: 16-character minimum and one uppercase letter",
 ])

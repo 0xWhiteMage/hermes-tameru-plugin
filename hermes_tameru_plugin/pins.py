@@ -30,11 +30,33 @@ _SECTION = re.compile(rf"^{re.escape(HEADING)}[^\n]*(?:\n|\Z).*?(?=^## |\Z)", re
 # Pins are repeated to the model on every request, so the pin surface screens common credential
 # shapes more strictly than the engine's general secret scanner. This remains a heuristic: it is
 # deliberately narrow enough for ordinary instructions about tokens, passphrases and design tokens.
+_EXACT_PASSWORD_ASSIGNMENT = re.compile(
+    r"^\s*(?:password|passwd|passphrase)\s*[:=]\s*(\S+(?:\s+\S+)+?)\s*[.!?]?\s*$",
+    re.IGNORECASE,
+)
+_LENGTH_UNIT = r"\d+\s*-?\s*(?:characters|character|chars|char)\b"
+_POLICY_PREFIX = r"(?:(?:use|choose|prefer|requires?|required|must|should|be|is)\s+)*"
+_POLICY_COMPARATOR = r"(?:at\s+least|at\s+most|a\s+minimum\s+of|a\s+maximum\s+of|minimum\s+of|maximum\s+of|minimum|maximum|no\s+more\s+than|no\s+fewer\s+than)\s+"
+_POLICY_SUFFIX = r"(?:\s+(?:minimum|min|maximum|max|or|more|fewer|with|and|plus|requiring|require|including|one|two|three|uppercase|lowercase|letter|letters|number|numbers|digit|digits|symbol|symbols|special|characters?|mixed|case)\b)*"
+# Exact length-policy prose only: a comparator/minimum/maximum must constrain the numeric length. A
+# bare number plus "characters" can itself be a compact credential-shaped passphrase.
+_LENGTH_POLICY_VALUE = re.compile(
+    _POLICY_PREFIX
+    + "(?:"
+    + _POLICY_COMPARATOR + _LENGTH_UNIT
+    + "|"
+    + _LENGTH_UNIT + r"\s+(?:minimum|min|maximum|max|or\s+more|or\s+fewer)\b"
+    + ")"
+    + _POLICY_SUFFIX
+    + r"\s*[.!?]?\s*\Z",
+    re.IGNORECASE,
+)
+
 _PIN_CREDENTIAL_SHAPES = tuple(re.compile(pattern, re.IGNORECASE) for pattern in (
     r"\bssh-(?:rsa|dss|ed25519|ecdsa)\s+AAAA[A-Za-z0-9+/]{20,}",
     r"""(?<![\w-])(?:(?:password|passwd|passphrase|secret|token)\s*[:=]\s*(?!(?:(?:use|choose|prefer|requires?|required|must|should|be|is|at|least|most|minimum|maximum|of|an?|no|more|fewer|than)\s+)*\d+\s*-?\s*(?:characters|character|chars|char)\b(?:\s+(?:minimum|min|maximum|max|or|more|fewer|with|and|plus|requiring|require|including|one|two|three|uppercase|lowercase|letter|letters|number|numbers|digit|digits|symbol|symbols|special|characters?|mixed|case)\b)*\s*[.!?]?\s*$)(?:\"(?:\\.|[^\"\\]){8,}\"|'(?:\\.|[^'\\]){8,}'|(?=[^\s]*[0-9_./+=-])[^\s]{8,}|[^\s]{8,}(?=\s*(?:[.,;!?]?\s*$)))|(?:(?:[a-z0-9]+[_-])(?:password|passwd|passphrase|secret|token|secret[_-]?key)|secret[_-]?key|api[_-]?key|apiToken|access[_-]?token|auth[_-]?token|account[_-]?key)\s*[:=]\s*(?:\"(?:\\.|[^\"\\]){8,}\"|'(?:\\.|[^'\\]){8,}'|(?=[^\s]*[0-9_./+=-])[^\s]{8,}|[^\s]{8,}(?=\s*(?:[.,;!?]?\s*$))))""",
     r"\bauthorization\s*[:=]\s*(?:bearer|basic|token|digest)\s+\S{8,}",
-    r"^\s*(?:password|passwd|passphrase)\s*[:=]\s*(?!(?:(?:use|choose|prefer|requires?|required|must|should|be|is|at|least|most|minimum|maximum|of|an?|no|more|fewer|than)\s+)*\d+\s*-?\s*(?:characters|character|chars|char)\b(?:\s+(?:minimum|min|maximum|max|or|more|fewer|with|and|plus|requiring|require|including|one|two|three|uppercase|lowercase|letter|letters|number|numbers|digit|digits|symbol|symbols|special|characters?|mixed|case)\b)*\s*[.!?]?\s*$)\S+(?:\s+\S+)+\s*[.!?]?\s*$",
+    r"^\s*(?:password|passwd|passphrase)\s*[:=]\s*\S+(?:\s+\S+)+\s*[.!?]?\s*$",
     r"\baccountkey\s*=\s*[A-Za-z0-9+/=]{16,}",
     r"https://hooks\.slack\.com/services/[A-Za-z0-9/]{20,}",
     r"https://(?:discord|discordapp)\.com/api/webhooks/[0-9]{10,}/[A-Za-z0-9_-]{20,}",
@@ -46,7 +68,14 @@ _PIN_CREDENTIAL_SHAPES = tuple(re.compile(pattern, re.IGNORECASE) for pattern in
 )
 
 
+def _exact_password_length_policy(text: str) -> bool:
+    match = _EXACT_PASSWORD_ASSIGNMENT.match(text)
+    return match is not None and _LENGTH_POLICY_VALUE.fullmatch(match.group(1)) is not None
+
+
 def _pin_credential_shaped(text: str) -> bool:
+    if _exact_password_length_policy(text):
+        return False
     return contains_secret(text) or any(pattern.search(text) for pattern in _PIN_CREDENTIAL_SHAPES)
 
 
