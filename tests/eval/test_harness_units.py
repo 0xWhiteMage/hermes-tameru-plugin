@@ -728,18 +728,19 @@ def test_replay_archive_isolation_nests_and_restores_distinct_homes(tmp_path, mo
 
 
 def _fake_hermes_constants(monkeypatch, home):
+    import contextvars as _contextvars
     import types as _types
     module = _types.ModuleType("hermes_constants")
-    active = {"home": home}
+    # Same shape as the real hermes_constants: the override is a ContextVar, so concurrent
+    # replays in separate threads each resolve their own home instead of clobbering one shared global.
+    override = _contextvars.ContextVar("test_hermes_home_override", default=None)
 
-    def set_override(path):
-        previous = active["home"]
-        active["home"] = Path(path)
-        return previous
+    def get_home():
+        return Path(override.get()) if override.get() is not None else home
 
-    module.get_hermes_home = lambda: active["home"]
-    module.set_hermes_home_override = set_override
-    module.reset_hermes_home_override = lambda previous: active.update(home=previous)
+    module.get_hermes_home = get_home
+    module.set_hermes_home_override = lambda path: override.set(str(path))
+    module.reset_hermes_home_override = lambda token: override.reset(token)
     monkeypatch.setitem(sys.modules, "hermes_constants", module)
     monkeypatch.delenv("TAMERU_EVAL_HERMES_HOME", raising=False)
     monkeypatch.delenv("TAMERU_EVAL_KEEP_HERMES_HOME", raising=False)
@@ -768,12 +769,18 @@ def test_replay_archive_isolation_cleans_a_partial_home_when_setup_fails(tmp_pat
 
 
 def test_concurrent_replay_homes_leave_each_others_archives_intact(tmp_path, monkeypatch):
-    _fake_hermes_constants(monkeypatch, tmp_path)
+    hermes_constants = _fake_hermes_constants(monkeypatch, tmp_path)
     import threading
+
+    # a pre-existing archive under the BASE home: concurrent replays must never touch it
+    base_archive = tmp_path / "cache/pruned/replay-session_base.json"
+    base_archive.parent.mkdir(parents=True)
+    base_archive.write_text("base", encoding="utf-8")
 
     barrier = threading.Barrier(2)
     errors = []
     archives = {}
+    homes = {}
 
     def replay(name):
         try:
@@ -784,6 +791,9 @@ def test_concurrent_replay_homes_leave_each_others_archives_intact(tmp_path, mon
                 archive.write_text(name, encoding="utf-8")
                 archives[name] = archive
                 barrier.wait(timeout=10)
+                # while both arms are active, each resolves its OWN home through Hermes
+                homes[name] = hermes_constants.get_hermes_home()
+                assert homes[name] == run_home, "the running arm resolves its own home through Hermes"
                 # while the other replay is mid-run, this run's archive is untouched
                 assert archive.read_text(encoding="utf-8") == name
                 barrier.wait(timeout=10)
@@ -797,10 +807,12 @@ def test_concurrent_replay_homes_leave_each_others_archives_intact(tmp_path, mon
         thread.join(timeout=20)
     assert not errors
     assert archives["alpha"].parent.parent != archives["beta"].parent.parent, "each replay wrote inside its own home"
+    assert homes["alpha"] != homes["beta"], "the two active arms resolved distinct homes"
+    assert hermes_constants.get_hermes_home() == tmp_path, "the base home is restored once both arms exit"
     for name, archive in archives.items():
-        assert not archive.exists() or archive.read_text(encoding="utf-8") == name
-    # cleanup removed both unique run directories; neither replay touched the base cache
-    assert not (tmp_path / "cache").exists()
+        assert not archive.exists(), "cleanup removed each run home after its arm exited"
+    assert not (tmp_path / ".replay-runs").exists() or not list((tmp_path / ".replay-runs").iterdir())
+    assert base_archive.read_text(encoding="utf-8") == "base", "the pre-existing base-home archive is unchanged"
 
 
 def test_simulated_clock_patches_only_the_time_name_of_compression_modules_and_restores_it():
