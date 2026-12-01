@@ -27,6 +27,24 @@ _USER_ASKED = re.compile(r"\bUser\s+asked\s*:", re.IGNORECASE)
 _FRAME = re.compile(r"</?\s*tameru", re.IGNORECASE)
 _SECTION = re.compile(rf"^{re.escape(HEADING)}[^\n]*(?:\n|\Z).*?(?=^## |\Z)", re.MULTILINE | re.DOTALL)
 
+# Pins are repeated to the model on every request, so the pin surface screens common credential
+# shapes more strictly than the engine's general secret scanner. This remains a heuristic: it is
+# deliberately narrow enough for ordinary instructions about tokens, passphrases and design tokens.
+_PIN_CREDENTIAL_SHAPES = tuple(re.compile(pattern, re.IGNORECASE) for pattern in (
+    r"\bssh-(?:rsa|dss|ed25519|ecdsa)\s+AAAA[A-Za-z0-9+/]{20,}",
+    r"""(?<![\w-])(?:(?:[a-z0-9]+[_-])?(?:password|passwd|passphrase|secret|token|secret[_-]?key)|api[_-]?key|apiToken|access[_-]?token|auth[_-]?token|account[_-]?key)\s*[:=]\s*(?:\"(?:\\.|[^\"\\]){8,}\"|'(?:\\.|[^'\\]){8,}'|(?=[^\s]*[0-9_./+=-])[^\s]{8,}|[^\s]{8,}(?=\s*(?:[.,;!?]?\s*$)))""",
+    r"\bauthorization\s*[:=]\s*[a-z][a-z0-9_-]*\s+\S{8,}",
+    r"\baccountkey\s*=\s*[A-Za-z0-9+/=]{16,}",
+    r"https://hooks\.slack\.com/services/[A-Za-z0-9/]{20,}",
+    r"https://(?:discord|discordapp)\.com/api/webhooks/[0-9]{10,}/[A-Za-z0-9_-]{20,}",
+    r"\b(?=[0-9a-f]*[0-9])[0-9a-f]{32,}\b",
+    r"(?<![\w/+=])(?=[A-Za-z0-9+/]*[a-z])(?=[A-Za-z0-9+/]*[A-Z])(?=[A-Za-z0-9+/]*[0-9])(?!.*/[a-z]{2,})[A-Za-z0-9+/]{24,}={0,2}(?![\w/+=])",
+))
+
+
+def _pin_credential_shaped(text: str) -> bool:
+    return contains_secret(text) or any(pattern.search(text) for pattern in _PIN_CREDENTIAL_SHAPES)
+
 
 def clean_pin(text: Any) -> str:
     """One safe line of the user's text, or a PolicyError saying why it cannot be pinned."""
@@ -37,7 +55,7 @@ def clean_pin(text: Any) -> str:
         raise PolicyError("Write the instruction after /tameru pin.")
     if len(line) > PIN_CHARS:
         raise PolicyError(f"Too long to pin ({PIN_CHARS} characters at most).")
-    if contains_secret(line):
+    if _pin_credential_shaped(line):
         raise PolicyError("That looks like it holds a secret, so it is not pinned.")
     if _FRAME.search(line):
         raise PolicyError("That cannot be pinned.")
