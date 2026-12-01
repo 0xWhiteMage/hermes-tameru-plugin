@@ -45,7 +45,7 @@ _LENGTH_POLICY_VALUE = re.compile(
     + "(?:"
     + _POLICY_COMPARATOR + _LENGTH_UNIT
     + "|"
-    + _LENGTH_UNIT + r"\s+(?:minimum|min|maximum|max|or\s+more|or\s+fewer)\b"
+    + r"(?:an?\s+)?" + _LENGTH_UNIT + r"\s+(?:minimum|min|maximum|max|or\s+more|or\s+fewer)\b"
     + ")"
     + _POLICY_SUFFIX
     + r"\s*[.!?]?\s*\Z",
@@ -74,9 +74,15 @@ def _exact_password_length_policy(text: str) -> bool:
 
 
 def _pin_credential_shaped(text: str) -> bool:
-    if _exact_password_length_policy(text):
-        return False
-    return contains_secret(text) or any(pattern.search(text) for pattern in _PIN_CREDENTIAL_SHAPES)
+    # Entries 1 and 3 are the keyword-assignment shapes. Exact length-policy prose bypasses only
+    # those assignment screens; independent vendor/high-entropy screens still run so a numeric
+    # credential cannot hide inside the numeric length.
+    independent = contains_secret(text) or any(
+        pattern.search(text) for index, pattern in enumerate(_PIN_CREDENTIAL_SHAPES) if index not in (1, 3)
+    )
+    if independent or _exact_password_length_policy(text):
+        return independent
+    return any(pattern.search(text) for index, pattern in enumerate(_PIN_CREDENTIAL_SHAPES) if index in (1, 3))
 
 
 def clean_pin(text: Any) -> str:
