@@ -371,16 +371,18 @@ def test_exported_handoff_preserves_numeric_usage_metadata_and_redacts_lookalike
     conn = sqlite3.connect(db)
     conn.execute(
         "UPDATE messages SET content=? WHERE id=1",
-        ('{"token_count": 123456, "prompt_tokens": 123, "max_tokens": 456, "text":"keep"} '
+        ('ordinary TameruUsage0 marker-like text {"token_count": 123456, "prompt_tokens": 123, "max_tokens": 456, "text":"keep"} '
          'aws_secret_usage = "correct horse battery"',),
     )
     conn.commit()
     conn.close()
     result = export_handoff(db, "old-session", tmp_path / "metadata-export")
-    exported = result.handoff_path.read_text() + result.digest_path.read_text()
-    assert '"token_count": 123456' in exported and '"prompt_tokens": 123' in exported and '"max_tokens": 456' in exported
-    assert "correct horse battery" not in exported
-    assert 'aws_secret_usage = "***"' in exported
+    for exported in (result.handoff_path.read_text(), result.digest_path.read_text()):
+        assert 'ordinary TameruUsage0 marker-like text' in exported
+        assert '"token_count": 123456' in exported and '"prompt_tokens": 123' in exported and '"max_tokens": 456' in exported
+        assert '"text":"keep"' in exported
+        assert "correct horse battery" not in exported
+        assert 'aws_secret_usage = "***"' in exported
 
 
 def test_exported_handoff_redacts_curl_inline_user_passwords(tmp_path):
