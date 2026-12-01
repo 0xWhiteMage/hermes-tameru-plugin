@@ -72,6 +72,9 @@ def test_credential_shapes_measured_to_reach_pins_are_refused(secret):
     "Authorization: require approval before deployment",
     "Password: 16-character minimum",
     "Password: 16-character minimum with symbols",
+    "Password: at least 16 characters",
+    "Password: use at least 16 characters.",
+    "Password: 16 characters or more",
     "For the session token: 16-character minimum with symbols",
     "Password: 16-character minimum and one uppercase letter",
 ])
