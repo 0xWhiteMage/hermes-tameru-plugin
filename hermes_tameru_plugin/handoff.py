@@ -90,13 +90,21 @@ _USAGE_ASSIGNMENT = re.compile(
 )
 
 
-def _protect_usage_assignments(text: str) -> tuple[str, list[str]]:
+def _unused_marker_prefix(kind: str, text: str) -> str:
+    """A deterministic marker prefix that cannot collide with ordinary source text."""
+    prefix = f"Tameru{kind}"
+    while prefix in text:
+        prefix = "_" + prefix
+    return prefix
+
+
+def _protect_usage_assignments(text: str, prefix: str) -> tuple[str, list[str]]:
     """Hide exact numeric usage assignments from the broader host redactor, then restore them verbatim."""
     protected: list[str] = []
 
     def protect(match: re.Match[str]) -> str:
         protected.append(match.group(1))
-        return f"TameruUsage{len(protected) - 1}" + match.group(2) + match.group(3)
+        return f"{prefix}{len(protected) - 1}" + match.group(2) + match.group(3)
 
     return _USAGE_ASSIGNMENT.sub(protect, text), protected
 
@@ -781,13 +789,15 @@ def _redact(text: str) -> str:
     redacted = _redact_curl_user_credentials(text)
     redacted = _redact_authorization_headers(redacted)
     protected: list[str] = []
+    shield_prefix = _unused_marker_prefix("Shield", redacted)
 
     def protect(match: re.Match[str]) -> str:
         protected.append(match.group(0))
-        return f"TameruShield{len(protected) - 1}"
+        return f"{shield_prefix}{len(protected) - 1}"
 
     redacted = _AUTH_WORD.sub(protect, redacted)
-    redacted, usage_protected = _protect_usage_assignments(redacted)
+    usage_prefix = _unused_marker_prefix("Usage", redacted)
+    redacted, usage_protected = _protect_usage_assignments(redacted, usage_prefix)
     try:
         redacted = redact_compaction_text(redacted)
     except Exception:
@@ -796,7 +806,7 @@ def _redact(text: str) -> str:
     redacted = _CREDENTIAL_ASSIGNMENT.sub(_mask_credential_assignment, redacted)
     redacted = _BEARER.sub(lambda match: match.group(1) + "***", redacted)
     for index in range(len(protected) - 1, -1, -1):
-        redacted = redacted.replace(f"TameruShield{index}", protected[index])
+        redacted = redacted.replace(f"{shield_prefix}{index}", protected[index])
     if usage_protected:
         count = str(len(usage_protected))
 
@@ -806,7 +816,7 @@ def _redact(text: str) -> str:
                 return usage_protected[int(digits)]
             return match.group(0)
 
-        redacted = re.sub(r"TameruUsage([0-9]+)", restore_usage, redacted)
+        redacted = re.sub(re.escape(usage_prefix) + r"([0-9]+)", restore_usage, redacted)
     return redacted
 
 

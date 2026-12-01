@@ -310,6 +310,12 @@ def test_quoted_credential_passphrases_are_redacted():
     assert _redact('token_limits: 128000') == 'token_limits: 128000'
     assert _redact('{"prompt_tokens": 1.2e+06}') == '{"prompt_tokens": 1.2e+06}'
     assert _redact('token_count: 128_000') == 'token_count: 128_000'
+    collision_text = 'ordinary TameruUsage0 TameruShield0 text\ntoken_count=123456'
+    assert _redact(collision_text) == collision_text
+    collision_secret = 'ordinary TameruUsage0 text\npassword="correct horse battery"'
+    assert 'correct horse battery' not in _redact(collision_secret)
+    assert 'ordinary TameruUsage0 text' in _redact(collision_secret)
+
     huge = "TameruUsage" + "9" * 5000
     literal = f"token_count=123456\n{huge}"
     literal_out = _redact(literal)
