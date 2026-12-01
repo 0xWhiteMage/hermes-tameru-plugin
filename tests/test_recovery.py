@@ -706,6 +706,23 @@ def test_archive_lookup_pages_obey_the_public_recovery_deadline():
     assert "timed out" in out["error"] and elapsed < 0.2
 
 
+def test_one_slow_archive_page_can_finish_before_the_cooperative_timeout_response():
+    class OneSlowPageDB:
+        def get_messages(self, session_id, limit=None, offset=0, latest=False, **kwargs):
+            time.sleep(0.06)
+            return [db_row("slow row", call_uid="slow", msg_uid="slow")]
+
+    lookup = session_lookup_factory(OneSlowPageDB(), "s", make_ref)
+    started = time.monotonic()
+    out = json.loads(expand(
+        OriginalStore(2, 10_000), {"ref": "a" * 16}, session_lookup=lookup, grep_timeout=0.01,
+    ))
+    elapsed = time.monotonic() - started
+    assert "timed out" in out["error"]
+    assert elapsed >= 0.05, "the current Hermes read is cooperative: the one slow page finishes before the timeout is reported"
+    assert elapsed < 0.2
+
+
 def test_archive_whole_read_fallback_is_explicitly_unavailable_when_deadline_cannot_be_honored():
     class OldHostDB:
         called = False
