@@ -111,6 +111,10 @@ class _RecoveryTimeout(Exception):
     """The end-to-end recovery budget ran out."""
 
 
+class _ArchiveUnavailable(Exception):
+    """The host cannot bound archive reads enough to offer deadline-aware recovery."""
+
+
 class _Deadline:
     """Shared wall-clock budget for one recovery call."""
 
@@ -553,7 +557,7 @@ def expand(
     cleanup have a separate measured allowance of at most ``GREP_CLEANUP_ALLOWANCE`` seconds because a kill cannot itself be
     interrupted. Archive hosts that accept a ``timeout``/``deadline`` fetch argument receive the remaining budget; current Hermes
     exposes neither, so one database read cannot be interrupted and the deadline is enforced cooperatively immediately after it returns.
-    Older whole-read hosts are explicitly the least bounded path. Each line is searched in its first ``grep_line_chars`` chars
+    Older whole-read hosts without such an argument return an explicit unavailable result rather than blocking past the deadline. Each line is searched in its first ``grep_line_chars`` chars
     (``lines_capped`` counts the lines that were longer).
     """
     try:
@@ -640,7 +644,7 @@ def lookup_original(
     if session_lookup is not None:
         try:
             text = session_lookup(ref)
-        except _RecoveryTimeout:
+        except (_RecoveryTimeout, _ArchiveUnavailable):
             raise
         except Exception:
             text = None
@@ -690,7 +694,10 @@ def _expand(
                 "repeat, \\s+, .*)."
             )
 
-    entry, _source = lookup_original(store, ref, session_lookup, cache=True, deadline=deadline)
+    try:
+        entry, _source = lookup_original(store, ref, session_lookup, cache=True, deadline=deadline)
+    except _ArchiveUnavailable as exc:
+        return _error(str(exc))
     if _source == SECRET_SOURCE:
         return _error("That output held a credential, so Tameru does not keep or show it. "
                       "Re-run the command if you need it again.")
@@ -827,16 +834,22 @@ def _ref_index(
     return index
 
 
+def _archive_deadline_parameters(session_db: Any) -> set[str]:
+    """Explicit archive-read budget parameters the host exposes, if any."""
+    try:
+        parameters = inspect.signature(session_db.get_messages).parameters
+    except (TypeError, ValueError):
+        return set()
+    return {"timeout", "deadline"} & set(parameters)
+
+
 def _archive_call(session_db: Any, session_id: str, deadline: _Deadline | None, **kwargs):
     """One archive read, forwarding the remaining budget to hosts with an explicit timeout/deadline parameter."""
     if deadline is not None:
-        try:
-            parameters = inspect.signature(session_db.get_messages).parameters
-        except (TypeError, ValueError):
-            parameters = {}
-        if "timeout" in parameters:
+        supported = _archive_deadline_parameters(session_db)
+        if "timeout" in supported:
             kwargs["timeout"] = max(0.0, deadline.remaining())
-        elif "deadline" in parameters:
+        elif "deadline" in supported:
             kwargs["deadline"] = deadline.at
     return session_db.get_messages(session_id, **kwargs)
 
@@ -867,11 +880,21 @@ def _iter_archive_pages(session_db: Any, session_id: str, deadline: _Deadline | 
                 offset += len(page)
             return
         except TypeError:
+            if deadline is not None and not _archive_deadline_parameters(session_db):
+                raise _ArchiveUnavailable(
+                    "session archive recovery is unavailable on this Hermes host: it has no bounded archive read, "
+                    "so the recovery deadline cannot be honored"
+                )
             try:
                 yield list(_archive_call(session_db, session_id, deadline, **kwargs))
                 return
             except TypeError:
                 continue
+    if deadline is not None and not _archive_deadline_parameters(session_db):
+        raise _ArchiveUnavailable(
+            "session archive recovery is unavailable on this Hermes host: it has no bounded archive read, "
+            "so the recovery deadline cannot be honored"
+        )
     yield list(_archive_call(session_db, session_id, deadline))
 
 
@@ -970,7 +993,7 @@ class _SessionLookup:
                 self.indexes.append(
                     _ref_index(self.rows, self.maker, fallback=bool(self.indexes), deadline=self.deadline))
             return self.indexes[position] if position < len(self.indexes) else None
-        except _RecoveryTimeout:
+        except (_RecoveryTimeout, _ArchiveUnavailable):
             raise
         except Exception:
             return None
@@ -1005,7 +1028,7 @@ class _SessionLookup:
                 return None
             raw = next(iter(found))
             return self.project(raw) if self.project is not None else raw
-        except _RecoveryTimeout:
+        except (_RecoveryTimeout, _ArchiveUnavailable):
             raise
         except Exception:
             return None
@@ -1039,7 +1062,7 @@ class _SessionLookup:
             if content is None:
                 return None
             return self.project(content) if self.project is not None else content
-        except _RecoveryTimeout:
+        except (_RecoveryTimeout, _ArchiveUnavailable):
             raise
         except Exception:
             return None

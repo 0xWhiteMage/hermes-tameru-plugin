@@ -692,19 +692,24 @@ def test_archive_lookup_pages_obey_the_public_recovery_deadline():
     assert "timed out" in out["error"] and elapsed < 0.2
 
 
-def test_archive_whole_read_fallback_enforces_the_deadline_after_the_host_call():
+def test_archive_whole_read_fallback_is_explicitly_unavailable_when_deadline_cannot_be_honored():
     class OldHostDB:
+        called = False
+
         def get_messages(self, session_id):
+            self.called = True
             time.sleep(0.03)
             return []
 
-    lookup = session_lookup_factory(OldHostDB(), "s", make_ref)
+    db = OldHostDB()
+    lookup = session_lookup_factory(db, "s", make_ref)
     started = time.monotonic()
     out = json.loads(expand(
         OriginalStore(2, 10_000), {"ref": "a" * 16}, session_lookup=lookup, grep_timeout=0.01,
     ))
     elapsed = time.monotonic() - started
-    assert "timed out" in out["error"] and elapsed < 0.2
+    assert "archive recovery is unavailable" in out["error"] and elapsed < 0.01
+    assert not db.called, "the unsupported synchronous whole read is not attempted"
 
 
 def test_the_lookup_never_raises():
