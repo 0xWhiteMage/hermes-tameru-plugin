@@ -321,6 +321,10 @@ def test_quoted_credential_passphrases_are_redacted():
     literal_out = _redact(literal)
     assert "token_count=123456" in literal_out and huge in literal_out
 
+    padded_literal = "TameruUsage0011 TameruUsage9\n" + "\n".join("token_count=1" for _ in range(10))
+    padded_out = _redact(padded_literal)
+    assert "TameruUsage0011" in padded_out and padded_out.count("token_count=1") == 10
+
     long_collision = "_" * 65_000 + "TameruUsage0\ntoken_count=123456"
     assert _redact(long_collision) == long_collision
 

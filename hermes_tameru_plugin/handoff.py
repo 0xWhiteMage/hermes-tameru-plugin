@@ -813,26 +813,21 @@ def _redact(text: str) -> str:
     redacted = _CREDENTIAL_ASSIGNMENT.sub(_mask_credential_assignment, redacted)
     redacted = _BEARER.sub(lambda match: match.group(1) + "***", redacted)
     if protected:
-        shield_count = str(len(protected))
-
         def restore_shield(match: re.Match[str]) -> str:
             digits = match.group(1)
-            if len(digits) <= len(shield_count) + len(str(shield_base)):
+            if len(digits) <= len(str(shield_base + len(protected))):
                 index = int(digits) - shield_base
-                if 0 <= index < len(protected):
+                if 0 <= index < len(protected) and digits == str(shield_base + index):
                     return protected[index]
             return match.group(0)
 
         redacted = re.sub(r"TameruShield([0-9]+)", restore_shield, redacted)
     if usage_protected:
-        count = str(len(usage_protected))
-        base_text = str(usage_base)
-
         def restore_usage(match: re.Match[str]) -> str:
             digits = match.group(1)
-            if len(digits) <= len(count) + len(base_text):
+            if len(digits) <= len(str(usage_base + len(usage_protected))):
                 index = int(digits) - usage_base
-                if 0 <= index < len(usage_protected):
+                if 0 <= index < len(usage_protected) and digits == str(usage_base + index):
                     return usage_protected[index]
             return match.group(0)
 
