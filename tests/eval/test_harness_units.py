@@ -815,6 +815,44 @@ def test_concurrent_replay_homes_leave_each_others_archives_intact(tmp_path, mon
     assert base_archive.read_text(encoding="utf-8") == "base", "the pre-existing base-home archive is unchanged"
 
 
+def test_concurrent_clocked_replays_are_serialized_and_each_sees_its_own_time():
+    import threading
+
+    mod = types.ModuleType("agent.context_compressor_clock_probe")  # matches the compression-module prefix
+    mod.time = time
+    sys.modules[mod.__name__] = mod
+    barrier = threading.Barrier(2)
+    regions, readings, errors = {}, {}, []
+
+    def arm(name, advance_by):
+        try:
+            barrier.wait(timeout=10)  # both arms race for the clock at the same moment
+            with simulated_clock(VirtualClock()) as clock:
+                regions[name] = [time.monotonic(), None]
+                base = mod.time.monotonic()
+                clock.advance(advance_by)
+                readings[name] = mod.time.monotonic() - base
+                time.sleep(0.05)  # hold the region: without serialization the two regions would overlap
+                regions[name][1] = time.monotonic()
+        except Exception as exc:  # pragma: no cover - failure path surfaces through the join assertions
+            errors.append(exc)
+
+    threads = [threading.Thread(target=arm, args=("alpha", 100.0)), threading.Thread(target=arm, args=("beta", 200.0))]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=20)
+    try:
+        assert not errors
+        alpha, beta = regions["alpha"], regions["beta"]
+        assert alpha[1] <= beta[0] or beta[1] <= alpha[0], "clocked regions must not overlap: concurrent runs are serialized"
+        assert readings["alpha"] == 100.0 and readings["beta"] == 200.0, "each arm reads only its own replay time"
+        assert mod.time is time, "the host clock is restored after the arms exit"
+    finally:
+        sys.modules.pop(mod.__name__, None)
+        mod.time = time
+
+
 def test_simulated_clock_patches_only_the_time_name_of_compression_modules_and_restores_it():
     mod = types.ModuleType("agent.context_compressor_unit_probe")  # matches the compression-module prefix
     mod.time = time

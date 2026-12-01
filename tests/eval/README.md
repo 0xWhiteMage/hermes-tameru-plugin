@@ -186,9 +186,10 @@ only for comparison) fixes two unfaithful spots of the first harness:
   backoff lapses inside the session: default 32K fails 12 / 6 / 4 turns (both engines) at 5 / 20 / 60 s, refactor 32K
   stock 18 / 5 / 3, oncall 32K stock 6 / 6 / 2. Read the 32K cells as "what a stuck backoff costs", not as a precise number.
   Archive persistence uses the virtual calendar for timestamped filenames because those names are transcript bytes, while
-  retention sweeps keep real time (virtual timestamps are far ahead of real file mtimes). `run_session` holds prior
-  `replay-session_*` files aside and restores them after each arm, so a same-clock comparison cannot inherit `_1` filename
-  suffixes from the other arm; in an explicitly retained eval home the run's own files are preserved under the hold directory.
+  retention sweeps keep real time (virtual timestamps are far ahead of real file mtimes). Each arm runs in its own
+  isolated home (a unique subdirectory of the eval home), so a same-clock comparison cannot inherit `_1` filename suffixes
+  from the other arm and the caller's pre-existing archives stay in place, byte for byte; the per-run homes are removed after
+  the comparison unless the eval home is explicitly retained.
 * **A context-overflow path.** A provider rejects a request larger than the window. When the estimate the pre-request
   gate already uses (`estimate_messages_tokens_rough` of what is sent, after `select_context`, plus the 3,000-token tool
   overhead) exceeds the window, the request is not billed, `overflow_errors` counts it and the harness mirrors

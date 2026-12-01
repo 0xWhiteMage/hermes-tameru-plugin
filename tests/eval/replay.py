@@ -52,6 +52,7 @@ import json
 import re
 import subprocess
 import sys
+import threading
 import os
 import time
 import uuid
@@ -399,6 +400,12 @@ def _clocked_modules() -> list[Any]:
     ]
 
 
+# Clocked runs patch process-global module state, so they can never be correct concurrently:
+# two arms each need their own VirtualClock and one arm's exit restore would silently return the
+# other to the wall clock. The lock makes concurrent clocked replays serial instead of wrong.
+_CLOCK_LOCK = threading.Lock()
+
+
 @contextmanager
 def simulated_clock(clock: VirtualClock):
     """Run the block with the compression modules reading ``clock`` instead of the wall clock.
@@ -408,6 +415,7 @@ def simulated_clock(clock: VirtualClock):
     are transcript bytes and two arms of one comparison must see the same names. Everything is restored on exit, even
     when the run raises.
     """
+    _CLOCK_LOCK.acquire()
     mods = _clocked_modules()
     fake = _ClockedTime(clock)
     for mod in mods:
@@ -429,6 +437,7 @@ def simulated_clock(clock: VirtualClock):
             mod.time = time
         if archive_mod is not None and getattr(archive_mod, "time", None) is not time:
             archive_mod.time = archive_time
+        _CLOCK_LOCK.release()
 
 
 # =================================================================================================
