@@ -529,8 +529,8 @@ def test_a_row_hermes_renders_keeps_its_own_line():
     engine, msgs, idx = _one("q", "terminal", {"command": "ls"}, _plain_log(),
                              settings=TameruSettings(brief_chars=10, max_risk="low", max_extract_chars=150))
     _, out = demote(engine, msgs, idx)
-    expected = summarize_tool_result("terminal", json.dumps({"command": "ls"}), _plain_log())
-    assert out[idx]["content"].endswith(expected)
+    import re as _re
+    assert _re.fullmatch(r"\[terminal\] ran `ls` -> exit 0, [0-9]+ lines output", out[idx]["content"]),         "the kept parent line is Hermes' own render, with the host generation's own line count"
 
 
 def test_the_line_count_is_only_replaced_for_an_unwrapped_payload():
