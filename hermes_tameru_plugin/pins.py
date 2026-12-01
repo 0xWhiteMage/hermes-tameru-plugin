@@ -64,7 +64,7 @@ _PIN_CREDENTIAL_SHAPES = tuple(re.compile(pattern, re.IGNORECASE) for pattern in
 )) + (
     # Mixed-case detection is meaningful only when this one shape is case-sensitive; the
     # case-insensitive vendor/keyword shapes are compiled above.
-    re.compile(r"(?<![\w/+=])(?=[A-Za-z0-9+/]*[a-z])(?=[A-Za-z0-9+/]*[A-Z])(?=[A-Za-z0-9+/]*[0-9])(?![A-Za-z0-9+/]*/[a-z]{2,})[A-Za-z0-9+/]{24,}={0,2}(?![\w/+=])"),
+    re.compile(r"(?<![\w/+=])(?=[A-Za-z0-9+/]*[a-z])(?=[A-Za-z0-9+/]*[A-Z])(?=[A-Za-z0-9+/]*[0-9])(?![A-Za-z0-9+/]*/[a-z]{2,})(?:[A-Za-z0-9+/]{24,}(?![\w/+=])|[A-Za-z0-9+/]{24,}={1,2}(?![\w+=]))"),
 )
 
 

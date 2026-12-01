@@ -47,6 +47,7 @@ def test_text_that_cannot_be_pinned_is_refused_with_a_reason(bad):
     "a3f9c1d8e4b2a5f6c7d8e9f0a1b2c3d4",
     "AbcdEfghIjklMnopQrstUvwxYz1234567890abcd",
     "AbcdEfghIjklMnopQrstUvwxYz1234567890abcd then keep docs/images/real/compaction-card.png",
+    "c2VjcmV0OiBodW50ZXIyaHVudGVyMg==/abcd/file.ts",
     "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQC7abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz user@example",
     "passphrase = correcthorsebattery",
     'passphrase = "correct horse battery"',
