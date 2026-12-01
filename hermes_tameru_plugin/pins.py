@@ -78,6 +78,20 @@ class PinState:
         self.held: list[str] = []
         self._order: list[tuple[str, object]] = []
 
+    def copy(self) -> "PinState":
+        """A mutable snapshot with the same active, held and original-order rows."""
+        out = PinState()
+        out.items = list(self.items)
+        out.held = list(self.held)
+        out._order = list(self._order)
+        return out
+
+    def adopt(self, other: "PinState") -> None:
+        """Replace this state with ``other`` while keeping this object's identity."""
+        self.items = list(other.items)
+        self.held = list(other.held)
+        self._order = list(other._order)
+
     def add(self, text: Any) -> str:
         line = clean_pin(text)
         if line in self.items:

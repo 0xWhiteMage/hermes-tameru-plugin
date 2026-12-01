@@ -91,22 +91,63 @@ def test_pin_migration_requires_the_confirm_step_and_then_rewrites_held_rows():
     assert writes == [{"version": 1, "pins": ["keep tests green"]}]
 
 
-def test_pin_migration_confirmation_reports_an_unconfirmed_store_write():
+def test_pin_migration_failed_write_leaves_state_intact_and_a_retry_works():
     from hermes_tameru_plugin.pin_commands import pin_command
 
     hidden = "keep tests\u200b green"
     state = PinState()
-    state.load([hidden])
+    state.load(["ordinary instruction", hidden])
+    writes = []
 
     class Store:
-        def write(self, sid, part, record):
-            return False
+        fail = True
 
-    engine = SimpleNamespace(_pins=state, _chat_store=Store(), _session_id="s1",
+        def write(self, sid, part, record):
+            writes.append(record)
+            return not self.fail
+
+    store = Store()
+    engine = SimpleNamespace(_pins=state, _chat_store=store, _session_id="s1",
                              _activity=SimpleNamespace(lifecycle_lock=threading.Lock()),
                              activity_snapshot=lambda: {"schema": 1})
     result = pin_command("pins", engine, ["migrate", "confirm"], session_id="s1", lifecycle_id="life", json_mode=False)
     assert "did not confirm the rewrite" in result["pin"]["message"]
+    assert state.items == ["ordinary instruction"] and state.held == [hidden]
+    assert state.durable_items() == ["ordinary instruction", hidden]
+    assert writes == [{"version": 1, "pins": ["ordinary instruction", "keep tests green"]}]
+
+    store.fail = False
+    retry = pin_command("pins", engine, ["migrate", "confirm"], session_id="s1", lifecycle_id="life", json_mode=False)
+    assert "did not confirm" not in retry["pin"]["message"]
+    assert state.items == ["ordinary instruction", "keep tests green"] and state.held == []
+    assert writes[-1] == {"version": 1, "pins": ["ordinary instruction", "keep tests green"]}
+
+
+def test_pin_discard_failed_write_leaves_state_intact_and_a_retry_works():
+    from hermes_tameru_plugin.pin_commands import pin_command
+
+    hidden = "keep tests\u200b green"
+    state = PinState()
+    state.load(["ordinary instruction", hidden])
+
+    class Store:
+        fail = True
+
+        def write(self, sid, part, record):
+            return not self.fail
+
+    store = Store()
+    engine = SimpleNamespace(_pins=state, _chat_store=store, _session_id="s1",
+                             _activity=SimpleNamespace(lifecycle_lock=threading.Lock()),
+                             activity_snapshot=lambda: {"schema": 1})
+    result = pin_command("pins", engine, ["discard", "confirm"], session_id="s1", lifecycle_id="life", json_mode=False)
+    assert "did not confirm the rewrite" in result["pin"]["message"]
+    assert state.items == ["ordinary instruction"] and state.held == [hidden]
+
+    store.fail = False
+    retry = pin_command("pins", engine, ["discard", "confirm"], session_id="s1", lifecycle_id="life", json_mode=False)
+    assert "did not confirm" not in retry["pin"]["message"]
+    assert state.items == ["ordinary instruction"] and state.held == []
 
 
 def test_pin_discard_requires_the_confirm_step_before_removing_held_rows():
@@ -115,7 +156,11 @@ def test_pin_discard_requires_the_confirm_step_before_removing_held_rows():
     hidden = "keep tests\u200b green"
     state = PinState()
     state.load([hidden])
-    engine = SimpleNamespace(_pins=state, _chat_store=None, _session_id="s1",
+    class Store:
+        def write(self, sid, part, record):
+            return True
+
+    engine = SimpleNamespace(_pins=state, _chat_store=Store(), _session_id="s1",
                              _activity=SimpleNamespace(lifecycle_lock=threading.Lock()),
                              activity_snapshot=lambda: {"schema": 1})
     pin_command("pins", engine, ["discard"], session_id="s1", lifecycle_id="life", json_mode=False)

@@ -43,21 +43,25 @@ def pin_command(verb: str, engine, parts, *, session_id, lifecycle_id, json_mode
                                        "that hold invisible characters. Run /tameru pins discard confirm to do it."),
                            "migration": {"held": held}}
         elif confirmed_migration:
-            from .session_pins import save
+            from .session_pins import write_record
 
             action = args[0]
             with engine._activity.lifecycle_lock:
+                staged = engine._pins.copy()
                 if action == "migrate":
-                    plan = engine._pins.migrate_held()
-                    outcome = {"message": (f"Saved pins migrated: {plan['migrated']} visible again, {plan['dropped']} dropped. "
-                                           "The inactive originals were rewritten."),
-                               "migration": plan}
+                    plan = staged.migrate_held()
+                    message = (f"Saved pins migrated: {plan['migrated']} visible again, {plan['dropped']} dropped. "
+                               "The inactive originals were rewritten.")
+                    migration = plan
                 else:
-                    count = engine._pins.discard_held()
-                    outcome = {"message": f"Discarded {count} inactive pin{'s' if count != 1 else ''} holding invisible characters.",
-                               "migration": {"held": count, "migrated": 0, "dropped": count}}
-            if not save(engine):
-                outcome["message"] += " The durable store did not confirm the rewrite; reopening this chat may bring the inactive pins back."
+                    count = staged.discard_held()
+                    message = f"Discarded {count} inactive pin{'s' if count != 1 else ''} holding invisible characters."
+                    migration = {"held": count, "migrated": 0, "dropped": count}
+                if write_record(engine, staged.durable_items()):
+                    engine._pins.adopt(staged)
+                else:
+                    message += " The durable store did not confirm the rewrite; the pins were left unchanged. Try the confirmation again."
+                outcome = {"message": message, "migration": migration}
         else:
             raise PolicyError(PIN_HELP)
     elif verb == "pin":
