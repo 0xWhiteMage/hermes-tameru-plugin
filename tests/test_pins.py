@@ -64,6 +64,8 @@ def test_credential_shapes_measured_to_reach_pins_are_refused(secret):
     "designToken=colors.brand.primary",
     "keep docs/images/real/compaction-card.png unchanged",
     "lowercasefilename1234567890abcdef",
+    "Authorization: require approval before deployment",
+    "Password: 16-character minimum",
 ])
 def test_ordinary_pin_instructions_are_not_refused_as_credentials(ordinary):
     assert clean_pin(ordinary) == ordinary
