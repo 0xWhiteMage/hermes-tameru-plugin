@@ -59,9 +59,10 @@ def pin_command(verb: str, engine, parts, *, session_id, lifecycle_id, json_mode
                     migration = {"held": count, "migrated": 0, "dropped": count}
                 if write_record(engine, staged.durable_items()):
                     engine._pins.adopt(staged)
+                    outcome = {"message": message, "migration": migration}
                 else:
-                    message += " The durable store did not confirm the rewrite; the pins were left unchanged. Try the confirmation again."
-                outcome = {"message": message, "migration": migration}
+                    outcome = {"message": ("The durable store did not confirm the rewrite, so no pins were migrated or discarded; "
+                                          "the pins were left unchanged. Try the confirmation again.")}
         else:
             raise PolicyError(PIN_HELP)
     elif verb == "pin":

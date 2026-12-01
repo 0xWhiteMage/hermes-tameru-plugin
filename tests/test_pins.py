@@ -147,6 +147,7 @@ def test_pin_migration_failed_write_leaves_state_intact_and_a_retry_works():
                              activity_snapshot=lambda: {"schema": 1})
     result = pin_command("pins", engine, ["migrate", "confirm"], session_id="s1", lifecycle_id="life", json_mode=False)
     assert "did not confirm the rewrite" in result["pin"]["message"]
+    assert "migration" not in result["pin"], "a failed confirmation reports no completed migration counts"
     assert state.items == ["ordinary instruction"] and state.held == [hidden]
     assert state.durable_items() == ["ordinary instruction", hidden]
     assert writes == [{"version": 1, "pins": ["ordinary instruction", "keep tests green"]}]
@@ -177,6 +178,7 @@ def test_pin_discard_failed_write_leaves_state_intact_and_a_retry_works():
                              activity_snapshot=lambda: {"schema": 1})
     result = pin_command("pins", engine, ["discard", "confirm"], session_id="s1", lifecycle_id="life", json_mode=False)
     assert "did not confirm the rewrite" in result["pin"]["message"]
+    assert "migration" not in result["pin"], "a failed confirmation reports no completed migration counts"
     assert state.items == ["ordinary instruction"] and state.held == [hidden]
 
     store.fail = False
