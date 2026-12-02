@@ -123,11 +123,13 @@ _ERROR_SCAN_MIN_CHARS = 60    # a shorter result cannot hold an error worth a li
 _LABEL_CHARS = 120
 # Credentials typed into a command line that the general secret screen has no shape for: ``-pPASS``, ``-u user:pw``,
 # ``PGPASSWORD=...``, ``*_TOKEN=...``, an ``Authorization:`` header, a ``--password`` flag.
+# Match a tool only where a command token can start; otherwise a filename extension such as .7z or .mysql looks like the tool.
+_TOOL_START = r"(?:^|[\s|;&(`])(?:\S*[\\/])?"
 _INLINE_CREDENTIAL_RE = re.compile(
-    r"\b(?:mysql|mysqldump|mysqladmin|mariadb)\w*\b[^\n|;&]*?\s-p\S{4,}"      # the MySQL family: -pANYTHING is the password
-    r"|(?:^|\s)(?:\S*[\\/])?(?:sshpass|7z|7zz|7za|7zr)(?:\.exe)?\b[^\n|;&]*?\s-p"   # sshpass/7z: their own -p is always the password
-    r"|(?:^|\s)(?:\S*[\\/])?(?:zip|zipcloak)(?:\.exe)?\b[^\n|;&]*?\s(?-i:-P)\s*\S"  # zip's uppercase -P is its password flag
-    r"|(?:^|\s)(?:\S*[\\/])?openssl(?:\.exe)?\b[^\n|;&]*?\s-pass\s+pass:"           # openssl -pass pass:password
+    rf"{_TOOL_START}(?:mysql|mysqldump|mysqladmin|mariadb)\w*\b[^\n|;&]*?\s-p\S{{4,}}"      # the MySQL family: -pANYTHING is the password
+    rf"|{_TOOL_START}(?:sshpass|7z|7zz|7za|7zr)(?:\.exe)?\b[^\n|;&]*?\s-p"   # sshpass/7z: their own -p is always the password
+    rf"|{_TOOL_START}(?:zip|zipcloak)(?:\.exe)?\b[^\n|;&]*?\s(?-i:-P)\s*\S"  # zip's uppercase -P is its password flag
+    rf"|{_TOOL_START}openssl(?:\.exe)?\b[^\n|;&]*?\s-pass\s+pass:"           # openssl -pass pass:password
     r"|(?:^|\s)-p(?!\d{1,5}(?:\s|$))(?=\S*(?-i:[\dA-Z!-/:-@\[-`{-~]))\S{4,}"  # elsewhere -pSecret1 (a digit, capital or symbol), not -p2222, -print, -prune, -pedantic
     r"|(?:^|\s)-u\s*[^\s:@]+:\S{3,}"
     r"|\b\w*(?:PASS(?:WORD|WD)?|SECRET|TOKEN|API_?KEY|PRIVATE_?KEY)\s*=\s*\S{3,}"      # GITHUB_TOKEN=..., not MAX_TOKENS=4096

@@ -730,7 +730,7 @@ def test_failing_entries_are_the_last_to_be_left_out_when_the_room_runs_short(tr
 @pytest.mark.parametrize("command", [
     "ssh -p2222 deploy@host", "psql -p5432 appdb", "npm run build --token-limit 5", "MAX_TOKENS=4096 python run.py",
     "docker run -p 8080:80 nginx", "pytest -p no:cacheprovider tests/",
-    "find . -name '*.py' -print", "find . -name '*.7z' -print", "find src -type d -prune -o -print", "gcc -pedantic -Wall main.c", "cp -pr src dst",
+    "find . -name '*.py' -print", "find . -name '*.7z' -print", "find . -name '*.mysql' -print", "find src -type d -prune -o -print", "gcc -pedantic -Wall main.c", "cp -pr src dst",
     "mkdir -p build/output", "grep -rn -printf x .", "git log --pretty=oneline",
 ])
 def test_ordinary_commands_are_not_mistaken_for_credentials(trail, command):
