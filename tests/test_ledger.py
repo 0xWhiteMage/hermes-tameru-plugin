@@ -641,6 +641,13 @@ def test_inline_credentials_in_a_command_are_redacted(trail, command):
     ("if zip -P letmein out.zip src; then echo ok; fi", "letmein"),
     ("zip \\\n  -P letmein out.zip src", "letmein"),          # a shell line continuation does not divide flag from tool
     ("zip out.zip src # -P letmein", "letmein"),       # even inside a comment, the literal secret would be exported
+    ("echo hi # zip -P letmein", "letmein"),
+    ("eval zip -P letmein out.zip src", "letmein"),
+    ("timeout 5 zip -P letmein out.zip src", "letmein"),
+    ("zip -P < input letmein out.zip src", "letmein"),     # redirection words are not part of argv
+    ("docker < input login -p abc registry.example", "abc"),
+    ("podman --connection ssh://host login -p abc registry.example", "abc"),
+    ("zip -P `letmein` out.zip src", "letmein"),           # quoted or substitution spelling: the literal text is exported
 ])
 def test_tool_password_flags_are_redacted_even_when_the_password_is_simple(trail, command, secret):
     text = trail(("terminal", {"command": command}, run("")))
@@ -760,7 +767,7 @@ def test_failing_entries_are_the_last_to_be_left_out_when_the_room_runs_short(tr
     "ssh -p2222 deploy@host", "psql -p5432 appdb", "mysql -P3306 appdb", "npm run build --token-limit 5", "MAX_TOKENS=4096 python run.py",
     "docker run -p 8080:80 nginx", "pytest -p no:cacheprovider tests/",
     "find . -name '*.py' -print", "find . -name '*.7z' -print", "find . -name '*.mysql' -print", "find . -name \"mysql\" -print", "find src -type d -prune -o -print", "gcc -pedantic -Wall main.c", "cp -pr src dst",
-    "echo zip -P not-a-command", "zip -P", "zip out.zip src # maybe -P", "docker run -p 8080:80 login",
+    "echo zip -P not-a-command", "zip -P", "zip out.zip src # maybe -P", "docker run -p 8080:80 login", "timeout 5 zip -P",
     "mkdir -p build/output", "grep -rn -printf x .", "git log --pretty=oneline",
 ])
 def test_ordinary_commands_are_not_mistaken_for_credentials(trail, command):

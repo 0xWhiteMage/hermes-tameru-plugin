@@ -137,8 +137,11 @@ _COMMAND_SEPARATOR_CHARS = frozenset("();|&")
 _ZIP_TOOLS = frozenset({"zip", "zipcloak"})
 _7Z_TOOLS = frozenset({"7z", "7zz", "7za", "7zr"})
 _CONTAINER_LOGIN_TOOLS = frozenset({"docker", "podman"})
-_CONTAINER_VALUE_OPTIONS = frozenset({"--config", "--context", "-H", "--host", "--log-level", "--tlscacert", "--tlscert", "--tlskey"})
-_COMMAND_PREFIX_TOOLS = frozenset({"sudo", "doas", "env", "command", "xargs", "nohup"})
+_CONTAINER_VALUE_OPTIONS = frozenset({
+    "--config", "--context", "-H", "--host", "--log-level", "--tlscacert", "--tlscert", "--tlskey",
+    "--connection", "-c", "--identity", "--authfile",
+})
+_COMMAND_PREFIX_TOOLS = frozenset({"sudo", "doas", "env", "command", "xargs", "nohup", "eval", "exec", "timeout", "nice", "stdbuf", "watch"})
 _PASSWORD_TOOL_MARKERS = ("sshpass", "7z", "zip", "openssl", "mysql", "mariadb", "docker", "podman")
 _ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 _PREFIX_VALUE_OPTIONS = {
@@ -148,7 +151,14 @@ _PREFIX_VALUE_OPTIONS = {
     "command": frozenset(),
     "xargs": frozenset({"-I", "-L", "-n", "-P", "-s", "-d", "-E"}),
     "nohup": frozenset(),
+    "eval": frozenset(),
+    "exec": frozenset(),
+    "timeout": frozenset({"-s", "--signal", "-k", "--kill-after"}),
+    "nice": frozenset({"-n", "--adjustment"}),
+    "stdbuf": frozenset({"-i", "-o", "-e"}),
+    "watch": frozenset({"-n", "--interval"}),
 }
+_PREFIX_POSITIONAL_SKIPS = {"timeout": 1}
 
 
 def _shell_tokens(text: str) -> list[str]:
@@ -177,15 +187,35 @@ def _is_redirection(token: str) -> bool:
     return bool(token) and token[0] in "<>" and all(char in "<>&" for char in token)
 
 
+def _redirection_width(tokens: list[str], index: int) -> int:
+    if _is_redirection(tokens[index]):
+        return 2
+    if tokens[index].isdigit() and index + 1 < len(tokens) and _is_redirection(tokens[index + 1]):
+        return 3
+    return 0
+
+
 def _skip_leading_redirections(tokens: list[str], cursor: int) -> int:
     while cursor < len(tokens):
-        if _is_redirection(tokens[cursor]):
-            cursor += 2
-        elif tokens[cursor].isdigit() and cursor + 1 < len(tokens) and _is_redirection(tokens[cursor + 1]):
-            cursor += 3
-        else:
+        width = _redirection_width(tokens, cursor)
+        if not width:
             break
+        cursor += width
     return cursor
+
+
+def _exec_args(args: list[str]) -> list[str]:
+    """Arguments the executable would receive, with shell redirections and their operands removed."""
+    out = []
+    index = 0
+    while index < len(args):
+        width = _redirection_width(args, index)
+        if width:
+            index += width
+        else:
+            out.append(args[index])
+            index += 1
+    return out
 
 
 def _command_indexes(tokens: list[str]) -> list[int]:
@@ -222,6 +252,7 @@ def _command_indexes(tokens: list[str]) -> list[int]:
                     cursor += 1
                 else:
                     break
+            cursor += _PREFIX_POSITIONAL_SKIPS.get(name, 0)
         if cursor < len(tokens) and not _is_command_separator(tokens[cursor]):
             positions.append(cursor)
         expect_command = False
@@ -267,7 +298,7 @@ def _tokens_hold_password_flag(tokens: list[str], depth: int = 0) -> bool:
         name = _exe_name(tokens[index])
         if not name:
             continue
-        args = _near_args(tokens, index)
+        args = _exec_args(_near_args(tokens, index))
         if name == "sshpass" and _option_with_value(args, "-p"):
             return True
         if name in _7Z_TOOLS and any(arg.startswith("-p") and len(arg) > 2 for arg in args):
@@ -281,7 +312,12 @@ def _tokens_hold_password_flag(tokens: list[str], depth: int = 0) -> bool:
         if (name.startswith("mysql") or name.startswith("mariadb")) and any(arg.startswith("-p") and len(arg) > 2 for arg in args):
             return True
     if depth < 2:
-        for token in tokens:
+        for token_index, token in enumerate(tokens):
+            if token.startswith("#"):
+                first = token[1:]
+                comment_tokens = ([first] if first else []) + tokens[token_index + 1:]
+                if _tokens_hold_password_flag(comment_tokens, depth + 1):
+                    return True
             # A quoted command is opaque shell syntax to the outer command, but its text is still copied into the trail.
             if not any(char.isspace() for char in token) or not any(marker in token.casefold() for marker in _PASSWORD_TOOL_MARKERS):
                 continue
@@ -305,9 +341,12 @@ def _explicit_password_tool(text: str) -> bool:
     folded = scan_text.casefold()
     if not any(marker in folded for marker in _PASSWORD_TOOL_MARKERS):
         return False
-    if _tokens_hold_password_flag(_shell_tokens(scan_text)):
+    # Scan the untransformed spelling as well: a backtick can be command-syntax or part of a quoted password.
+    if _tokens_hold_password_flag(_shell_tokens(text)) or _tokens_hold_password_flag(_shell_tokens(scan_text)):
         return True
-    return "\\" in scan_text and _tokens_hold_password_flag(scan_text.split())
+    return ("\\" in text and _tokens_hold_password_flag(text.split())) or (
+        "\\" in scan_text and _tokens_hold_password_flag(scan_text.split())
+    )
 
 
 _STUB_HEAD_CHARS = 400
