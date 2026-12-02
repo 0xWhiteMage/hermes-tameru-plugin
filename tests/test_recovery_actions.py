@@ -43,7 +43,8 @@ def test_kept_keys_are_fingerprints_not_text():
 
 
 def test_kept_keys_are_bounded():
-    assert len(kept_keys("\n".join(f"line {i}" for i in range(10_000)))) <= 3000
+    assert len(kept_keys("\n".join(f"line {i}" for i in range(3000)))) == 3000
+    assert kept_keys("\n".join(f"line {i}" for i in range(10_000))) == frozenset()
 
 
 def test_the_viewer_gets_a_kept_or_left_out_flag_for_every_line_of_the_page():
@@ -72,6 +73,25 @@ def test_kept_flags_cover_a_dense_page_beyond_five_thousand_lines():
     lines = page["content"].split("\n")
     assert len(lines) == 6000 and len(page["kept_flags"]) == len(lines)
     assert 0 in page["kept_flags"][5000:], "left-out lines past the old cap must not read as kept"
+
+
+def test_too_many_distinct_kept_lines_disable_flags_instead_of_guessing():
+    too_many = "\n".join(f"line {i}" for i in range(3001))
+    assert kept_keys(too_many) == frozenset()
+
+    engine = make_engine(TameruSettings(
+        small_window_threshold_tokens=0, policy_mode="adaptive",
+        max_extract_chars=50_000, retained_extract_budget_chars=50_000,
+    ))
+    chat = Chat("x")
+    text = "\n".join(f"x{i}" for i in range(6000))
+    idx = chat.tool("terminal", {"command": "seq 6000"}, hp.terminal_result(text))
+    changed, _out = demote(engine, chat.finish(), idx)
+    assert changed
+
+    ref = engine.activity_snapshot()["items"][0]["ref"]
+    page = engine.inspect_original(ref, max_chars=50_000)
+    assert "kept_flags" not in page, "a capped key set must not mark kept lines as left out"
 
 
 def test_blank_lines_are_never_reported_as_left_out():
