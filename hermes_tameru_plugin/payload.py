@@ -167,6 +167,8 @@ def _segments(command: str) -> list[str]:
         if escaped:
             buf.append(ch)
             escaped = False
+        elif ch == "\\" and quote != "'" and command[index + 1:index + 2] == "\n":
+            index += 1   # shell line continuation: removed before the next command is read
         elif ch == "\\" and quote != "'":
             buf.append(ch)
             escaped = True

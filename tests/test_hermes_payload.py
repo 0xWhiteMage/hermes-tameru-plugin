@@ -193,6 +193,7 @@ def terminal(command: str, inner: str = "output") -> tuple:
     (terminal("cd repo && git diff HEAD | head -50"), "diff"),
     (terminal("pytest -q 2>&1 | tail -20"), "test"),
     (terminal("git diff | grep -n handler"), "grep"),
+    (terminal("git diff |\\\n grep -n handler"), "grep"),
     (terminal("tail -n 50 app.log | cat"), "log"),
     # no hint
     # control operators inside quotes are text, not shell syntax
