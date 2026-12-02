@@ -187,6 +187,16 @@ def _heredoc_marker(command: str, index: int) -> tuple[str | None, bool] | None:
     return (words[0] if len(words) == 1 else None), strip
 
 
+def _backslash_escaped(command: str, index: int) -> bool:
+    """True when the character at ``index`` is escaped by an odd run of preceding backslashes."""
+    count = 0
+    pos = index - 1
+    while pos >= 0 and command[pos] == "\\":
+        count += 1
+        pos -= 1
+    return count % 2 == 1
+
+
 def _segments(command: str) -> list[str]:
     """Shell-simple-command text split at unquoted ``;``, newline, ``|`` and ``&&``.
 
@@ -236,7 +246,8 @@ def _segments(command: str) -> list[str]:
         elif ch == "#" and (not buf or buf[-1].isspace() or buf[-1] in "<>()&"):
             comment = True
         elif (ch == "<" and command[index + 1:index + 2] == "<" and command[index + 2:index + 3] != "<"
-              and command[index - 1:index] != "<" and "arith" not in parens):
+              and (command[index - 1:index] != "<" or _backslash_escaped(command, index - 1))
+              and "arith" not in parens):
             marker = _heredoc_marker(command, index)
             heredocs.append(marker if marker is not None else (None, False))
             buf.append(ch)
