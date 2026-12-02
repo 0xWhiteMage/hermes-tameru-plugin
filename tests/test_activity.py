@@ -354,9 +354,10 @@ def test_a_forged_header_and_a_mismatched_store_entry_are_not_claimed():
 
 
 def test_display_text_escapes_controls_but_keeps_the_stored_original():
-    raw = "line1\nline2\tTAB\x07BELL\u202aEMBED\u202c日本語\ud800"
+    raw = "line1\nline2\tTAB\x07BELL\u2028LINE\u2029PARA\u202aEMBED\u202c日本語\ud800"
     shown = display_text(raw)
-    assert "⟦U+0007⟧" in shown and "⟦U+202A⟧" in shown and "⟦U+D800⟧" in shown
+    assert "⟦U+0007⟧" in shown and "⟦U+2028⟧" in shown and "⟦U+2029⟧" in shown
+    assert "⟦U+202A⟧" in shown and "⟦U+D800⟧" in shown
     assert "line1\nline2\tTAB" in shown and "日本語" in shown
 
     engine = _bound_engine("s1")

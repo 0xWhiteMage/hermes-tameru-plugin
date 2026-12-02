@@ -132,6 +132,7 @@ def _shown_marker(char: str) -> str:
 def _hidden_display_char(char: str) -> bool:
     point = ord(char)
     return ((point < 32 and char not in "\n\t") or 0x7f <= point < 0xa0
+            or point in (0x2028, 0x2029)
             or 0xd800 <= point <= 0xdfff or unicodedata.category(char) == "Cf"
             or _in_ranges(point, _DEFAULT_IGNORABLE))
 
