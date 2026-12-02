@@ -38,6 +38,7 @@ import hashlib
 import itertools
 import json
 import re
+import shlex
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable, NamedTuple
@@ -123,14 +124,8 @@ _ERROR_SCAN_MIN_CHARS = 60    # a shorter result cannot hold an error worth a li
 _LABEL_CHARS = 120
 # Credentials typed into a command line that the general secret screen has no shape for: ``-pPASS``, ``-u user:pw``,
 # ``PGPASSWORD=...``, ``*_TOKEN=...``, an ``Authorization:`` header, a ``--password`` flag.
-# Match a tool only where a command token can start; otherwise a filename extension such as .7z or .mysql looks like the tool.
-_TOOL_START = r"(?:^|[\s|;&(`])(?:\S*[\\/])?"
 _INLINE_CREDENTIAL_RE = re.compile(
-    rf"{_TOOL_START}(?:mysql|mysqldump|mysqladmin|mariadb)\w*\b[^\n|;&]*?\s-p\S{{4,}}"      # the MySQL family: -pANYTHING is the password
-    rf"|{_TOOL_START}(?:sshpass|7z|7zz|7za|7zr)(?:\.exe)?\b[^\n|;&]*?\s-p"   # sshpass/7z: their own -p is always the password
-    rf"|{_TOOL_START}(?:zip|zipcloak)(?:\.exe)?\b[^\n|;&]*?\s(?-i:-P)\s*\S"  # zip's uppercase -P is its password flag
-    rf"|{_TOOL_START}openssl(?:\.exe)?\b[^\n|;&]*?\s-pass\s+pass:"           # openssl -pass pass:password
-    r"|(?:^|\s)-p(?!\d{1,5}(?:\s|$))(?=\S*(?-i:[\dA-Z!-/:-@\[-`{-~]))\S{4,}"  # elsewhere -pSecret1 (a digit, capital or symbol), not -p2222, -print, -prune, -pedantic
+    r"(?:^|\s)-p(?!\d{1,5}(?:\s|$))(?=\S*(?-i:[\dA-Z!-/:-@\[-`{-~]))\S{4,}"  # elsewhere -pSecret1 (a digit, capital or symbol), not -p2222, -print, -prune, -pedantic
     r"|(?:^|\s)-u\s*[^\s:@]+:\S{3,}"
     r"|\b\w*(?:PASS(?:WORD|WD)?|SECRET|TOKEN|API_?KEY|PRIVATE_?KEY)\s*=\s*\S{3,}"      # GITHUB_TOKEN=..., not MAX_TOKENS=4096
     r"|\bauthorization\s*:"
@@ -138,6 +133,73 @@ _INLINE_CREDENTIAL_RE = re.compile(
     r"|\bbearer\s+\S{8,}",
     re.IGNORECASE,
 )
+_OPERATOR_CHARS = frozenset("();<>|&")
+_PASSWORD_LOOKAHEAD = 12
+_ZIP_TOOLS = frozenset({"zip", "zipcloak"})
+_7Z_TOOLS = frozenset({"7z", "7zz", "7za", "7zr"})
+
+
+def _shell_tokens(text: str) -> list[str]:
+    """Shell-like tokens of ``text`` in one pass; whitespace tokens when the quoting is unfinished."""
+    lexer = shlex.shlex(text, posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    try:
+        return list(lexer)
+    except ValueError:
+        return text.split()
+
+
+def _exe_name(token: str) -> str:
+    """The lowercase basename of a command token, without a Windows ``.exe`` suffix."""
+    token = token.strip("'\"").replace("\\", "/")
+    name = token.rsplit("/", 1)[-1].lower()
+    return name[:-4] if name.endswith(".exe") else name
+
+
+def _is_operator(token: str) -> bool:
+    return bool(token) and all(char in _OPERATOR_CHARS for char in token)
+
+
+def _near_args(tokens: list[str], index: int) -> list[str]:
+    """Up to ``_PASSWORD_LOOKAHEAD`` arguments after ``tokens[index]``, stopping at the next command."""
+    out = []
+    for arg in tokens[index + 1:]:
+        if _is_operator(arg) or arg == "`":
+            break
+        out.append(arg)
+        if len(out) >= _PASSWORD_LOOKAHEAD:
+            break
+    return out
+
+
+def _explicit_password_tool(text: str) -> bool:
+    """True when an executable's own syntax puts a password on this command line.
+
+    Tokenizing once keeps quoted executables visible and quoted scripts opaque; matching basenames keeps
+    filename extensions such as ``.7z`` or ``.mysql`` from looking like tools.
+    """
+    folded = text.casefold()
+    if not any(marker in folded for marker in ("sshpass", "7z", "zip", "openssl", "mysql", "mariadb")):
+        return False
+    tokens = _shell_tokens(text)
+    for index, token in enumerate(tokens):
+        name = _exe_name(token)
+        if not name:
+            continue
+        args = _near_args(tokens, index)
+        if name == "sshpass" and any(arg == "-p" or (arg.startswith("-p") and len(arg) > 2) for arg in args):
+            return True
+        if name in _7Z_TOOLS and any(arg.startswith("-p") and len(arg) > 2 for arg in args):
+            return True
+        if name in _ZIP_TOOLS and any(arg == "-P" or (arg.startswith("-P") and len(arg) > 2) for arg in args):
+            return True
+        if name == "openssl" and any(arg == "-pass" and following.startswith("pass:") for arg, following in zip(args, args[1:])):
+            return True
+        if (name.startswith("mysql") or name.startswith("mariadb")) and any(arg.startswith("-p") and len(arg) > 2 for arg in args):
+            return True
+    return False
+
+
 _STUB_HEAD_CHARS = 400
 _REFUSAL_MAX_CHARS = 4000     # a refusal notice is short; do not parse megabytes for one
 _MORE_RESERVE = 16            # room for a "- (+NN more)" line
@@ -341,9 +403,10 @@ def _args(raw: Any) -> dict:
 
 def _label(text: str, *, keep_tail: bool = False) -> str:
     """``text`` as one short backtick-free line; a probable credential becomes ``<redacted>``."""
-    text = " ".join(text.split()).replace("`", "'")
-    if contains_secret(text) or _INLINE_CREDENTIAL_RE.search(text):
+    text = " ".join(text.split())
+    if contains_secret(text) or _INLINE_CREDENTIAL_RE.search(text) or _explicit_password_tool(text):
         return _REDACTED
+    text = text.replace("`", "'")
     if len(text) <= _LABEL_CHARS:
         return text
     return "…" + text[-(_LABEL_CHARS - 1):] if keep_tail else text[:_LABEL_CHARS - 1] + "…"

@@ -622,11 +622,24 @@ def test_inline_credentials_in_a_command_are_redacted(trail, command):
     ("sshpass -pabc ssh host", "abc"),           # attached lowercase: no digit, capital or symbol
     ("7z a -pletmein out.7z src", "letmein"),    # 7z's own -p is always the password
     ("zip -P letmein out.zip src", "letmein"),   # zip's uppercase -P is its password flag
+    ("'zip' -P letmein out.zip src", "letmein"), # a quoted executable is still the zip command
+    ('"zip" -P letmein out.zip src', "letmein"),
     ("openssl enc -pass pass:letmein", "letmein"),
 ])
 def test_tool_password_flags_are_redacted_even_when_the_password_is_simple(trail, command, secret):
     text = trail(("terminal", {"command": command}, run("")))
     assert secret not in text and "- `<redacted>` ->" in text
+
+
+def test_a_long_quoted_inline_script_does_not_stall_labelling(trail):
+    import time
+    script = ";".join(["a=1"] * 12_500)   # about 62 KB, with shell separators inside the quotes
+    command = f'python -c "{script}"'
+    started = time.perf_counter()
+    text = trail(("terminal", {"command": command}, run("")))
+    elapsed = time.perf_counter() - started
+    assert "python -c" in text and "<redacted>" not in text
+    assert elapsed < 1.0, f"labelling one quoted script took {elapsed:.3f}s"
 
 
 LOG_ERROR = "2025-03-14T02:13:03.278Z ERROR ledger.writer LedgerWriteError: duplicate key entry_id=3c72b50d (disk full)"
@@ -728,7 +741,7 @@ def test_failing_entries_are_the_last_to_be_left_out_when_the_room_runs_short(tr
 
 # ---- the filters must not eat ordinary commands and errors (found by auditing Phase A) --------------------------
 @pytest.mark.parametrize("command", [
-    "ssh -p2222 deploy@host", "psql -p5432 appdb", "npm run build --token-limit 5", "MAX_TOKENS=4096 python run.py",
+    "ssh -p2222 deploy@host", "psql -p5432 appdb", "mysql -P3306 appdb", "npm run build --token-limit 5", "MAX_TOKENS=4096 python run.py",
     "docker run -p 8080:80 nginx", "pytest -p no:cacheprovider tests/",
     "find . -name '*.py' -print", "find . -name '*.7z' -print", "find . -name '*.mysql' -print", "find src -type d -prune -o -print", "gcc -pedantic -Wall main.c", "cp -pr src dst",
     "mkdir -p build/output", "grep -rn -printf x .", "git log --pretty=oneline",
