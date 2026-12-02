@@ -125,6 +125,9 @@ _LABEL_CHARS = 120
 # ``PGPASSWORD=...``, ``*_TOKEN=...``, an ``Authorization:`` header, a ``--password`` flag.
 _INLINE_CREDENTIAL_RE = re.compile(
     r"\b(?:mysql|mysqldump|mysqladmin|mariadb)\w*\b[^\n|;&]*?\s-p\S{4,}"      # the MySQL family: -pANYTHING is the password
+    r"|\b(?:sshpass|7z|7zz|7za|7zr)\w*\b[^\n|;&]*?\s-p"                        # sshpass/7z: their own -p is always the password
+    r"|\b(?:zip|zipcloak)\w*\b[^\n|;&]*?\s(?-i:-P)\s*\S"                       # zip's uppercase -P is its password flag
+    r"|\bopenssl\w*\b[^\n|;&]*?\s-pass\s+pass:"                                # openssl -pass pass:password
     r"|(?:^|\s)-p(?!\d{1,5}(?:\s|$))(?=\S*(?-i:[\dA-Z!-/:-@\[-`{-~]))\S{4,}"  # elsewhere -pSecret1 (a digit, capital or symbol), not -p2222, -print, -prune, -pedantic
     r"|(?:^|\s)-u\s*[^\s:@]+:\S{3,}"
     r"|\b\w*(?:PASS(?:WORD|WD)?|SECRET|TOKEN|API_?KEY|PRIVATE_?KEY)\s*=\s*\S{3,}"      # GITHUB_TOKEN=..., not MAX_TOKENS=4096

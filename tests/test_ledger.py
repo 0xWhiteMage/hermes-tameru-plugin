@@ -617,6 +617,18 @@ def test_inline_credentials_in_a_command_are_redacted(trail, command):
     assert "Hunter2" not in text and "abcdef0123456789" not in text
 
 
+@pytest.mark.parametrize(("command", "secret"), [
+    ("sshpass -p abc ssh host", "abc"),          # separated, and shorter than the general heuristic's floor
+    ("sshpass -pabc ssh host", "abc"),           # attached lowercase: no digit, capital or symbol
+    ("7z a -pletmein out.7z src", "letmein"),    # 7z's own -p is always the password
+    ("zip -P letmein out.zip src", "letmein"),   # zip's uppercase -P is its password flag
+    ("openssl enc -pass pass:letmein", "letmein"),
+])
+def test_tool_password_flags_are_redacted_even_when_the_password_is_simple(trail, command, secret):
+    text = trail(("terminal", {"command": command}, run("")))
+    assert secret not in text and "- `<redacted>` ->" in text
+
+
 LOG_ERROR = "2025-03-14T02:13:03.278Z ERROR ledger.writer LedgerWriteError: duplicate key entry_id=3c72b50d (disk full)"
 
 
