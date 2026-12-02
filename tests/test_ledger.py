@@ -629,6 +629,15 @@ def test_inline_credentials_in_a_command_are_redacted(trail, command):
     ("docker login -u user -p abc registry.example", "abc"),  # docker login's -p is a password, unlike docker run -p
     ("podman login -p abc registry.example", "abc"),
     ("openssl enc -pass pass:letmein", "letmein"),
+    ("zip out#x.zip -P letmein src", "letmein"),       # a hash inside a filename does not end the command
+    ("zip in.zip < input -P letmein src", "letmein"),   # redirection does not end the command either
+    ("zip a b c d e f g h i j k l -P letmein", "letmein"),  # no arbitrary argument-count boundary
+    ("echo hi; zip -P letmein out.zip src", "letmein"),
+    ("echo hi\nzip -P letmein out.zip src", "letmein"),   # a newline starts the next simple command
+    ("sudo -u root zip -P letmein out.zip src", "letmein"),
+    ("env MODE=1 zip -P letmein out.zip src", "letmein"),
+    ("echo 'zip -P letmein out.zip src'", "letmein"),      # a quoted command still copies its text into the trail
+    ('printf "%s" "7z a -pletmein o.7z"', "letmein"),
 ])
 def test_tool_password_flags_are_redacted_even_when_the_password_is_simple(trail, command, secret):
     text = trail(("terminal", {"command": command}, run("")))
@@ -637,7 +646,7 @@ def test_tool_password_flags_are_redacted_even_when_the_password_is_simple(trail
 
 def test_a_long_quoted_inline_script_does_not_stall_labelling(trail):
     import time
-    script = ";".join(["a=1"] * 12_500)   # about 62 KB, with shell separators inside the quotes
+    script = ";".join(["a=1"] * 12_500)   # about 50 KB in the completed command, separators inside the quotes
     command = f'python -c "{script}"'
     started = time.perf_counter()
     text = trail(("terminal", {"command": command}, run("")))
@@ -747,7 +756,8 @@ def test_failing_entries_are_the_last_to_be_left_out_when_the_room_runs_short(tr
 @pytest.mark.parametrize("command", [
     "ssh -p2222 deploy@host", "psql -p5432 appdb", "mysql -P3306 appdb", "npm run build --token-limit 5", "MAX_TOKENS=4096 python run.py",
     "docker run -p 8080:80 nginx", "pytest -p no:cacheprovider tests/",
-    "find . -name '*.py' -print", "find . -name '*.7z' -print", "find . -name '*.mysql' -print", "find src -type d -prune -o -print", "gcc -pedantic -Wall main.c", "cp -pr src dst",
+    "find . -name '*.py' -print", "find . -name '*.7z' -print", "find . -name '*.mysql' -print", "find . -name \"mysql\" -print", "find src -type d -prune -o -print", "gcc -pedantic -Wall main.c", "cp -pr src dst",
+    "echo zip -P not-a-command",
     "mkdir -p build/output", "grep -rn -printf x .", "git log --pretty=oneline",
 ])
 def test_ordinary_commands_are_not_mistaken_for_credentials(trail, command):

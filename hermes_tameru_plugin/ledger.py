@@ -133,17 +133,26 @@ _INLINE_CREDENTIAL_RE = re.compile(
     r"|\bbearer\s+\S{8,}",
     re.IGNORECASE,
 )
-_OPERATOR_CHARS = frozenset("();<>|&")
-_PASSWORD_LOOKAHEAD = 12
+_COMMAND_SEPARATOR_CHARS = frozenset("();|&")
 _ZIP_TOOLS = frozenset({"zip", "zipcloak"})
 _7Z_TOOLS = frozenset({"7z", "7zz", "7za", "7zr"})
 _CONTAINER_LOGIN_TOOLS = frozenset({"docker", "podman"})
+_COMMAND_PREFIX_TOOLS = frozenset({"sudo", "doas", "env", "command"})
+_PASSWORD_TOOL_MARKERS = ("sshpass", "7z", "zip", "openssl", "mysql", "mariadb", "docker", "podman")
+_ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+_PREFIX_VALUE_OPTIONS = {
+    "sudo": frozenset({"-u", "-g", "-h", "-p", "-C", "-T", "-R"}),
+    "doas": frozenset({"-u"}),
+    "env": frozenset({"-u", "-C", "-S"}),
+    "command": frozenset(),
+}
 
 
 def _shell_tokens(text: str) -> list[str]:
     """Shell-like tokens of ``text`` in one pass; whitespace tokens when the quoting is unfinished."""
     lexer = shlex.shlex(text, posix=True, punctuation_chars=True)
     lexer.whitespace_split = True
+    lexer.commenters = ""  # `#` inside a filename is not a password boundary; dropping the tail can hide one
     try:
         return list(lexer)
     except ValueError:
@@ -157,25 +166,57 @@ def _exe_name(token: str) -> str:
     return name[:-4] if name.endswith(".exe") else name
 
 
-def _is_operator(token: str) -> bool:
-    return bool(token) and all(char in _OPERATOR_CHARS for char in token)
+def _is_command_separator(token: str) -> bool:
+    return bool(token) and (all(char in _COMMAND_SEPARATOR_CHARS for char in token) or token == "`")
+
+
+def _command_indexes(tokens: list[str]) -> list[int]:
+    """Best-effort simple-command executable positions in a shell token stream."""
+    positions = []
+    expect_command = True
+    for index, token in enumerate(tokens):
+        if _is_command_separator(token):
+            expect_command = True
+            continue
+        if not expect_command:
+            continue
+        cursor = index
+        while cursor < len(tokens):
+            current = tokens[cursor]
+            if _ASSIGNMENT_RE.match(current):
+                cursor += 1
+                continue
+            name = _exe_name(current)
+            if name not in _COMMAND_PREFIX_TOOLS:
+                break
+            cursor += 1
+            value_options = _PREFIX_VALUE_OPTIONS[name]
+            while cursor < len(tokens) and not _is_command_separator(tokens[cursor]):
+                if tokens[cursor] in value_options:
+                    cursor += 2
+                elif tokens[cursor].startswith("-"):
+                    cursor += 1
+                else:
+                    break
+        if cursor < len(tokens) and not _is_command_separator(tokens[cursor]):
+            positions.append(cursor)
+        expect_command = False
+    return positions
 
 
 def _near_args(tokens: list[str], index: int) -> list[str]:
-    """Up to ``_PASSWORD_LOOKAHEAD`` arguments after ``tokens[index]``, stopping at the next command."""
+    """Arguments after ``tokens[index]`` until the next command; redirections stay inside this command."""
     out = []
     for arg in tokens[index + 1:]:
-        if _is_operator(arg) or arg == "`":
+        if _is_command_separator(arg):
             break
         out.append(arg)
-        if len(out) >= _PASSWORD_LOOKAHEAD:
-            break
     return out
 
 
-def _tokens_hold_password_flag(tokens: list[str]) -> bool:
-    for index, token in enumerate(tokens):
-        name = _exe_name(token)
+def _tokens_hold_password_flag(tokens: list[str], depth: int = 0) -> bool:
+    for index in _command_indexes(tokens):
+        name = _exe_name(tokens[index])
         if not name:
             continue
         args = _near_args(tokens, index)
@@ -193,6 +234,15 @@ def _tokens_hold_password_flag(tokens: list[str]) -> bool:
             return True
         if (name.startswith("mysql") or name.startswith("mariadb")) and any(arg.startswith("-p") and len(arg) > 2 for arg in args):
             return True
+    if depth < 2:
+        for token in tokens:
+            # A quoted command is opaque shell syntax to the outer command, but its text is still copied into the trail.
+            if not any(char.isspace() for char in token) or not any(marker in token.casefold() for marker in _PASSWORD_TOOL_MARKERS):
+                continue
+            if _tokens_hold_password_flag(_shell_tokens(token), depth + 1):
+                return True
+            if "\\" in token and _tokens_hold_password_flag(token.split(), depth + 1):
+                return True
     return False
 
 
@@ -203,12 +253,13 @@ def _explicit_password_tool(text: str) -> bool:
     filename extensions such as ``.7z`` or ``.mysql`` from looking like tools. An unquoted Windows path is
     also scanned as whitespace tokens because POSIX shell parsing treats its backslashes as escapes.
     """
-    folded = text.casefold()
-    if not any(marker in folded for marker in ("sshpass", "7z", "zip", "openssl", "mysql", "mariadb", "docker", "podman")):
+    scan_text = re.sub(r"\r\n?|\n", " ; ", text)  # newlines separate shell commands, but stay inert inside quotes
+    folded = scan_text.casefold()
+    if not any(marker in folded for marker in _PASSWORD_TOOL_MARKERS):
         return False
-    if _tokens_hold_password_flag(_shell_tokens(text)):
+    if _tokens_hold_password_flag(_shell_tokens(scan_text)):
         return True
-    return "\\" in text and _tokens_hold_password_flag(text.split())
+    return "\\" in scan_text and _tokens_hold_password_flag(scan_text.split())
 
 
 _STUB_HEAD_CHARS = 400
@@ -414,8 +465,9 @@ def _args(raw: Any) -> dict:
 
 def _label(text: str, *, keep_tail: bool = False) -> str:
     """``text`` as one short backtick-free line; a probable credential becomes ``<redacted>``."""
+    original = text
     text = " ".join(text.split())
-    if contains_secret(text) or _INLINE_CREDENTIAL_RE.search(text) or _explicit_password_tool(text):
+    if contains_secret(text) or _INLINE_CREDENTIAL_RE.search(text) or _explicit_password_tool(original):
         return _REDACTED
     text = text.replace("`", "'")
     if len(text) <= _LABEL_CHARS:
