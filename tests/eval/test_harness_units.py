@@ -1050,3 +1050,27 @@ def test_unrealistic_session_keeps_the_old_behaviour():
     sess.request(_big(8000))
     assert sess.overflow_errors == 0 and sess.failed_turns == 0 and len(sess.request_chars) == 1
     assert sess.requests_over_window == 1 and sess.max_sent_tokens > 100  # sent anyway; reported, not rejected
+
+
+def test_run_hex_scrub_replaces_only_the_run_directory_hex():
+    """Newer Hermes extracts prune-archive paths into summary anchors; the run hex is harness noise, not content."""
+    from eval.replay import _scrub_run_hex
+
+    run_hex = "624694cd8a56456992faf234875585aa"
+    payload = {
+        "metrics": {"compactions": 2},
+        "series": [[{"row": f"hermes/.replay-runs/{run_hex}/cache/pruned/s.txt", "n": 1}]],
+        "final_request": [
+            {"role": "user", "content": f"commits: {run_hex}(x2)\nfiles: hermes/.replay-runs/{run_hex}/cache/pruned/s.txt"},
+            {"role": "assistant", "content": "unrelated"},
+        ],
+    }
+    _scrub_run_hex(payload, run_hex)
+    assert payload["series"][0][0]["row"] == "hermes/.replay-runs/<run>/cache/pruned/s.txt"
+    assert payload["final_request"][0]["content"] == "commits: <run>(x2)\nfiles: hermes/.replay-runs/<run>/cache/pruned/s.txt"
+    assert payload["final_request"][1]["content"] == "unrelated"
+    assert payload["metrics"] == {"compactions": 2}
+    # a different hex stays: it is content, not this run's noise
+    other = {"final_request": [{"content": "commits: 4cc3ae84ed084ba5b721d3e198a155d3(x1)"}]}
+    _scrub_run_hex(other, run_hex)
+    assert "4cc3ae84ed084ba5b721d3e198a155d3" in other["final_request"][0]["content"]
