@@ -5,6 +5,7 @@ import json
 
 import pytest
 from engine_support import Chat, demote, make_engine, pytest_failure_with_passes
+from fixtures import hermes_payloads as hp
 
 from hermes_tameru_plugin.activity import kept_keys, line_key
 from hermes_tameru_plugin.config import TameruSettings
@@ -56,6 +57,21 @@ def test_the_viewer_gets_a_kept_or_left_out_flag_for_every_line_of_the_page():
         if line.strip() and flag == 1:
             assert line_key(line) in kept_keys(shortened["content"]), "a line flagged kept is one the row shows"
     assert all(flag in (0, 1) for flag in flags)
+
+
+def test_kept_flags_cover_a_dense_page_beyond_five_thousand_lines():
+    engine = make_engine(TameruSettings(small_window_threshold_tokens=0, policy_mode="adaptive"))
+    chat = Chat("why did the gateway time out?")
+    text = "\n".join(f"x{i}" for i in range(6000))
+    idx = chat.tool("terminal", {"command": "seq 6000"}, hp.terminal_result(text))
+    changed, _out = demote(engine, chat.finish(), idx)
+    assert changed
+
+    ref = engine.activity_snapshot()["items"][0]["ref"]
+    page = engine.inspect_original(ref, max_chars=50_000)
+    lines = page["content"].split("\n")
+    assert len(lines) == 6000 and len(page["kept_flags"]) == len(lines)
+    assert 0 in page["kept_flags"][5000:], "left-out lines past the old cap must not read as kept"
 
 
 def test_blank_lines_are_never_reported_as_left_out():
