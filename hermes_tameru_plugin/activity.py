@@ -22,6 +22,7 @@ from typing import Any, Callable
 
 from .hermes_compat import has_untrusted_wrapper, is_untrusted_tool
 from .render import parse_header
+from .tameru.unicode_profile import script_of
 
 _ID_KEYS = ("_tool_call_uid", "message_uid", "tool_call_id")
 _REGISTRIES = weakref.WeakValueDictionary()
@@ -119,9 +120,6 @@ _DEFAULT_IGNORABLE = (
     (0xffa0, 0xffa0), (0xfff0, 0xfff8), (0x1bca0, 0x1bca3),
     (0x1d173, 0x1d17a), (0xe0100, 0xe01ef), (0xe0000, 0xe0fff),
 )
-_LATIN_MARKERS = ("LATIN", "GREEK", "COPTIC", "CYRILLIC")
-
-
 def _in_ranges(point: int, ranges) -> bool:
     return any(start <= point <= end for start, end in ranges)
 
@@ -131,16 +129,17 @@ def _shown_marker(char: str) -> str:
 
 
 def _word_joiner_char(char: str) -> bool:
-    if not unicodedata.category(char).startswith(("L", "M")):
-        return False
-    name = unicodedata.name(char, "")
-    return bool(name) and not any(marker in name for marker in _LATIN_MARKERS)
+    return (unicodedata.category(char).startswith(("L", "M"))
+            and script_of(char) not in {None, "latin", "greek", "cyrillic"})
 
 
 def _extended_pictographic(char: str) -> bool:
     point = ord(char)
+    if 0x1f3fb <= point <= 0x1f3ff:  # emoji skin-tone modifiers
+        return True
+    if unicodedata.category(char) != "So":   # stdlib Python exposes no Extended_Pictographic property
+        return False
     return (0x1f000 <= point <= 0x1faff or 0x2600 <= point <= 0x27bf
-            or 0x1f3fb <= point <= 0x1f3ff
             or point in {0xa9, 0xae, 0x203c, 0x2049, 0x2122, 0x2139, 0x231a, 0x231b,
                          0x24c2, 0x25b6, 0x25c0, 0x3030, 0x303d, 0x3297, 0x3299}
             or 0x2194 <= point <= 0x21aa or 0x23e9 <= point <= 0x23fa
