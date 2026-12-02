@@ -383,21 +383,14 @@ def test_plain_view_marks_hidden_text_while_json_keeps_the_original():
     assert view["content"] == raw
 
 
-def test_display_text_preserves_legitimate_joiners_and_selectors():
+def test_display_text_shows_every_joiner_and_selector_in_plain_views():
     family = "\U0001f468\u200d\U0001f469\u200d\U0001f467"
     keycap = "1\ufe0f\u20e3"
     persian = "\u0645\u06cc\u200c\u062e"
-    devanagari = "\u0915\u094d\u200d\u0937"
-    heart = "\u2764\ufe0f"
-    assert display_text(family + " " + keycap + " " + persian + " " + devanagari + " " + heart) == (
-        family + " " + keycap + " " + persian + " " + devanagari + " " + heart)
-
-
-def test_display_text_shows_joiners_and_selectors_outside_legitimate_sequences():
+    assert display_text(family) == "\U0001f468⟦U+200D⟧\U0001f469⟦U+200D⟧\U0001f467"
+    assert display_text(keycap) == "1⟦U+FE0F⟧\u20e3"
+    assert display_text(persian) == "\u0645\u06cc⟦U+200C⟧\u062e"
     assert display_text("1\ufe0fx") == "1⟦U+FE0F⟧x"
-    assert display_text("a\ufe0f") == "a⟦U+FE0F⟧"
-    assert display_text("\U0001f468\u200dx") == "\U0001f468⟦U+200D⟧x"
-    assert display_text("a\u200db") == "a⟦U+200D⟧b"
     assert display_text("x\U000e0100") == "x⟦U+E0100⟧"
 
 
