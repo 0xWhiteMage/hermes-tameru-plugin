@@ -195,6 +195,13 @@ def terminal(command: str, inner: str = "output") -> tuple:
     (terminal("git diff | grep -n handler"), "grep"),
     (terminal("tail -n 50 app.log | cat"), "log"),
     # no hint
+    # control operators inside quotes are text, not shell syntax
+    (terminal("echo 'x;git diff --stat'"), None),
+    (terminal('echo "x;pytest -q"'), None),
+    (terminal("echo 'x|git diff --stat'"), None),
+    (terminal("echo $(x;git diff --stat)"), None),
+    (terminal("echo `x;pytest -q`"), None),
+    (terminal("echo $(date); git diff --stat"), "diff"),
     (terminal("ls -la"), None),
     (terminal("echo hi"), None),
     (terminal("git status"), None),

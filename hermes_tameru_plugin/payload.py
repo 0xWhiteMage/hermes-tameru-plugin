@@ -27,7 +27,6 @@ META_KEYS = (
 _STR_LIMITS = (120, 60, 30)   # string values are cut to the first limit that fits ``max_chars``
 _SNIFF_CHARS = 2000
 _GUTTER_RE = re.compile(r"^\s*\d+(?:\t|\|)")   # `cat -n` ("   12\t...") or `N|`
-_SEGMENT_SPLIT_RE = re.compile(r"&&|\|\||[;|\n]")
 _ENV_ASSIGN_RE = re.compile(r"[A-Za-z_]\w*=")
 _PYTHON_RE = re.compile(r"python[\d.]*|py")
 _WRAPPERS = frozenset({"sudo", "time", "nohup", "env", "command", "exec", "npx", "bunx"})
@@ -151,11 +150,63 @@ def _strip_launchers(tokens: list[str]) -> list[str]:
     return tokens
 
 
+def _segments(command: str) -> list[str]:
+    """Shell-simple-command text split at unquoted ``;``, newline, ``|`` and ``&&``.
+
+    This is not a shell parser; it only keeps quoted text from being mistaken for syntax. Unknown
+    or malformed text stays in the segment and falls back to whitespace splitting below.
+    """
+    parts = []
+    buf = []
+    quote = None
+    escaped = False
+    depth = 0
+    index = 0
+    while index < len(command):
+        ch = command[index]
+        if escaped:
+            buf.append(ch)
+            escaped = False
+        elif ch == "\\" and quote != "'":
+            buf.append(ch)
+            escaped = True
+        elif quote is not None:
+            buf.append(ch)
+            if ch == quote:
+                quote = None
+        elif ch in ("'", '"', "`"):
+            quote = ch
+            buf.append(ch)
+        elif depth:
+            buf.append(ch)
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+        elif ch == "(":
+            depth = 1
+            buf.append(ch)
+        elif ch in ";\n" or ch == "|" or (ch == "&" and command[index + 1:index + 2] == "&"):
+            text = "".join(buf).strip()
+            if text:
+                parts.append(text)
+            buf.clear()
+            if ch == "&":
+                index += 1
+        else:
+            buf.append(ch)
+        index += 1
+    text = "".join(buf).strip()
+    if text:
+        parts.append(text)
+    return parts
+
+
 def _programs(command: str) -> list[tuple[str, list[str]]]:
     """``(program, args)`` of each simple command of a shell line, the last one first (the last
     command of a pipeline is the one whose output the result holds)."""
     found = []
-    for segment in _SEGMENT_SPLIT_RE.split(command):
+    for segment in _segments(command):
         try:
             tokens = shlex.split(segment)
         except ValueError:
