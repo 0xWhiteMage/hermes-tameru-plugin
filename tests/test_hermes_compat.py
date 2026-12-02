@@ -251,7 +251,13 @@ def test_refused_summary_fallback_is_pinned(compat, tool, args, content, expecte
 @pytest.mark.real_hermes
 @pytest.mark.parametrize(("tool", "args", "content", "expected"), _REFUSED)
 def test_refused_summary_fallback_equals_hermes(compat, cc, tool, args, content, expected):
-    assert cc._summarize_refused_tool_result(tool, args, content) == expected
+    # ``vars`` reads the host module's own table rather than any module-level fallback hooks.
+    host_fn = vars(cc).get("_summarize_refused_tool_result")
+    if host_fn is None:
+        # A Hermes generation without refusal-specific summarization has no host output to compare;
+        # the mirror is then the plugin's own protective behavior rather than a copy.
+        pytest.skip("this Hermes generation has no _summarize_refused_tool_result")
+    assert host_fn(tool, args, content) == expected
     assert compat._local_refused_summary(tool, args, content) == expected
 
 
@@ -299,7 +305,14 @@ def test_result_failure_suffix_fallback_is_pinned(compat, content, expected):
 @pytest.mark.real_hermes
 @pytest.mark.parametrize(("content", "expected"), _FAILURES)
 def test_result_failure_suffix_fallback_equals_hermes(compat, cc, content, expected):
-    assert cc._result_failure_suffix(content) == expected
+    # ``vars`` reads the host module's own table rather than any module-level fallback hooks.
+    host_fn = vars(cc).get("_result_failure_suffix")
+    if host_fn is None:
+        # A Hermes generation that restructured summarization into per-tool tables and dropped the general
+        # failure suffix; the mirror is then the plugin's own protective behavior (error retention),
+        # and there is no host output to compare.
+        pytest.skip("this Hermes generation has no _result_failure_suffix")
+    assert host_fn(content) == expected
     assert compat._local_result_failure_suffix(content) == expected
 
 
