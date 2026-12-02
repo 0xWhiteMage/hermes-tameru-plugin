@@ -973,19 +973,22 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
         if isinstance(rows, list) and all(isinstance(m, dict) for m in rows):
             self._restore_activity(rows, consume=False)
 
+    def _original_availability(self, change, archive_available: bool) -> str:
+        found = self._store.peek(change.ref)
+        if found is not None and activity_digest(found.text) == change.original_digest:
+            return "memory"
+        availability = self._activity.original_check(change.ref)
+        if availability is None:
+            availability = "unchecked" if archive_available else "unavailable"
+        return availability
+
     def _activity_snapshot_locked(self):
         if self._activity.restore_due() and self._activity.stored_read_once():
             self._restore_from_session()
         items = []
         archive_available = session_db_usable(getattr(self, "_session_db", None))
         for change in self._activity.rows():
-            found = self._store.peek(change.ref)
-            if found is not None and activity_digest(found.text) == change.original_digest:
-                availability = "memory"
-            else:
-                availability = self._activity.original_check(change.ref)
-                if availability is None:
-                    availability = "unchecked" if archive_available else "unavailable"
+            availability = self._original_availability(change, archive_available)
             items.append({
                 "ref": change.ref, "tool": change.tool,
                 "operation": ACTIVITY_LABELS.get(change.rung, "Context changed"),
