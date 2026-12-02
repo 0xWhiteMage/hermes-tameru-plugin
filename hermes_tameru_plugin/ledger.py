@@ -137,6 +137,7 @@ _OPERATOR_CHARS = frozenset("();<>|&")
 _PASSWORD_LOOKAHEAD = 12
 _ZIP_TOOLS = frozenset({"zip", "zipcloak"})
 _7Z_TOOLS = frozenset({"7z", "7zz", "7za", "7zr"})
+_CONTAINER_LOGIN_TOOLS = frozenset({"docker", "podman"})
 
 
 def _shell_tokens(text: str) -> list[str]:
@@ -184,6 +185,10 @@ def _tokens_hold_password_flag(tokens: list[str]) -> bool:
             return True
         if name in _ZIP_TOOLS and any(arg == "-P" or (arg.startswith("-P") and len(arg) > 2) for arg in args):
             return True
+        if name in _CONTAINER_LOGIN_TOOLS and "login" in args and any(
+            arg == "-p" or (arg.startswith("-p") and len(arg) > 2) for arg in args
+        ):
+            return True
         if name == "openssl" and any(arg == "-pass" and following.startswith("pass:") for arg, following in zip(args, args[1:])):
             return True
         if (name.startswith("mysql") or name.startswith("mariadb")) and any(arg.startswith("-p") and len(arg) > 2 for arg in args):
@@ -199,7 +204,7 @@ def _explicit_password_tool(text: str) -> bool:
     also scanned as whitespace tokens because POSIX shell parsing treats its backslashes as escapes.
     """
     folded = text.casefold()
-    if not any(marker in folded for marker in ("sshpass", "7z", "zip", "openssl", "mysql", "mariadb")):
+    if not any(marker in folded for marker in ("sshpass", "7z", "zip", "openssl", "mysql", "mariadb", "docker", "podman")):
         return False
     if _tokens_hold_password_flag(_shell_tokens(text)):
         return True

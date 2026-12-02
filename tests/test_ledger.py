@@ -626,6 +626,8 @@ def test_inline_credentials_in_a_command_are_redacted(trail, command):
     ("'zip' -P letmein out.zip src", "letmein"), # a quoted executable is still the zip command
     ('"zip" -P letmein out.zip src', "letmein"),
     (r"C:\tools\zip.exe -P letmein out.zip src", "letmein"),  # an unquoted Windows path
+    ("docker login -u user -p abc registry.example", "abc"),  # docker login's -p is a password, unlike docker run -p
+    ("podman login -p abc registry.example", "abc"),
     ("openssl enc -pass pass:letmein", "letmein"),
 ])
 def test_tool_password_flags_are_redacted_even_when_the_password_is_simple(trail, command, secret):
