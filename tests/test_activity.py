@@ -356,13 +356,49 @@ def test_a_forged_header_and_a_mismatched_store_entry_are_not_claimed():
 def test_display_text_escapes_controls_but_keeps_the_stored_original():
     raw = "line1\nline2\tTAB\x07BELL\u202aEMBED\u202c日本語\ud800"
     shown = display_text(raw)
-    assert "\\u0007" in shown and "\\u202a" in shown and "\\ud800" in shown
+    assert "⟦U+0007⟧" in shown and "⟦U+202A⟧" in shown and "⟦U+D800⟧" in shown
     assert "line1\nline2\tTAB" in shown and "日本語" in shown
 
     engine = _bound_engine("s1")
     ref = make_ref({"tool_call_id": "c"}, raw)
     assert engine._store.put(ref, raw)
     assert engine.inspect_original(ref)["content"] == raw
+
+
+def test_display_text_shows_hidden_unicode_and_cannot_be_forged():
+    raw = "zero\u200bwidth\U000e0067 ⟦U+200B⟧ key\u200d butt\u0301on"
+    shown = display_text(raw)
+    assert shown == "zero⟦U+200B⟧width⟦U+E0067⟧ ⟦U+27E6⟧U+200B⟧ key⟦U+200D⟧ butt\u0301on"
+
+
+def test_plain_view_marks_hidden_text_while_json_keeps_the_original():
+    engine = _bound_engine("s1")
+    raw = "zero\u200bwidth\U000e0067"
+    ref = make_ref({"tool_call_id": "c"}, raw)
+    assert engine._store.put(ref, raw)
+
+    plain = engine._activity_registry.command(f"view {ref}", session_id="s1")
+    assert "zero⟦U+200B⟧width⟦U+E0067⟧" in plain
+    view = json.loads(engine._activity_registry.command(f"--json view {ref}", session_id="s1"))
+    assert view["content"] == raw
+
+
+def test_display_text_preserves_legitimate_joiners_and_selectors():
+    family = "\U0001f468\u200d\U0001f469\u200d\U0001f467"
+    keycap = "1\ufe0f\u20e3"
+    persian = "\u0645\u06cc\u200c\u062e"
+    devanagari = "\u0915\u094d\u200d\u0937"
+    heart = "\u2764\ufe0f"
+    assert display_text(family + " " + keycap + " " + persian + " " + devanagari + " " + heart) == (
+        family + " " + keycap + " " + persian + " " + devanagari + " " + heart)
+
+
+def test_display_text_shows_joiners_and_selectors_outside_legitimate_sequences():
+    assert display_text("1\ufe0fx") == "1⟦U+FE0F⟧x"
+    assert display_text("a\ufe0f") == "a⟦U+FE0F⟧"
+    assert display_text("\U0001f468\u200dx") == "\U0001f468⟦U+200D⟧x"
+    assert display_text("a\u200db") == "a⟦U+200D⟧b"
+    assert display_text("x\U000e0100") == "x⟦U+E0100⟧"
 
 
 def test_session_end_and_reset_drop_the_binding_and_activity():

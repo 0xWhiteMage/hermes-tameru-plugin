@@ -6,6 +6,7 @@ import re
 import json
 import shlex
 import threading
+import unicodedata
 import uuid
 import weakref
 from collections import OrderedDict
@@ -109,15 +110,100 @@ def message_signatures(messages: list[dict]) -> tuple[str, ...] | None:
         return None
 
 
+_SHOWN_OPEN = "\u27e6"
+_DEFAULT_IGNORABLE = (
+    (0x00ad, 0x00ad), (0x034f, 0x034f), (0x061c, 0x061c),
+    (0x115f, 0x1160), (0x17b4, 0x17b5), (0x180b, 0x180e),
+    (0x200b, 0x200f), (0x202a, 0x202e), (0x2060, 0x206f),
+    (0x3164, 0x3164), (0xfe00, 0xfe0f), (0xfeff, 0xfeff),
+    (0xffa0, 0xffa0), (0xfff0, 0xfff8), (0x1bca0, 0x1bca3),
+    (0x1d173, 0x1d17a), (0xe0100, 0xe01ef), (0xe0000, 0xe0fff),
+)
+_LATIN_MARKERS = ("LATIN", "GREEK", "COPTIC", "CYRILLIC")
+
+
+def _in_ranges(point: int, ranges) -> bool:
+    return any(start <= point <= end for start, end in ranges)
+
+
+def _shown_marker(char: str) -> str:
+    return f"{_SHOWN_OPEN}U+{ord(char):04X}\u27e7"
+
+
+def _word_joiner_char(char: str) -> bool:
+    if not unicodedata.category(char).startswith(("L", "M")):
+        return False
+    name = unicodedata.name(char, "")
+    return bool(name) and not any(marker in name for marker in _LATIN_MARKERS)
+
+
+def _extended_pictographic(char: str) -> bool:
+    point = ord(char)
+    return (0x1f000 <= point <= 0x1faff or 0x2600 <= point <= 0x27bf
+            or 0x1f3fb <= point <= 0x1f3ff
+            or point in {0xa9, 0xae, 0x203c, 0x2049, 0x2122, 0x2139, 0x231a, 0x231b,
+                         0x24c2, 0x25b6, 0x25c0, 0x3030, 0x303d, 0x3297, 0x3299}
+            or 0x2194 <= point <= 0x21aa or 0x23e9 <= point <= 0x23fa
+            or 0x25aa <= point <= 0x25ab or 0x25fb <= point <= 0x25fe
+            or 0x2934 <= point <= 0x2935 or 0x2b05 <= point <= 0x2b55)
+
+
+def _emoji_property(char: str) -> bool:
+    return _extended_pictographic(char) or char in "#*0123456789"
+
+
+def _variation_selector(char: str) -> bool:
+    return ord(char) in (0xfe0e, 0xfe0f)
+
+
+def _keep_variation_selector(text: str, index: int) -> bool:
+    if not index:
+        return False
+    before = text[index - 1]
+    if before in "#*0123456789":
+        return index + 1 < len(text) and text[index + 1] == "\u20e3"
+    return _emoji_property(before)
+
+
+def _keep_zwnj(text: str, index: int) -> bool:
+    return (0 < index < len(text) - 1
+            and _word_joiner_char(text[index - 1]) and _word_joiner_char(text[index + 1]))
+
+
+def _keep_zwj(text: str, index: int) -> bool:
+    if not (0 < index < len(text) - 1):
+        return False
+    before = text[index - 1]
+    after = text[index + 1]
+    emoji_before = _extended_pictographic(before) or (
+        _variation_selector(before) and index > 1 and _extended_pictographic(text[index - 2]))
+    return (emoji_before and _extended_pictographic(after)
+            or (_word_joiner_char(before) and _word_joiner_char(after)))
+
+
+def _hidden_display_char(text: str, index: int) -> bool:
+    char = text[index]
+    point = ord(char)
+    if (point < 32 and char not in "\n\t") or 0x7f <= point < 0xa0 or 0xd800 <= point <= 0xdfff:
+        return True
+    if not _in_ranges(point, _DEFAULT_IGNORABLE) and unicodedata.category(char) != "Cf":
+        return False
+    if char == "\u200c":
+        return not _keep_zwnj(text, index)
+    if char == "\u200d":
+        return not _keep_zwj(text, index)
+    if _variation_selector(char):
+        return not _keep_variation_selector(text, index)
+    return True
+
+
 def display_text(value: str) -> str:
     """Make terminal/control formatting visible; the stored original remains untouched."""
     if not isinstance(value, str):
         raise TypeError(f"value must be str, got {type(value).__name__}")
     return "".join(
-        f"\\u{ord(ch):04x}" if (ord(ch) < 32 and ch not in "\n\t")
-        or 0x7f <= ord(ch) < 0xa0 or 0x202a <= ord(ch) <= 0x202e
-        or 0x2066 <= ord(ch) <= 0x2069 or 0xd800 <= ord(ch) <= 0xdfff else ch
-        for ch in value
+        _shown_marker(ch) if ch == _SHOWN_OPEN or _hidden_display_char(value, index) else ch
+        for index, ch in enumerate(value)
     )
 
 
