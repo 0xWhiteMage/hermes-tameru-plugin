@@ -824,7 +824,14 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
             return 0
         if consume or changes:
             self._activity.restore_done()           # an ask-time read that found nothing leaves the turn-time one
-        return self._activity.confirm(changes[-self._activity.limit:], messages) if changes else 0
+        if not changes:
+            return 0
+        confirmed = self._activity.confirm(changes[-self._activity.limit:], messages)
+        lifecycle_id = self._activity.lifecycle_id
+        for change in changes[-self._activity.limit:]:
+            if self._activity.get(change.ref) is not None:
+                self._activity.record_original_check(change.ref, True, lifecycle_id=lifecycle_id)
+        return confirmed
 
     @staticmethod
     def _prepared_matches(prepared: _Prepared, messages: list[dict]) -> bool:
