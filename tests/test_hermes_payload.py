@@ -203,6 +203,7 @@ def terminal(command: str, inner: str = "output") -> tuple:
     (terminal("echo $(x;git diff --stat)"), None),
     (terminal("echo `x;pytest -q`"), None),
     (terminal("echo $(date); git diff --stat"), "diff"),
+    (terminal("git status && echo $(pytest -q)"), None),
     (terminal("echo hi # ; pytest -q"), None),
     (terminal("echo hi # don't stop\n tail app.log"), "log"),
     (terminal("pytest -q # because it is fast"), "test"),
