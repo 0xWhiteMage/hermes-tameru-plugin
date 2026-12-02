@@ -166,6 +166,14 @@ def _programs(command: str) -> list[tuple[str, list[str]]]:
     return found[::-1]
 
 
+_JOURNAL_OUTPUT_RE = re.compile(r"^(-o(?:=?.+)?|--output(?:=.*)?)$")
+
+
+def _journalctl_log_invocation(args: list[str]) -> bool:
+    """Whether journalctl was asked for its ordinary text output, not a structured/export format."""
+    return not any(_JOURNAL_OUTPUT_RE.match(arg) for arg in args)
+
+
 def _git_subcommand(args: list[str]) -> str:
     skip = False
     for arg in args:
@@ -195,7 +203,7 @@ def _program_hint(program: str, args: list[str], inner: str) -> str | None:
     ):
         return "test"
     if (
-        program == "journalctl"
+        (program == "journalctl" and _journalctl_log_invocation(args))
         or (program in _CONTAINER_PROGRAMS and "logs" in args[:5])
         or (program == "tail" and any(arg.endswith(".log") for arg in args))
     ):
