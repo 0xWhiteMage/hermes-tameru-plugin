@@ -264,7 +264,17 @@ def test_quoted_credential_passphrases_are_redacted():
         assert "***" in redacted
     assert r'\"next\":\"keep\"' in _redact(cases[-1])
     assert _redact('note = "correct horse battery"') == 'note = "correct horse battery"'
-    assert _redact('password = "short"') == 'password = "short"'
+    # Hermes at the pin leaves a short quoted assignment to the plugin's own length gate; current Hermes
+    # masks every quoted value after a credential key before the plugin layer runs. Both host generations
+    # are supported, so pin the host shape and require the export to follow it exactly.
+    from hermes_tameru_plugin.hermes_compat import redact_compaction_text
+    short = 'password = "short"'
+    host_short = redact_compaction_text(short)
+    if host_short == short:
+        assert _redact(short) == short
+    else:
+        assert host_short == 'password = "***"'
+        assert _redact(short) == host_short
     unterminated = _redact('password = "correct horse battery')
     assert "correct horse battery" not in unterminated and unterminated == 'password = "***"'
     assert _redact("passphrase = correcthorsebattery") == "passphrase = ***"
