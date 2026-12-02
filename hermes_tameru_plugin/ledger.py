@@ -137,7 +137,8 @@ _COMMAND_SEPARATOR_CHARS = frozenset("();|&")
 _ZIP_TOOLS = frozenset({"zip", "zipcloak"})
 _7Z_TOOLS = frozenset({"7z", "7zz", "7za", "7zr"})
 _CONTAINER_LOGIN_TOOLS = frozenset({"docker", "podman"})
-_COMMAND_PREFIX_TOOLS = frozenset({"sudo", "doas", "env", "command"})
+_CONTAINER_VALUE_OPTIONS = frozenset({"--config", "--context", "-H", "--host", "--log-level", "--tlscacert", "--tlscert", "--tlskey"})
+_COMMAND_PREFIX_TOOLS = frozenset({"sudo", "doas", "env", "command", "xargs", "nohup"})
 _PASSWORD_TOOL_MARKERS = ("sshpass", "7z", "zip", "openssl", "mysql", "mariadb", "docker", "podman")
 _ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 _PREFIX_VALUE_OPTIONS = {
@@ -145,6 +146,8 @@ _PREFIX_VALUE_OPTIONS = {
     "doas": frozenset({"-u"}),
     "env": frozenset({"-u", "-C", "-S"}),
     "command": frozenset(),
+    "xargs": frozenset({"-I", "-L", "-n", "-P", "-s", "-d", "-E"}),
+    "nohup": frozenset(),
 }
 
 
@@ -167,7 +170,22 @@ def _exe_name(token: str) -> str:
 
 
 def _is_command_separator(token: str) -> bool:
-    return bool(token) and (all(char in _COMMAND_SEPARATOR_CHARS for char in token) or token == "`")
+    return bool(token) and (all(char in _COMMAND_SEPARATOR_CHARS for char in token) or token in {"`", "{", "}"})
+
+
+def _is_redirection(token: str) -> bool:
+    return bool(token) and token[0] in "<>" and all(char in "<>&" for char in token)
+
+
+def _skip_leading_redirections(tokens: list[str], cursor: int) -> int:
+    while cursor < len(tokens):
+        if _is_redirection(tokens[cursor]):
+            cursor += 2
+        elif tokens[cursor].isdigit() and cursor + 1 < len(tokens) and _is_redirection(tokens[cursor + 1]):
+            cursor += 3
+        else:
+            break
+    return cursor
 
 
 def _command_indexes(tokens: list[str]) -> list[int]:
@@ -182,7 +200,13 @@ def _command_indexes(tokens: list[str]) -> list[int]:
             continue
         cursor = index
         while cursor < len(tokens):
+            cursor = _skip_leading_redirections(tokens, cursor)
+            if cursor >= len(tokens):
+                break
             current = tokens[cursor]
+            if current in {"if", "while", "until", "for", "then", "do", "else", "elif", "in", "!", "time"}:
+                cursor += 1
+                continue
             if _ASSIGNMENT_RE.match(current):
                 cursor += 1
                 continue
@@ -214,21 +238,43 @@ def _near_args(tokens: list[str], index: int) -> list[str]:
     return out
 
 
+def _option_with_value(args: list[str], flag: str) -> bool:
+    for index, arg in enumerate(args):
+        if arg == flag and index + 1 < len(args) and args[index + 1] and not _is_redirection(args[index + 1]):
+            return True
+        if arg.startswith(flag) and len(arg) > len(flag):
+            return True
+    return False
+
+
+def _first_container_subcommand(args: list[str]) -> str:
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        if arg in _CONTAINER_VALUE_OPTIONS:
+            index += 2
+        elif arg.startswith("--") and "=" in arg:
+            index += 1
+        elif arg.startswith("-"):
+            index += 1
+        else:
+            return arg
+    return ""
+
+
 def _tokens_hold_password_flag(tokens: list[str], depth: int = 0) -> bool:
     for index in _command_indexes(tokens):
         name = _exe_name(tokens[index])
         if not name:
             continue
         args = _near_args(tokens, index)
-        if name == "sshpass" and any(arg == "-p" or (arg.startswith("-p") and len(arg) > 2) for arg in args):
+        if name == "sshpass" and _option_with_value(args, "-p"):
             return True
         if name in _7Z_TOOLS and any(arg.startswith("-p") and len(arg) > 2 for arg in args):
             return True
-        if name in _ZIP_TOOLS and any(arg == "-P" or (arg.startswith("-P") and len(arg) > 2) for arg in args):
+        if name in _ZIP_TOOLS and _option_with_value(args, "-P"):
             return True
-        if name in _CONTAINER_LOGIN_TOOLS and "login" in args and any(
-            arg == "-p" or (arg.startswith("-p") and len(arg) > 2) for arg in args
-        ):
+        if name in _CONTAINER_LOGIN_TOOLS and _first_container_subcommand(args) == "login" and _option_with_value(args, "-p"):
             return True
         if name == "openssl" and any(arg == "-pass" and following.startswith("pass:") for arg, following in zip(args, args[1:])):
             return True
@@ -253,7 +299,9 @@ def _explicit_password_tool(text: str) -> bool:
     filename extensions such as ``.7z`` or ``.mysql`` from looking like tools. An unquoted Windows path is
     also scanned as whitespace tokens because POSIX shell parsing treats its backslashes as escapes.
     """
-    scan_text = re.sub(r"\r\n?|\n", " ; ", text)  # newlines separate shell commands, but stay inert inside quotes
+    scan_text = re.sub(r"\\(?:\r\n|\n|\r)", " ", text)  # a shell line continuation joins the two sides
+    scan_text = re.sub(r"\r\n?|\n", " ; ", scan_text)  # other newlines separate shell commands, but stay inert inside quotes
+    scan_text = scan_text.replace("`", " ; ")  # so does each edge of a backtick command substitution
     folded = scan_text.casefold()
     if not any(marker in folded for marker in _PASSWORD_TOOL_MARKERS):
         return False
