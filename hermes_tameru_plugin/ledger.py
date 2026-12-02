@@ -188,11 +188,9 @@ def _is_redirection(token: str) -> bool:
 
 
 def _redirection_width(tokens: list[str], index: int) -> int:
-    if _is_redirection(tokens[index]):
-        return 2
-    if tokens[index].isdigit() and index + 1 < len(tokens) and _is_redirection(tokens[index + 1]):
-        return 3
-    return 0
+    # A numeric word is an fd only when adjacent to the operator (`2>err`); tokenization has already lost
+    # that whitespace fact, so do not guess. Treating a separated numeric password as an fd would hide it.
+    return 2 if _is_redirection(tokens[index]) else 0
 
 
 def _skip_leading_redirections(tokens: list[str], cursor: int) -> int:
@@ -293,7 +291,7 @@ def _first_container_subcommand(args: list[str]) -> str:
     return ""
 
 
-def _tokens_hold_password_flag(tokens: list[str], depth: int = 0) -> bool:
+def _tokens_hold_password_flag(tokens: list[str], depth: int = 0, scan_comments: bool = True) -> bool:
     for index in _command_indexes(tokens):
         name = _exe_name(tokens[index])
         if not name:
@@ -313,11 +311,12 @@ def _tokens_hold_password_flag(tokens: list[str], depth: int = 0) -> bool:
             return True
     if depth < 2:
         for token_index, token in enumerate(tokens):
-            if token.startswith("#"):
+            if scan_comments and token.startswith("#"):
                 first = token[1:]
                 comment_tokens = ([first] if first else []) + tokens[token_index + 1:]
-                if _tokens_hold_password_flag(comment_tokens, depth + 1):
+                if _tokens_hold_password_flag(comment_tokens, depth + 1, scan_comments=False):
                     return True
+                break  # that one suffix already contains every later comment
             # A quoted command is opaque shell syntax to the outer command, but its text is still copied into the trail.
             if not any(char.isspace() for char in token) or not any(marker in token.casefold() for marker in _PASSWORD_TOOL_MARKERS):
                 continue
@@ -341,8 +340,12 @@ def _explicit_password_tool(text: str) -> bool:
     folded = scan_text.casefold()
     if not any(marker in folded for marker in _PASSWORD_TOOL_MARKERS):
         return False
-    # Scan the untransformed spelling as well: a backtick can be command-syntax or part of a quoted password.
-    if _tokens_hold_password_flag(_shell_tokens(text)) or _tokens_hold_password_flag(_shell_tokens(scan_text)):
+    if _tokens_hold_password_flag(_shell_tokens(scan_text)):
+        return True
+    backtick_prefix, separator, _ = text.partition("`")
+    if separator and _tokens_hold_password_flag(_shell_tokens(backtick_prefix + " x")):
+        # A flag immediately before a backtick may have a quoted literal value; text after the backtick
+        # belongs to a substitution and must not be mistaken for this command's argv.
         return True
     return ("\\" in text and _tokens_hold_password_flag(text.split())) or (
         "\\" in scan_text and _tokens_hold_password_flag(scan_text.split())

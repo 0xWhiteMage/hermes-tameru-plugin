@@ -648,10 +648,20 @@ def test_inline_credentials_in_a_command_are_redacted(trail, command):
     ("docker < input login -p abc registry.example", "abc"),
     ("podman --connection ssh://host login -p abc registry.example", "abc"),
     ("zip -P `letmein` out.zip src", "letmein"),           # quoted or substitution spelling: the literal text is exported
+    ("zip -P 12345 > out", "12345"),                      # a separated numeric value is not an fd redirection
 ])
 def test_tool_password_flags_are_redacted_even_when_the_password_is_simple(trail, command, secret):
     text = trail(("terminal", {"command": command}, run("")))
     assert secret not in text and "- `<redacted>` ->" in text
+
+
+def test_comment_heavy_text_does_not_rescan_overlapping_suffixes(trail):
+    import time
+    command = "echo " + " ".join(["# zip"] * 700) + " " + "a=1 " * 700
+    started = time.perf_counter()
+    text = trail(("terminal", {"command": command}, run("")))
+    elapsed = time.perf_counter() - started
+    assert "<redacted>" not in text and elapsed < 1.0, f"labelling comment-heavy text took {elapsed:.3f}s"
 
 
 def test_a_long_quoted_inline_script_does_not_stall_labelling(trail):
@@ -772,6 +782,11 @@ def test_failing_entries_are_the_last_to_be_left_out_when_the_room_runs_short(tr
 ])
 def test_ordinary_commands_are_not_mistaken_for_credentials(trail, command):
     assert command in trail(("terminal", {"command": command}, run("")))
+
+
+def test_a_backtick_substitution_does_not_make_find_options_look_like_zip_passwords(trail):
+    text = trail(("terminal", {"command": "zip out.zip `find -P .`"}, run("")))
+    assert "zip out.zip" in text and "<redacted>" not in text
 
 
 @pytest.mark.parametrize("line", [
