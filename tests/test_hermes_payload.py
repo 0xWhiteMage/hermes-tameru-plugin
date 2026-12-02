@@ -212,6 +212,7 @@ def terminal(command: str, inner: str = "output") -> tuple:
     (terminal("cat <<EOF\ndon't\nEOF\n tail app.log"), "log"),
     (terminal("cat <<<x\n tail app.log"), "log"),
     (terminal("echo $((1<<2))\n tail app.log"), "log"),
+    (terminal("((x=1<<2))\n tail app.log"), "log"),
     (terminal("echo $(cat <<EOF\ninner\nEOF\n)\n tail app.log"), "log"),
     (terminal("ls -la"), None),
     (terminal("echo hi"), None),

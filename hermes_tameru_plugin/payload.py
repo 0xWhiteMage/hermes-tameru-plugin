@@ -248,12 +248,12 @@ def _segments(command: str) -> list[str]:
                     skipping = heredocs.pop(0)
                     body = []
             if ch == "(":
-                kind = "arith" if (command[index - 1:index] == "$" and command[index + 1:index + 2] == "(") else "plain"
+                kind = "arith" if (command[index + 1:index + 2] == "(") else "plain"
                 parens.append(kind)
             elif ch == ")":
                 parens.pop()
         elif ch == "(":
-            kind = "arith" if (command[index - 1:index] == "$" and command[index + 1:index + 2] == "(") else "plain"
+            kind = "arith" if (command[index + 1:index + 2] == "(") else "plain"
             parens.append(kind)
             buf.append(ch)
         elif ch in ";\n" or ch == "|" or (ch == "&" and command[index + 1:index + 2] == "&"):
