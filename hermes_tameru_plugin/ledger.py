@@ -172,16 +172,7 @@ def _near_args(tokens: list[str], index: int) -> list[str]:
     return out
 
 
-def _explicit_password_tool(text: str) -> bool:
-    """True when an executable's own syntax puts a password on this command line.
-
-    Tokenizing once keeps quoted executables visible and quoted scripts opaque; matching basenames keeps
-    filename extensions such as ``.7z`` or ``.mysql`` from looking like tools.
-    """
-    folded = text.casefold()
-    if not any(marker in folded for marker in ("sshpass", "7z", "zip", "openssl", "mysql", "mariadb")):
-        return False
-    tokens = _shell_tokens(text)
+def _tokens_hold_password_flag(tokens: list[str]) -> bool:
     for index, token in enumerate(tokens):
         name = _exe_name(token)
         if not name:
@@ -198,6 +189,21 @@ def _explicit_password_tool(text: str) -> bool:
         if (name.startswith("mysql") or name.startswith("mariadb")) and any(arg.startswith("-p") and len(arg) > 2 for arg in args):
             return True
     return False
+
+
+def _explicit_password_tool(text: str) -> bool:
+    """True when an executable's own syntax puts a password on this command line.
+
+    Tokenizing once keeps quoted executables visible and quoted scripts opaque; matching basenames keeps
+    filename extensions such as ``.7z`` or ``.mysql`` from looking like tools. An unquoted Windows path is
+    also scanned as whitespace tokens because POSIX shell parsing treats its backslashes as escapes.
+    """
+    folded = text.casefold()
+    if not any(marker in folded for marker in ("sshpass", "7z", "zip", "openssl", "mysql", "mariadb")):
+        return False
+    if _tokens_hold_password_flag(_shell_tokens(text)):
+        return True
+    return "\\" in text and _tokens_hold_password_flag(text.split())
 
 
 _STUB_HEAD_CHARS = 400

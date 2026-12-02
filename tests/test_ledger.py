@@ -620,10 +620,12 @@ def test_inline_credentials_in_a_command_are_redacted(trail, command):
 @pytest.mark.parametrize(("command", "secret"), [
     ("sshpass -p abc ssh host", "abc"),          # separated, and shorter than the general heuristic's floor
     ("sshpass -pabc ssh host", "abc"),           # attached lowercase: no digit, capital or symbol
+    ("mysql -pabc appdb", "abc"),                # MySQL's attached -p is the password however short
     ("7z a -pletmein out.7z src", "letmein"),    # 7z's own -p is always the password
     ("zip -P letmein out.zip src", "letmein"),   # zip's uppercase -P is its password flag
     ("'zip' -P letmein out.zip src", "letmein"), # a quoted executable is still the zip command
     ('"zip" -P letmein out.zip src', "letmein"),
+    (r"C:\tools\zip.exe -P letmein out.zip src", "letmein"),  # an unquoted Windows path
     ("openssl enc -pass pass:letmein", "letmein"),
 ])
 def test_tool_password_flags_are_redacted_even_when_the_password_is_simple(trail, command, secret):
