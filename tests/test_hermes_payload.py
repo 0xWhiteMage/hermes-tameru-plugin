@@ -173,6 +173,7 @@ def terminal(command: str, inner: str = "output") -> tuple:
     (terminal("journalctl --output json -u nginx"), None),
     (terminal("journalctl --output=json-pretty -u nginx"), None),
     (terminal("journalctl -ojson-seq -u nginx"), None),
+    (terminal("journalctl -fo cat -u nginx"), None),
     (terminal("journalctl --output=export -u nginx"), None),
     (terminal("tail -n 200 /var/log/app.log"), "log"),
     (terminal("cat -n app.py", NUMBERED), "numbered_code"),

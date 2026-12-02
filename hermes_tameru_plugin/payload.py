@@ -166,12 +166,16 @@ def _programs(command: str) -> list[tuple[str, list[str]]]:
     return found[::-1]
 
 
-_JOURNAL_OUTPUT_RE = re.compile(r"^(-o(?:=?.+)?|--output(?:=.*)?)$")
-
-
 def _journalctl_log_invocation(args: list[str]) -> bool:
     """Whether journalctl was asked for its ordinary text output, not a structured/export format."""
-    return not any(_JOURNAL_OUTPUT_RE.match(arg) for arg in args)
+    for arg in args:
+        if arg == "--output" or arg.startswith("--output="):
+            return False
+        # Short options can be clustered (``-fo cat`` is ``-f -o cat``); suppress the hint whenever
+        # an ``o`` may select the output format rather than guessing the cluster's arity.
+        if arg.startswith("-") and not arg.startswith("--") and "o" in arg[1:]:
+            return False
+    return True
 
 
 def _git_subcommand(args: list[str]) -> str:
