@@ -201,7 +201,7 @@ def _segments(command: str) -> list[str]:
     heredocs = []
     skipping = None
     body = []
-    depth = 0
+    parens = []
     index = 0
     while index < len(command):
         ch = command[index]
@@ -235,20 +235,26 @@ def _segments(command: str) -> list[str]:
             buf.append(ch)
         elif ch == "#" and (not buf or buf[-1].isspace() or buf[-1] in "<>()&"):
             comment = True
-        elif ch == "<" and command[index + 1:index + 2] == "<" and command[index + 2:index + 3] != "<":
+        elif (ch == "<" and command[index + 1:index + 2] == "<" and command[index + 2:index + 3] != "<"
+              and command[index - 1:index] != "<" and "arith" not in parens):
             marker = _heredoc_marker(command, index)
             heredocs.append(marker if marker is not None else (None, False))
             buf.append(ch)
-        elif depth:
+        elif parens:
             buf.append(ch)
             if ch == "\n":
                 comment = False
+                if heredocs and skipping is None:
+                    skipping = heredocs.pop(0)
+                    body = []
             if ch == "(":
-                depth += 1
+                kind = "arith" if (command[index - 1:index] == "$" and command[index + 1:index + 2] == "(") else "plain"
+                parens.append(kind)
             elif ch == ")":
-                depth -= 1
+                parens.pop()
         elif ch == "(":
-            depth = 1
+            kind = "arith" if (command[index - 1:index] == "$" and command[index + 1:index + 2] == "(") else "plain"
+            parens.append(kind)
             buf.append(ch)
         elif ch in ";\n" or ch == "|" or (ch == "&" and command[index + 1:index + 2] == "&"):
             comment = False
