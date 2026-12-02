@@ -780,7 +780,7 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
                 else:
                     confirmed = self._accept_prepared(prepared, messages)
             self._restore_activity(messages)
-            count = confirmed + self._activity.observe(messages)
+            count = confirmed + self._activity.observe(messages, protected_refs=self._edits.live_refs())
         self._activity_registry.notify(self, count)
 
     _RESTORE_TOOL_RE = re.compile(r"\[([A-Za-z0-9_.:-]{1,64})\]")
@@ -824,7 +824,7 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
             return 0
         if consume or changes:
             self._activity.restore_done()           # an ask-time read that found nothing leaves the turn-time one
-        return self._activity.confirm(changes[-self._activity.limit:], messages) if changes else 0
+        return self._activity.confirm(changes, messages, protected_refs=self._edits.live_refs()) if changes else 0
 
     @staticmethod
     def _prepared_matches(prepared: _Prepared, messages: list[dict]) -> bool:
@@ -848,7 +848,7 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
         if not self._publish_pass_state(prepared.scope):
             return 0
         prepared.held.apply()
-        count = self._activity.confirm(prepared.scope.changes.values(), messages, allow_missing=True)
+        count = self._activity.confirm(prepared.scope.changes.values(), messages, allow_missing=True, protected_refs=self._edits.live_refs())
         self._transactions.pending = None
         return count
 
@@ -1250,7 +1250,7 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
                         held.apply()
                         if final_scope.degrade:
                             self._telemetry.count("escalation")
-                        count = self._activity.confirm(final_scope.changes.values(), res[0])
+                        count = self._activity.confirm(final_scope.changes.values(), res[0], protected_refs=self._edits.live_refs())
                         self._activity.refresh(res[0])
                     else:
                         count = 0

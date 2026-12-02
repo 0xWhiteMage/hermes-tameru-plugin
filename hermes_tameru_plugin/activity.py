@@ -266,8 +266,9 @@ class ActivityState:
         with self._lock:
             return list(reversed(self._rows.values()))
 
-    def confirm(self, changes, messages: list[dict], *, allow_missing: bool = False) -> int:
+    def confirm(self, changes, messages: list[dict], *, allow_missing: bool = False, protected_refs=()) -> int:
         tool_rows = live_tool_rows(messages)
+        protected = frozenset(protected_refs)
         count = 0
         with self._lock:
             for change in changes:
@@ -283,7 +284,10 @@ class ActivityState:
                 self._receipts[landed.current_digest] = landed
                 self._receipts.move_to_end(landed.current_digest)
             while len(self._rows) > self.limit:
-                evicted, _ = self._rows.popitem(last=False)
+                evicted = next((ref for ref in self._rows if ref not in protected), None)
+                if evicted is None:
+                    break
+                del self._rows[evicted]
                 self._original_checks.pop(evicted, None)
             while len(self._receipts) > max(512, self.limit):
                 self._receipts.popitem(last=False)
@@ -302,7 +306,7 @@ class ActivityState:
             with self._lock:
                 self._pending = (signatures, tuple(changes))
 
-    def observe(self, messages: list[dict]) -> int:
+    def observe(self, messages: list[dict], *, protected_refs=()) -> int:
         with self._lock:
             pending = self._pending
             if pending is None and not self._rows:
@@ -319,7 +323,7 @@ class ActivityState:
             if self._pending is not pending:
                 return 0
             self._pending = None
-        return self.confirm(changes, messages, allow_missing=True)
+        return self.confirm(changes, messages, allow_missing=True, protected_refs=protected_refs)
 
 
 class SessionRegistry:
