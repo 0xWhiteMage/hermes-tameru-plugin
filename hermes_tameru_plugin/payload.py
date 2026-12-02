@@ -150,6 +150,43 @@ def _strip_launchers(tokens: list[str]) -> list[str]:
     return tokens
 
 
+def _heredoc_marker(command: str, index: int) -> tuple[str | None, bool] | None:
+    """``(delimiter, strip_tabs)`` for a ``<<`` at ``index``, or None for a here-string/other text."""
+    if command[index:index + 2] != "<<" or command[index + 2:index + 3] == "<":
+        return None
+    j = index + 2
+    strip = False
+    if command[j:j + 1] == "-":
+        strip = True
+        j += 1
+    while command[j:j + 1] in (" ", "\t"):
+        j += 1
+    start = j
+    quote = None
+    escaped = False
+    while j < len(command):
+        ch = command[j]
+        if escaped:
+            escaped = False
+        elif ch == "\\" and quote != "'":
+            escaped = True
+        elif quote is not None:
+            if ch == quote:
+                quote = None
+        elif ch in ("'", '"'):
+            quote = ch
+        elif ch.isspace() or ch in ";|&<>()":
+            break
+        j += 1
+    if j == start or quote is not None:
+        return None, strip
+    try:
+        words = shlex.split(command[start:j])
+    except ValueError:
+        return None, strip
+    return (words[0] if len(words) == 1 else None), strip
+
+
 def _segments(command: str) -> list[str]:
     """Shell-simple-command text split at unquoted ``;``, newline, ``|`` and ``&&``.
 
@@ -160,11 +197,28 @@ def _segments(command: str) -> list[str]:
     buf = []
     quote = None
     escaped = False
+    comment = False
+    heredocs = []
+    skipping = None
+    body = []
     depth = 0
     index = 0
     while index < len(command):
         ch = command[index]
-        if escaped:
+        if skipping is not None:
+            if ch == "\n":
+                line = "".join(body)
+                delimiter, strip = skipping
+                if line == delimiter or (strip and line.lstrip("\t") == delimiter):
+                    skipping = heredocs.pop(0) if heredocs else None
+                body = []
+            else:
+                body.append(ch)
+            index += 1
+            continue
+        if comment and ch != "\n":
+            pass
+        elif escaped:
             buf.append(ch)
             escaped = False
         elif ch == "\\" and quote != "'" and command[index + 1:index + 2] == "\n":
@@ -179,8 +233,16 @@ def _segments(command: str) -> list[str]:
         elif ch in ("'", '"', "`"):
             quote = ch
             buf.append(ch)
+        elif ch == "#" and (not buf or buf[-1].isspace() or buf[-1] in "<>()&"):
+            comment = True
+        elif ch == "<" and command[index + 1:index + 2] == "<" and command[index + 2:index + 3] != "<":
+            marker = _heredoc_marker(command, index)
+            heredocs.append(marker if marker is not None else (None, False))
+            buf.append(ch)
         elif depth:
             buf.append(ch)
+            if ch == "\n":
+                comment = False
             if ch == "(":
                 depth += 1
             elif ch == ")":
@@ -189,12 +251,16 @@ def _segments(command: str) -> list[str]:
             depth = 1
             buf.append(ch)
         elif ch in ";\n" or ch == "|" or (ch == "&" and command[index + 1:index + 2] == "&"):
+            comment = False
             text = "".join(buf).strip()
             if text:
                 parts.append(text)
             buf.clear()
             if ch == "&":
                 index += 1
+            if ch == "\n" and heredocs and skipping is None:
+                skipping = heredocs.pop(0)
+                body = []
         else:
             buf.append(ch)
         index += 1
