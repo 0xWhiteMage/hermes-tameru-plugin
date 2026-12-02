@@ -360,8 +360,8 @@ test('visibleText keeps layout and escapes controls in mounted pre', async () =>
   const { sdk, calls } = makeSdk()
   const { dom } = await boot(sdk, calls, snapshotPayload('sid'))
   await viewRow(dom, 0)
-  resolve(calls.at(-1), originalPayload('sid', ref(0), 'line1\n\tline2\u0007\r‮日本語𠮷')); await flush()
-  assert.equal(doc(dom).querySelector('pre').textContent, 'line1\n\tline2⟦U+0007⟧⟦U+000D⟧⟦U+202E⟧日本語𠮷')
+  resolve(calls.at(-1), originalPayload('sid', ref(0), 'line1\n\tline2\u0007\r‮日本語𠮷\ud800')); await flush()
+  assert.equal(doc(dom).querySelector('pre').textContent, 'line1\n\tline2⟦U+0007⟧⟦U+000D⟧⟦U+202E⟧日本語𠮷⟦U+D800⟧')
 })
 
 test('visibleText makes zero-width characters visible without breaking emoji or keycaps', async () => {

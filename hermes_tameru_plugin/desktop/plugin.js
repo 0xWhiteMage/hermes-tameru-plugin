@@ -21,7 +21,7 @@ const HIDDEN = [
 const SHOWN_OPEN = '⟦'
 const shownChar = ch => `${SHOWN_OPEN}U+${ch.codePointAt(0).toString(16).toUpperCase().padStart(4, '0')}⟧`
 const HIDDEN_OR_SHOWN = new RegExp(`${HIDDEN}|${SHOWN_OPEN}`, 'gu')
-const CONTROLS = /[\u0000-\u0008\u000b-\u001f\u007f\p{Surrogate}]/gu
+const CONTROLS = new RegExp("[\\u0000-\\u0008\\u000b-\\u001f\\u007f]|(?<![\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]|[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])", "gu")
 const visibleText = text => String(text).replace(HIDDEN_OR_SHOWN, shownChar).replace(CONTROLS, shownChar)
 // A code fence one backtick longer than any run inside the text, so quoted output can never close its own fence
 // and put instructions outside it in the user's message.
