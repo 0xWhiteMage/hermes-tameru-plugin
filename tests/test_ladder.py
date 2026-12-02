@@ -1,6 +1,7 @@
 """The seam-A ladder: which rung a demoted tool result lands on, and what takes Hermes' own line."""
 from __future__ import annotations
 
+import copy
 import json
 import random
 
@@ -524,3 +525,34 @@ def test_a_short_result_with_a_needle_keeps_its_answer():
     assert changed and classify_render(row) == "v1" and _rung(row) in ("extract", "brief")
     assert all(gold in row for gold in case["gold"])
     assert len(row) < len(case["ctx"])
+
+
+@pytest.mark.real_hermes
+def test_the_unbound_unread_fallback_takes_the_stock_demotion_without_crashing():
+    """Hermes' ``_demote_unread_at`` classmethod falls back to ``cls._demote_tool_result_at(result, ...)`` —
+    unbound, with the result list in the self position — when an unread row cannot shrink (a multimodal
+    payload). The plugin's override must forward that call to the host's staticmethod exactly as received
+    rather than crash the compression pass on the rows that most need it."""
+    cc = pytest.importorskip("agent.context_compressor")
+    if not hasattr(cc.ContextCompressor, "_demote_unread_at"):
+        pytest.skip("this host generation has no unread-excerpt fallback")
+    big = "x" * 5000
+    content = [{"type": "text", "text": big}]
+
+    def scenario_msgs():
+        return [
+            {"role": "assistant", "content": "", "tool_calls": [
+                {"id": "tc1", "type": "function", "function": {"name": "terminal", "arguments": "{}"}}]},
+            {"role": "tool", "tool_call_id": "tc1", "content": copy.deepcopy(content)},
+        ]
+
+    calls = {"tc1": ("terminal", "{}")}
+    stock_msgs = scenario_msgs()
+    stock_out = cc.ContextCompressor._demote_unread_at(stock_msgs, 1, calls, 100, None)
+
+    engine = make_engine()
+    plugin_msgs = scenario_msgs()
+    plugin_out = type(engine)._demote_unread_at(plugin_msgs, 1, calls, 100, None)
+
+    assert plugin_out == stock_out
+    assert plugin_msgs == stock_msgs
