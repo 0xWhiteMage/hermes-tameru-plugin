@@ -191,7 +191,7 @@ def _program_hint(program: str, args: list[str], inner: str) -> str | None:
     if (
         program in _TEST_PROGRAMS
         or (program in ("go", "cargo") and args[:1] == ["test"])
-        or (program in ("npm", "yarn", "pnpm", "bun") and "test" in args[:2])
+        or (program in ("npm", "yarn", "pnpm", "bun") and (args[:1] == ["test"] or args[:2] == ["run", "test"]))
     ):
         return "test"
     if (
