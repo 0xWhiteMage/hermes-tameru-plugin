@@ -166,6 +166,31 @@ def _programs(command: str) -> list[tuple[str, list[str]]]:
     return found[::-1]
 
 
+_PACKAGE_BOOLEAN_FLAGS = frozenset({"--silent", "-s", "--quiet", "-q", "--yes", "-y", "--force", "-f"})
+
+
+def _after_package_flags(args: list[str], index: int) -> int | None:
+    """First non-option position, or None when an option may consume the next word as its value."""
+    while index < len(args) and args[index].startswith("-"):
+        if args[index] not in _PACKAGE_BOOLEAN_FLAGS and "=" not in args[index]:
+            return None
+        index += 1
+    return index
+
+
+def _package_test_invocation(args: list[str]) -> bool:
+    """Whether npm/yarn/pnpm/bun arguments invoke the ``test`` script, ignoring simple boolean flags."""
+    index = _after_package_flags(args, 0)
+    if index is None or index >= len(args):
+        return False
+    if args[index] == "test":
+        return True
+    if args[index] not in ("run", "run-script"):
+        return False
+    index = _after_package_flags(args, index + 1)
+    return index is not None and index < len(args) and args[index] == "test"
+
+
 def _git_subcommand(args: list[str]) -> str:
     skip = False
     for arg in args:
@@ -191,7 +216,7 @@ def _program_hint(program: str, args: list[str], inner: str) -> str | None:
     if (
         program in _TEST_PROGRAMS
         or (program in ("go", "cargo") and args[:1] == ["test"])
-        or (program in ("npm", "yarn", "pnpm", "bun") and (args[:1] == ["test"] or args[:2] == ["run", "test"]))
+        or (program in ("npm", "yarn", "pnpm", "bun") and _package_test_invocation(args))
     ):
         return "test"
     if (
