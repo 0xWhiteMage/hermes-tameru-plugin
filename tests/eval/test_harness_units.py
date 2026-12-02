@@ -1074,3 +1074,18 @@ def test_run_hex_scrub_replaces_only_the_run_directory_hex():
     other = {"final_request": [{"content": "commits: 4cc3ae84ed084ba5b721d3e198a155d3(x1)"}]}
     _scrub_run_hex(other, run_hex)
     assert "4cc3ae84ed084ba5b721d3e198a155d3" in other["final_request"][0]["content"]
+
+
+def test_run_hex_scrub_never_masks_a_real_content_difference():
+    """Two payloads differing in a real content field must still differ after the scrub: only the exact
+    run hex is replaced, so divergence anywhere else survives byte comparison."""
+    from eval.replay import _scrub_run_hex
+
+    run_hex = "624694cd8a56456992faf234875585aa"
+    base = {"final_request": [{"content": f"files: .replay-runs/{run_hex}/cache/pruned/s.txt"}]}
+    import copy
+    a, b = copy.deepcopy(base), copy.deepcopy(base)
+    b["final_request"][0]["content"] += "\nreal divergence"
+    _scrub_run_hex(a, run_hex)
+    _scrub_run_hex(b, run_hex)
+    assert a != b
