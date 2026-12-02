@@ -1066,14 +1066,32 @@ def test_run_hex_scrub_replaces_only_the_run_directory_hex():
         ],
     }
     _scrub_run_hex(payload, run_hex)
-    assert payload["series"][0][0]["row"] == "hermes/.replay-runs/<run>/cache/pruned/s.txt"
-    assert payload["final_request"][0]["content"] == "commits: <run>(x2)\nfiles: hermes/.replay-runs/<run>/cache/pruned/s.txt"
+    mask = "<run>" + "_" * 27
+    assert payload["series"][0][0]["row"] == f"hermes/.replay-runs/{mask}/cache/pruned/s.txt"
+    assert payload["final_request"][0]["content"] == f"commits: {mask}(x2)\nfiles: hermes/.replay-runs/{mask}/cache/pruned/s.txt"
     assert payload["final_request"][1]["content"] == "unrelated"
     assert payload["metrics"] == {"compactions": 2}
     # a different hex stays: it is content, not this run's noise
     other = {"final_request": [{"content": "commits: 4cc3ae84ed084ba5b721d3e198a155d3(x1)"}]}
     _scrub_run_hex(other, run_hex)
     assert "4cc3ae84ed084ba5b721d3e198a155d3" in other["final_request"][0]["content"]
+
+
+def test_run_hex_scrub_masks_a_capped_path_prefix_at_its_original_length():
+    """A fake-summary record can end inside the random home hex; that harness noise is still masked,
+    while the length-preserving mask keeps differently truncated rows visibly different."""
+    from eval.replay import _scrub_run_hex
+
+    run_hex = "624694cd8a56456992faf234875585aa"
+    truncated = {"final_request": [{"content": f"files: .replay-runs/{run_hex[:20]}"}]}
+    _scrub_run_hex(truncated, run_hex)
+    assert truncated["final_request"][0]["content"] == "files: .replay-runs/" + ("<run>" + "_" * 27)[:20]
+
+    full = {"final_request": [{"content": f"files: .replay-runs/{run_hex}"}]}
+    shorter = {"final_request": [{"content": f"files: .replay-runs/{run_hex[:20]}"}]}
+    _scrub_run_hex(full, run_hex)
+    _scrub_run_hex(shorter, run_hex)
+    assert full != shorter
 
 
 def test_run_hex_scrub_never_masks_a_real_content_difference():
