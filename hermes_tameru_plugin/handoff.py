@@ -43,7 +43,7 @@ _AUTHORIZATION_START = re.compile(
     r"(?i)(?<![a-z0-9])authorization([\"']?)\s*[:=]\s*([\"']?)"
 )
 _AUTH_WORD = re.compile(r"(?i)\b[a-z0-9_-]*authorization[a-z0-9_-]*\b")
-_CURL_COMMAND = re.compile(r"(?i)(?<![A-Za-z0-9_.-])(?:sudo\s+)?(?:(?:/(?:[A-Za-z0-9_.-]+)+/|\./))?(?i:curl)(?:\.exe)?(?=\s)")
+_CURL_COMMAND = re.compile(r"(?i)(?<![A-Za-z0-9_.-])(?:sudo\s+)?(?:(?:/(?:[A-Za-z0-9_.-]+/)+|\./))?(?i:curl)(?:\.exe)?(?=\s)")
 
 
 def _shell_token_end(text: str, start: int) -> int:
