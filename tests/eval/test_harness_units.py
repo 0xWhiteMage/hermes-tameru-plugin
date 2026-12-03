@@ -1068,13 +1068,23 @@ def test_run_hex_scrub_replaces_only_the_run_directory_hex():
     _scrub_run_hex(payload, run_hex)
     mask = "<run>" + "_" * 27
     assert payload["series"][0][0]["row"] == f"hermes/.replay-runs/{mask}/cache/pruned/s.txt"
-    assert payload["final_request"][0]["content"] == f"commits: {mask}(x2)\nfiles: hermes/.replay-runs/{mask}/cache/pruned/s.txt"
+    assert payload["final_request"][0]["content"] == f"commits: {run_hex}(x2)\nfiles: hermes/.replay-runs/{mask}/cache/pruned/s.txt"
     assert payload["final_request"][1]["content"] == "unrelated"
     assert payload["metrics"] == {"compactions": 2}
     # a different hex stays: it is content, not this run's noise
     other = {"final_request": [{"content": "commits: 4cc3ae84ed084ba5b721d3e198a155d3(x1)"}]}
     _scrub_run_hex(other, run_hex)
     assert "4cc3ae84ed084ba5b721d3e198a155d3" in other["final_request"][0]["content"]
+
+
+def test_run_hex_scrub_leaves_the_same_prefix_outside_a_replay_home_path():
+    """A bare or ordinary-content prefix is real output and must still affect comparison."""
+    from eval.replay import _scrub_run_hex
+
+    run_hex = "624694cd8a56456992faf234875585aa"
+    payload = {"final_request": [{"content": f"commits: {run_hex[:20]}(x2)"}]}
+    _scrub_run_hex(payload, run_hex)
+    assert payload["final_request"][0]["content"] == f"commits: {run_hex[:20]}(x2)"
 
 
 def test_run_hex_scrub_masks_a_capped_path_prefix_at_its_original_length():
