@@ -952,9 +952,10 @@ _RUN_HEX_MIN_PREFIX = 8
 
 
 def _mask_run_hex_text(text: str, run_hex: str) -> str:
-    """Mask full or capped-off prefixes of this run's UUID without changing text length."""
+    """Mask recognized replay-home path components without changing text length."""
+    marker = ".replay-runs/"
     for length in range(len(run_hex), _RUN_HEX_MIN_PREFIX - 1, -1):
-        text = text.replace(run_hex[:length], _RUN_HEX_MASK[:length])
+        text = text.replace(marker + run_hex[:length], marker + _RUN_HEX_MASK[:length])
     return text
 
 
@@ -964,8 +965,9 @@ def _scrub_run_hex(payload: Any, run_hex: str) -> None:
     The isolated home is random per run (#82); nothing it contains is compression output. Newer Hermes
     mechanically extracts anchor lines — including prune-archive paths, which carry that hex — into compaction
     summaries, so two byte-identical replays would otherwise differ only in their own noise. Summary records can
-    cap a path inside the UUID, so full occurrences and capped-off prefixes are both masked. The replacement keeps
-    the original length: a real divergence that changes how much of the path survives still compares unequal."""
+    cap a path inside the UUID, so recognized full and capped-off `.replay-runs/` components are both masked.
+    The replacement keeps the original length: a real divergence that changes how much of the path survives still
+    compares unequal."""
     if isinstance(payload, str):
         return
     if isinstance(payload, dict):
