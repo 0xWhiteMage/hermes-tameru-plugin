@@ -952,7 +952,21 @@ _RUN_HEX_MIN_PREFIX = 8
 
 
 def _mask_run_hex_text(text: str, run_hex: str) -> str:
-    """Mask recognized replay-home path components without changing text length."""
+    """Mask recognized replay-home artifacts without changing text length."""
+    heading = "## Anchor Index (mechanically extracted, exact)"
+    if heading in text:
+        token = re.compile(rf"(?<![0-9a-fA-F]){re.escape(run_hex)}(?![0-9a-fA-F])")
+        lines = []
+        in_anchor = False
+        for line in text.splitlines(keepends=True):
+            if line.startswith(heading):
+                in_anchor = True
+            elif in_anchor and line.startswith("(Exact identifiers"):
+                in_anchor = False
+            if in_anchor and line.startswith("commits:"):
+                line = token.sub(_RUN_HEX_MASK, line)
+            lines.append(line)
+        text = "".join(lines)
     marker = ".replay-runs/"
     for length in range(len(run_hex), _RUN_HEX_MIN_PREFIX - 1, -1):
         text = text.replace(marker + run_hex[:length], marker + _RUN_HEX_MASK[:length])
@@ -963,8 +977,8 @@ def _scrub_run_hex(payload: Any, run_hex: str) -> None:
     """Replace this run's home-directory hex with a fixed-width token, in place.
 
     The isolated home is random per run (#82); nothing it contains is compression output. Newer Hermes
-    mechanically extracts anchor lines — including prune-archive paths, which carry that hex — into compaction
-    summaries, so two byte-identical replays would otherwise differ only in their own noise. Summary records can
+    mechanically extracts anchor lines — including prune-archive paths and commit-like hexes, which carry that
+    hex — into compaction summaries, so two byte-identical replays would otherwise differ only in their own noise. Summary records can
     cap a path inside the UUID, so recognized full and capped-off `.replay-runs/` components are both masked.
     The replacement keeps the original length: a real divergence that changes how much of the path survives still
     compares unequal."""

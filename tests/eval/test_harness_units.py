@@ -1087,6 +1087,28 @@ def test_run_hex_scrub_leaves_the_same_prefix_outside_a_replay_home_path():
     assert payload["final_request"][0]["content"] == f"commits: {run_hex[:20]}(x2)"
 
 
+def test_run_hex_scrub_masks_the_full_hex_in_an_anchor_commit_line():
+    """Current Hermes harvests the random home hex into mechanical commit anchors."""
+    from eval.replay import _scrub_run_hex
+
+    run_hex = "624694cd8a56456992faf234875585aa"
+    mask = "<run>" + "_" * 27
+    heading = "## Anchor Index (mechanically extracted, exact)"
+    outside = f"commits: {run_hex}(x2)"
+    content = (
+        outside
+        + f"\n\n{heading}\ncommits: {run_hex}(x3)\nfiles: src/app.py\n"
+        + "(Exact identifiers from the compacted region — use these verbatim.)\n"
+    )
+    payload = {"final_request": [{"content": content}]}
+    _scrub_run_hex(payload, run_hex)
+    assert payload["final_request"][0]["content"] == (
+        outside
+        + f"\n\n{heading}\ncommits: {mask}(x3)\nfiles: src/app.py\n"
+        + "(Exact identifiers from the compacted region — use these verbatim.)\n"
+    )
+
+
 def test_run_hex_scrub_masks_a_capped_path_prefix_at_its_original_length():
     """A fake-summary record can end inside the random home hex; that harness noise is still masked,
     while the length-preserving mask keeps differently truncated rows visibly different."""
