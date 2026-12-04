@@ -10,7 +10,7 @@ All notable changes to this project are documented here. The format follows
 - **Shadow posture evaluation.** `tests/eval/shadow_select.py` replays adaptive and fixed posture candidates as isolated end-to-end branches and writes conservative per-scenario/window recommendations. It is evidence-only in this stage: production policy is unchanged and no recommendation is applied automatically.
 
 ### Changed
-- **The vendored engine tracks the current 1.10.0-line source at `5574134`.** Since `be2033e` the copy picks up merged upstream fixes for malformed hexadecimal arrays, scalar JSON and report probes, nested YAML/settings restoration, stale-scan and probe bounds, and supersession scope handling. `VENDORED_FROM` records the exact commit; the plugin version is unchanged because this line has not been released.
+- **The vendored engine tracks the current 1.10.0-line source at `a0b743c`.** Since `5574134` the copy picks up the upstream refactor that removes duplicated engine implementation paths without changing public behavior. `VENDORED_FROM` records the exact commit; the plugin version is unchanged because this line has not been released.
 
 ### Fixed
 - **`usable_query` rejects wrong argument types with `TypeError`.** A non-string `text` used to crash on `.casefold()` with `AttributeError`, and a non-iterable `parts` or a non-string element inside it crashed inside the engine; all are now rejected at the entry naming the expected type.
