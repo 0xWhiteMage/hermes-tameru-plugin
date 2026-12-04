@@ -1104,6 +1104,20 @@ def test_run_hex_scrub_masks_a_capped_path_prefix_at_its_original_length():
     assert full != shorter
 
 
+def test_run_hex_scrub_keeps_a_cross_run_home_with_the_same_prefix_distinct():
+    """A different run home may share the minimum masked prefix; its unmasked suffix still differs."""
+    from eval.replay import _scrub_run_hex
+
+    run_hex = "624694cd8a56456992faf234875585aa"
+    other_hex = run_hex[:8] + ("0" if run_hex[8] != "0" else "1") + run_hex[9:]
+    current = {"final_request": [{"content": f"files: .replay-runs/{run_hex}/cache/pruned/s.txt"}]}
+    other = {"final_request": [{"content": f"files: .replay-runs/{other_hex}/cache/pruned/s.txt"}]}
+    _scrub_run_hex(current, run_hex)
+    _scrub_run_hex(other, run_hex)
+    assert current != other
+    assert current["final_request"][0]["content"] != other["final_request"][0]["content"]
+
+
 def test_run_hex_scrub_never_masks_a_real_content_difference():
     """Two payloads differing in a real content field must still differ after the scrub: only the exact
     run hex is replaced, so divergence anywhere else survives byte comparison."""
