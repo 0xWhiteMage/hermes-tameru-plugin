@@ -20,6 +20,7 @@ const HIDDEN = [
 ].join('|')
 const SHOWN_OPEN = '⟦'
 const shownChar = ch => `${SHOWN_OPEN}U+${ch.codePointAt(0).toString(16).toUpperCase().padStart(4, '0')}⟧`
+// Only the three RGI tag flags stay intact; other tag runs can smuggle hidden text and must remain visible.
 const TAG_FLAG = '\\u{1f3f4}\\u{e0067}\\u{e0062}(?:\\u{e0065}\\u{e006e}\\u{e0067}|\\u{e0073}\\u{e0063}\\u{e0074}|\\u{e0077}\\u{e006c}\\u{e0073})\\u{e007f}'
 const HIDDEN_OR_SHOWN = new RegExp(`(${TAG_FLAG})|${HIDDEN}|${SHOWN_OPEN}`, 'gu')
 const CONTROLS = new RegExp("[\\u0000-\\u0008\\u000b-\\u001f\\u007f]|(?<![\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]|[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])", "gu")
