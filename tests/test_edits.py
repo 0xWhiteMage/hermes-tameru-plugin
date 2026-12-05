@@ -226,6 +226,31 @@ def test_a_keep_survives_a_restart_and_applies_again_once_the_row_is_back():
     assert result is not None and result[idx]["content"] == original
 
 
+def test_unkeep_clears_a_failed_edit_after_the_row_leaves_history():
+    engine, out, idx, ref, original = _shortened()
+    engine.edit_change("restore", ref)
+    _turn(engine)
+    missing = [m for i, m in enumerate(out) if i != idx]
+    assert engine._edits_overlay(missing) is None
+    assert engine.activity_snapshot()["edits"][ref]["state"] == "failed"
+    engine._observe_activity(missing)
+    assert not engine._activity.get(ref).live
+
+    assert engine.edit_change("unkeep", ref)["message"] == "Unpinned."
+    assert ref not in engine._edits.entries
+
+
+def test_unkeep_clears_a_stale_edit_even_after_its_activity_row_is_evicted():
+    engine, out, idx, ref, original = _shortened()
+    engine.edit_change("restore", ref)
+    _turn(engine)
+    with engine._activity.lifecycle_lock:
+        del engine._activity._rows[ref]
+
+    assert engine.edit_change("unkeep", ref)["message"] == "Unpinned."
+    assert ref not in engine._edits.entries
+
+
 def test_cancel_drops_what_has_not_started_but_not_what_is_running():
     engine, out, idx, ref, original = _shortened()
     engine.edit_change("restore", ref)
