@@ -22,6 +22,7 @@ from hermes_tameru_plugin.payload import (
     parse_payload,
 )
 from hermes_tameru_plugin.render import RenderStats, build_header, make_ref, render
+from hermes_tameru_plugin.tameru.compress_context import compress_context
 
 PYTEST_LOG = "\n".join(
     [f"tests/test_mod_{i}.py::test_case_{i} PASSED" for i in range(30)]
@@ -43,11 +44,22 @@ def test_read_file_result_is_unwrapped():
     assert pl.meta["total_lines"] == 40 and pl.meta["truncated"] is False
 
 
-def test_a_result_without_content_or_output_keeps_its_meta_keys():
-    raw = hp.search_files_result([(f"src/m{i}.py", i, f"def handler_{i}(): pass") for i in range(12)])
+def test_dense_search_matches_text_is_the_compressible_payload():
+    raw = hp.search_files_result([(f"src/m{i}.py", i, f"def handler_{i}(): pass") for i in range(100)])
+    pl = parse_payload(raw)
+    assert pl.field == "matches_text" and pl.wrapped
+    assert pl.inner.startswith("src/m0.py\n  0: def handler_0(): pass")
+    assert pl.meta["total_count"] == 100 and "matches_text" not in pl.meta
+    compressed = compress_context(pl.inner, ["handler_42"])
+    assert len(compressed.compressed_text) < len(pl.inner) // 2
+    assert "handler_42" in compressed.compressed_text
+
+
+def test_a_short_dense_search_result_stays_whole():
+    raw = hp.search_files_result([(f"src/m{i}.py", i, f"def handler_{i}(): pass") for i in range(5)])
     pl = parse_payload(raw)
     assert (pl.inner, pl.field, pl.wrapped) == (raw, None, False)
-    assert pl.meta == {"total_count": 12}
+    assert pl.meta == {"total_count": 5}
 
 
 def test_patch_result_keeps_success():
