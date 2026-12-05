@@ -103,6 +103,12 @@ _HEX_RE = re.compile(r"[0-9a-f]{6,}")
 _DIGITS_RE = re.compile(r"\d+")
 _COLLAPSE_RE = re.compile(r"^\s*\[\u00d7\d+\]\s*")
 _LINE_CAP = 2_000  # the engine looks at no more than this much of a line (``_RX_LINE_CAP``)
+_ARCHIVE_POINTER_SUFFIX_RE = re.compile(r" — full result: [^\n]*cache/pruned/[A-Za-z0-9_.-]+")
+
+
+def _error_fingerprint_source(text: str) -> str:
+    """Visible text with host archive-pointer metadata removed for error-retention measurement."""
+    return _ARCHIVE_POINTER_SUFFIX_RE.sub("", text)
 
 
 def _is_error_line(line: str) -> bool:
@@ -1021,7 +1027,7 @@ def _result(
 
     # ---- error fingerprints from the large incident log ---------------------------------------
     log_fps = set(error_fingerprints("\n".join(script.error_lines)))
-    final_fps = set(error_fingerprints(final_text))
+    final_fps = set(error_fingerprints(_error_fingerprint_source(final_text)))
     kept_fps = log_fps & final_fps
 
     metrics = {
