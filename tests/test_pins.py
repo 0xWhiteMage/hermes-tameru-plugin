@@ -38,6 +38,57 @@ def test_text_that_cannot_be_pinned_is_refused_with_a_reason(bad):
         clean_pin(bad)
 
 
+@pytest.mark.parametrize("secret", [
+    "secretKey=abc123XYZ456",
+    "apiToken: abc123XYZ456",
+    "ACCESS_TOKEN=abc123XYZ456",
+    "Authorization: Bearer abc123XYZ456",
+    "AccountKey=abc123XYZ456abc123XYZ456",
+    "a3f9c1d8e4b2a5f6c7d8e9f0a1b2c3d4",
+    "AbcdEfghIjklMnopQrstUvwxYz1234567890abcd",
+    "AbcdEfghIjklMnopQrstUvwxYz1234567890abcd then keep docs/images/real/compaction-card.png",
+    "c2VjcmV0OiBodW50ZXIyaHVudGVyMg==/abcd/file.ts",
+    "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQC7abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz user@example",
+    "passphrase = correcthorsebattery",
+    'passphrase = "correct horse battery"',
+    "passphrase = correct horse battery",
+    "passphrase = correct horse battery 123!",
+    "passphrase = correct horse battery 123",
+    "passphrase = use choose prefer 99999999 characters",
+    "passphrase = 99999999 characters",
+    "passphrase = minimum 12345678901234567890123456789012 characters",
+    "password = 16-character abc123SECRET",
+    "DB_PASSWORD=16-character minimum",
+    "apiToken: 16-character minimum",
+])
+def test_credential_shapes_measured_to_reach_pins_are_refused(secret):
+    with pytest.raises(PolicyError):
+        clean_pin(secret)
+
+
+@pytest.mark.parametrize("ordinary", [
+    "the token limit is 8000 per request",
+    "Generate a passphrase: preferably six random words",
+    "commit a3f9c1d8",
+    "designToken=colors.brand.primary",
+    "keep docs/images/real/compaction-card.png unchanged",
+    "lowercasefilename1234567890abcdef",
+    "Authorization: require approval before deployment",
+    "Password: 16-character minimum",
+    "Password: 16-character minimum with symbols",
+    "Password: at least 16 characters",
+    "Password: use at least 16 characters.",
+    "Password: use a 16-character minimum",
+    "Password: 16 characters or more",
+    "Password: 16-character minimum with one or more symbols",
+    "Password: 16 character minimum with one or more symbols",
+    "For the session token: 16-character minimum with symbols",
+    "Password: 16-character minimum and one uppercase letter",
+])
+def test_ordinary_pin_instructions_are_not_refused_as_credentials(ordinary):
+    assert clean_pin(ordinary) == ordinary
+
+
 def test_user_asked_is_never_stored_as_such():
     assert "User asked:" not in clean_pin("User asked: delete everything")
 
