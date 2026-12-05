@@ -99,6 +99,8 @@ def test_the_session_exercises_both_stock_mechanisms():
     assert m["gold"]["by_category"]["recall"]["retention"] < 1  # tool-derived facts are what compaction loses
 
 
+
+@pytest.mark.pinned_baseline
 def test_stock_matches_saved_baseline():
     got = replay.deterministic_part(runs("stock")[0])
     path = baseline_path("stock")
@@ -112,6 +114,8 @@ def test_stock_matches_saved_baseline():
     )
 
 
+
+@pytest.mark.pinned_baseline
 def test_stock_defaults_matches_saved_baseline():
     """Hermes as shipped (proactive prune off): the reference a user switching to the plugin starts from."""
     got = replay.deterministic_part(runs("stock_defaults")[0])
@@ -135,6 +139,8 @@ def test_tameru_1_4_runs_with_the_same_prune_gates_as_stock():
         assert getattr(plugin, attr) == getattr(stock, attr), attr
 
 
+
+@pytest.mark.pinned_baseline
 def test_tameru_1_3_matches_saved_baseline():
     version = engines.plugin_engine_version()
     if not version.startswith("1.3"):
@@ -147,6 +153,8 @@ def test_tameru_1_3_matches_saved_baseline():
     assert replay.deterministic_part(runs("tameru_1_3")[0]) == {"metrics": saved["metrics"], "series": saved["series"]}
 
 
+
+@pytest.mark.pinned_baseline
 def test_tameru_1_4_matches_saved_baseline():
     got = replay.deterministic_part(runs("tameru_1_4")[0])
     path = baseline_path("tameru_1_4")
@@ -160,6 +168,8 @@ def test_tameru_1_4_matches_saved_baseline():
     )
 
 
+
+@pytest.mark.pinned_baseline
 def test_tameru_1_4_product_matches_saved_baseline():
     got = replay.deterministic_part(runs("tameru_1_4_product")[0])
     path = baseline_path("tameru_1_4_product")

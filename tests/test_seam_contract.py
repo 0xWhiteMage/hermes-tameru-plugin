@@ -84,6 +84,21 @@ def _summary_stub_copy_name(real_mods) -> str:
     return "_is_summary_stub_main"
 
 
+def _verbatim_copy_name(name: str, real_mods) -> str:
+    """The stub copy matching the host generation being exercised (pinned release or current main)."""
+    if name == "_is_summary_stub":
+        return _summary_stub_copy_name(real_mods)
+    real = inspect.getsource(_real_attr(real_mods, name)) if name not in _VERBATIM_METHODS else inspect.getsource(
+        getattr(real_mods.cc.ContextCompressor, name))
+    if name == "_lean_recovery_stub":
+        return "_lean_recovery_stub" if "role_filter='tool'" in real else "_lean_recovery_stub_pinned"
+    if name == "_pending_tool_round":
+        return "_pending_tool_round_pinned" if "display_kind" in real else "_pending_tool_round"
+    if name == "_demote_tool_result_at":
+        return "_demote_tool_result_at" if "_is_demotable_text" in real else "_demote_tool_result_at_pinned"
+    return name
+
+
 def _reaches(func, target: str) -> bool:
     """True when ``target`` is a global/attribute name used by ``func`` or any nested code object."""
     stack, seen = [func.__code__], set()
@@ -459,11 +474,11 @@ def _normalized_ast(func) -> str:
 @pytest.mark.parametrize("name", _VERBATIM_FUNCTIONS + _VERBATIM_METHODS)
 def test_parity_helpers_are_verbatim_copies(name, real_mods, stub_mods):
     """The helpers THIRD_PARTY_NOTICES calls verbatim copies are still the same code (docstrings aside)."""
+    stub_name = _verbatim_copy_name(name, real_mods)
     if name in _VERBATIM_METHODS:
-        stub_obj = getattr(stub_mods.cc.ContextCompressor, name)
+        stub_obj = getattr(stub_mods.cc.ContextCompressor, stub_name)
         real_obj = getattr(real_mods.cc.ContextCompressor, name)
     else:
-        stub_name = _summary_stub_copy_name(real_mods) if name == "_is_summary_stub" else name
         stub_obj = getattr(stub_mods.cc, stub_name)
         real_obj = _real_attr(real_mods, name)
 
