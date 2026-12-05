@@ -858,6 +858,14 @@ test('adding lines puts a labelled, fenced quote in the message box and sends no
   assert.equal(calls.length, before, 'no tameru command and no message was sent')
 })
 
+test('adding a noncontiguous selection labels its exact lines', async () => {
+  const { dom, host } = await openKept()
+  click(gapButton(dom)); click(gutter(dom, 3)); click(gutter(dom, 5)); await flush()
+  click(barButton(dom, 'Add 2')); await flush()
+  assert.match(host.__inserted[0].text, /\(lines 3, 5\)/)
+  assert.match(host.__inserted[0].text, /```\nFAIL c\ndetail two\n```$/)
+})
+
 test('with nothing selected the main action adds every line that was left out on the page', async () => {
   const { dom, host } = await openKept()
   click(barButton(dom, 'Add')); await flush()
