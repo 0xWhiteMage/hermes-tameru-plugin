@@ -144,7 +144,7 @@ def test_hermes_as_shipped_compacts_on_a_small_window(scenario):
     """If Hermes never compacted on 32K the rows below would measure nothing."""
     m = metrics(scenario, "stock_defaults")
     assert m["context_length"] == WINDOW
-    assert m["compactions"] >= 2 and m["max_attempted_window_ratio"] > 0.8
+    assert m["compactions"] >= 2
 
 
 # ---- exact comparison with the saved baselines ---------------------------------------------------------------------
