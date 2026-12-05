@@ -126,6 +126,29 @@ def test_pin_migration_requires_the_confirm_step_and_then_rewrites_held_rows():
     assert writes == [{"version": 1, "pins": ["keep tests green"]}]
 
 
+def test_pin_confirmation_refuses_a_saved_set_changed_after_preview():
+    from hermes_tameru_plugin.pin_commands import pin_command
+
+    hidden = "keep tests\u200b green"
+    state = PinState()
+    state.load([hidden])
+    writes = []
+
+    class Store:
+        def write(self, sid, part, record):
+            writes.append(record)
+            return True
+
+    engine = SimpleNamespace(_pins=state, _chat_store=Store(), _session_id="s1",
+                             _activity=SimpleNamespace(lifecycle_lock=threading.Lock()),
+                             activity_snapshot=lambda: {"schema": 1})
+    pin_command("pins", engine, ["migrate"], session_id="s1", lifecycle_id="life", json_mode=False)
+    state.add("ordinary instruction")
+    with pytest.raises(PolicyError, match="changed since the preview"):
+        pin_command("pins", engine, ["migrate", "confirm"], session_id="s1", lifecycle_id="life", json_mode=False)
+    assert state.held == [hidden] and "ordinary instruction" in state.items and writes == []
+
+
 def test_pin_migration_failed_write_leaves_state_intact_and_a_retry_works():
     from hermes_tameru_plugin.pin_commands import pin_command
 
@@ -145,6 +168,7 @@ def test_pin_migration_failed_write_leaves_state_intact_and_a_retry_works():
     engine = SimpleNamespace(_pins=state, _chat_store=store, _session_id="s1",
                              _activity=SimpleNamespace(lifecycle_lock=threading.Lock()),
                              activity_snapshot=lambda: {"schema": 1})
+    pin_command("pins", engine, ["migrate"], session_id="s1", lifecycle_id="life", json_mode=False)
     result = pin_command("pins", engine, ["migrate", "confirm"], session_id="s1", lifecycle_id="life", json_mode=False)
     assert "did not confirm the rewrite" in result["pin"]["message"]
     assert "migration" not in result["pin"], "a failed confirmation reports no completed migration counts"
@@ -176,6 +200,7 @@ def test_pin_discard_failed_write_leaves_state_intact_and_a_retry_works():
     engine = SimpleNamespace(_pins=state, _chat_store=store, _session_id="s1",
                              _activity=SimpleNamespace(lifecycle_lock=threading.Lock()),
                              activity_snapshot=lambda: {"schema": 1})
+    pin_command("pins", engine, ["discard"], session_id="s1", lifecycle_id="life", json_mode=False)
     result = pin_command("pins", engine, ["discard", "confirm"], session_id="s1", lifecycle_id="life", json_mode=False)
     assert "did not confirm the rewrite" in result["pin"]["message"]
     assert "migration" not in result["pin"], "a failed confirmation reports no completed migration counts"

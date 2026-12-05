@@ -34,11 +34,13 @@ def pin_command(verb: str, engine, parts, *, session_id, lifecycle_id, json_mode
             if action == "migrate":
                 plan = engine._pins.migration_plan()
                 proposed = "".join(f"\n  {index}. {text}" for index, text in enumerate(plan["migrated_items"], 1))
+                engine._pins_migration_preview = (action, tuple(engine._pins.durable_items()))
                 outcome = {"message": (f"Migration would rewrite the saved pin record: {plan['migrated']} held pin{'s' if plan['migrated'] != 1 else ''} "
                                        f"would become visible again and {plan['dropped']} would be dropped because the visible text still cannot be pinned."
                                        + proposed + "\nRun /tameru pins migrate confirm to do it."),
                            "migration": plan}
             else:
+                engine._pins_migration_preview = (action, tuple(engine._pins.durable_items()))
                 outcome = {"message": (f"Discarding would rewrite the saved pin record and remove {held} inactive pin{'s' if held != 1 else ''} "
                                        "that hold invisible characters. Run /tameru pins discard confirm to do it."),
                            "migration": {"held": held}}
@@ -47,6 +49,9 @@ def pin_command(verb: str, engine, parts, *, session_id, lifecycle_id, json_mode
 
             action = args[0]
             with engine._activity.lifecycle_lock:
+                preview = getattr(engine, "_pins_migration_preview", None)
+                if preview != (action, tuple(engine._pins.durable_items())):
+                    raise PolicyError(f"The saved pins changed since the preview. Run /tameru pins {action} again before confirming.")
                 staged = engine._pins.copy()
                 if action == "migrate":
                     plan = staged.migrate_held()
@@ -59,6 +64,8 @@ def pin_command(verb: str, engine, parts, *, session_id, lifecycle_id, json_mode
                     migration = {"held": count, "migrated": 0, "dropped": count}
                 if write_record(engine, staged.durable_items()):
                     engine._pins.adopt(staged)
+                    if hasattr(engine, "_pins_migration_preview"):
+                        del engine._pins_migration_preview
                     outcome = {"message": message, "migration": migration}
                 else:
                     outcome = {"message": ("The durable store did not confirm the rewrite, so no pins were migrated or discarded; "
