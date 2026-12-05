@@ -32,15 +32,17 @@ def pin_command(verb: str, engine, parts, *, session_id, lifecycle_id, json_mode
             if not held:
                 raise PolicyError("No saved pins are waiting for a migration decision.")
             if action == "migrate":
-                plan = engine._pins.migration_plan()
+                with engine._activity.lifecycle_lock:
+                    plan = engine._pins.migration_plan()
+                    engine._pins_migration_preview = (action, session_id, tuple(engine._pins.durable_items()))
                 proposed = "".join(f"\n  {index}. {text}" for index, text in enumerate(plan["migrated_items"], 1))
-                engine._pins_migration_preview = (action, tuple(engine._pins.durable_items()))
                 outcome = {"message": (f"Migration would rewrite the saved pin record: {plan['migrated']} held pin{'s' if plan['migrated'] != 1 else ''} "
                                        f"would become visible again and {plan['dropped']} would be dropped because the visible text still cannot be pinned."
                                        + proposed + "\nRun /tameru pins migrate confirm to do it."),
                            "migration": plan}
             else:
-                engine._pins_migration_preview = (action, tuple(engine._pins.durable_items()))
+                with engine._activity.lifecycle_lock:
+                    engine._pins_migration_preview = (action, session_id, tuple(engine._pins.durable_items()))
                 outcome = {"message": (f"Discarding would rewrite the saved pin record and remove {held} inactive pin{'s' if held != 1 else ''} "
                                        "that hold invisible characters. Run /tameru pins discard confirm to do it."),
                            "migration": {"held": held}}
@@ -50,7 +52,7 @@ def pin_command(verb: str, engine, parts, *, session_id, lifecycle_id, json_mode
             action = args[0]
             with engine._activity.lifecycle_lock:
                 preview = getattr(engine, "_pins_migration_preview", None)
-                if preview != (action, tuple(engine._pins.durable_items())):
+                if preview != (action, session_id, tuple(engine._pins.durable_items())):
                     raise PolicyError(f"The saved pins changed since the preview. Run /tameru pins {action} again before confirming.")
                 staged = engine._pins.copy()
                 if action == "migrate":
