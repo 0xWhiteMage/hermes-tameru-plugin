@@ -62,10 +62,26 @@ const STRENGTHS = [
   { key: 'normal', name: 'Normal', line: 'The default.' },
   { key: 'more', name: 'More', line: 'Shortens more often.' },
 ]
+const STRENGTH_CUSTOM = { key: 'custom', name: 'Custom', line: 'A per-chat bias between detail and space.' }
+const CUSTOMIZE = { name: 'Customize', line: 'Adjust the detail-to-space balance for this chat.' }
 const STRENGTH_SCOPE = 'This chat.'
 const BIAS_OF = { less: 'detail', normal: 'balanced', more: 'save' }
+const BIAS_EPS = 1e-6
+const isPresetBias = bias => Number.isFinite(bias) && (Math.abs(bias - 1) <= BIAS_EPS || Math.abs(bias) <= BIAS_EPS || Math.abs(bias + 1) <= BIAS_EPS)
+const formatBias = bias => {
+  if (!Number.isFinite(bias)) return '0'
+  const rounded = Math.round(Math.max(-1, Math.min(1, bias)) * 100) / 100
+  return String(Object.is(rounded, -0) ? 0 : rounded)
+}
+const parseBiasInput = value => {
+  const text = String(value ?? '').trim()
+  if (!text) return null
+  const num = Number(text)
+  return Number.isFinite(num) && num >= -1 && num <= 1 ? Math.round(num * 100) / 100 : null
+}
 const biasWord = bias => bias < -0.33 ? 'save' : bias > 0.33 ? 'detail' : 'balanced'
-const strengthOf = tuner => !tuner ? null : tuner.paused ? 'off' : { detail: 'less', balanced: 'normal', save: 'more' }[biasWord(tuner.bias)]
+const strengthOf = tuner => !tuner ? null : tuner.paused ? 'off' : isPresetBias(tuner.bias) ? { detail: 'less', balanced: 'normal', save: 'more' }[biasWord(tuner.bias)] : 'custom'
+const strengthMeta = key => key === 'custom' ? STRENGTH_CUSTOM : STRENGTHS.find(item => item.key === key)
 const leanLabel = word => (STRENGTHS.find(s => BIAS_OF[s.key] === word) || {}).name || null
 const clock = t => {
   const d = new Date(Number(t) * 1000)
@@ -149,6 +165,20 @@ const CSS = `.tameru-changes { container-type: inline-size; position: relative; 
 .tameru-changes .tameru-menuitem b { font-weight: 500; color: var(--ui-text-primary, inherit); flex: none; min-width: 52px }
 .tameru-changes .tameru-menuitem span.tameru-line { font-size: 11px; color: var(--ui-text-tertiary) }
 .tameru-changes .tameru-menuscope { padding: 2px 30px 0; font-size: 11px; color: var(--ui-text-tertiary) }
+.tameru-changes .tameru-custom { margin: 4px 2px 2px; border: 1px solid color-mix(in srgb, var(--ui-stroke-secondary) 70%, transparent); border-radius: 7px; overflow: hidden }
+.tameru-changes .tameru-customhead { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 28px; padding: 4px 8px; border: none; background: transparent; text-align: left; cursor: pointer; font-size: 12px }
+.tameru-changes .tameru-customhead:hover { background: color-mix(in srgb, var(--ui-text-secondary) 12%, transparent) }
+.tameru-changes .tameru-customhead .tameru-customlabel { flex: 1; min-width: 0; display: flex; flex-direction: column }
+.tameru-changes .tameru-customhead b { font-weight: 500; color: var(--ui-text-primary, inherit) }
+.tameru-changes .tameru-customhead .tameru-line { font-size: 11px; color: var(--ui-text-tertiary) }
+.tameru-changes .tameru-custombadge { flex: none; padding: 0 6px; border-radius: 999px; background: color-mix(in srgb, var(--ui-text-secondary) 12%, transparent); color: var(--ui-text-primary, inherit); font-size: 10.5px }
+.tameru-changes .tameru-custombody { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border-top: 1px solid color-mix(in srgb, var(--ui-stroke-secondary) 60%, transparent); font-size: 11.5px }
+.tameru-changes .tameru-customrow { display: flex; align-items: center; gap: 8px; flex-wrap: wrap }
+.tameru-changes .tameru-customrow input[type="range"] { flex: 1 1 120px; min-width: 90px; accent-color: var(--ui-text-primary, currentColor) }
+.tameru-changes .tameru-customnum { width: 64px; min-height: 24px; padding: 2px 6px; border: 1px solid var(--ui-stroke-secondary); border-radius: 5px; background: transparent; color: var(--ui-text-primary, inherit); font: inherit; font-variant-numeric: tabular-nums }
+.tameru-changes .tameru-customends { display: flex; justify-content: space-between; font-size: 10.5px; color: var(--ui-text-tertiary) }
+.tameru-changes .tameru-customactions { display: flex; align-items: center; gap: 6px }
+.tameru-changes .tameru-customerr { color: var(--ui-red, #dc2626); font-size: 11px }
 .tameru-changes .tameru-iconbtn { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border: none; border-radius: 5px; background: transparent; cursor: pointer; opacity: .7 }
 .tameru-changes .tameru-iconbtn:hover:not(:disabled), .tameru-changes .tameru-iconbtn:focus-visible, .tameru-changes .tameru-iconbtn[aria-expanded="true"] { opacity: 1 }
 .tameru-changes .tameru-iconbtn[aria-expanded="true"] { background: color-mix(in srgb, var(--ui-text-secondary) 12%, transparent) }
@@ -360,7 +390,8 @@ const noteFor = event => {
   if (event.kind === 'adjust') return { pill: 'Tuned', text: visibleText(event.reason || ''), icon: 'sliders' }
   const text = event.change === 'pause' ? 'You set Tameru to Off — no changes until you turn it on'
     : event.change === 'resume' ? 'You turned Tameru on again'
-      : `You set the strength to ${leanLabel(biasWord(event.bias))}`
+      : isPresetBias(event.bias) ? `You set the strength to ${leanLabel(biasWord(event.bias))}`
+        : `You set the strength to Custom (${formatBias(event.bias)})`
   return { pill: event.change === 'pause' ? 'Off' : event.change === 'resume' ? 'On' : 'Strength', text, icon: 'sliders' }
 }
 
@@ -393,7 +424,10 @@ function TameruProgress() {
   const [pinsOpen, setPinsOpen] = useState(false)
   const [pinDraft, setPinDraft] = useState('')
   const [menuOpen, setMenuOpen] = useState(false)
+  const [customOpen, setCustomOpen] = useState(false)
+  const [biasDraft, setBiasDraft] = useState('0')
   const strengthButton = useRef(null)
+  const customApplyButton = useRef(null)
   useEffect(() => {
     if (!menuOpen) return undefined
     const away = event => { if (!event.target?.closest?.('.tameru-menu, .tameru-strength')) setMenuOpen(false) }
@@ -725,6 +759,17 @@ function TameruProgress() {
   const noLiveContext = /No live Tameru context/.test(loadError)
   const strength = strengthOf(tuner)
   const paused = strength === 'off'
+  const parsedBias = parseBiasInput(biasDraft)
+  const toggleMenu = () => {
+    setMenuOpen(value => {
+      const next = !value
+      if (next) {
+        setCustomOpen(strength === 'custom')
+        setBiasDraft(formatBias(tuner?.bias))
+      }
+      return next
+    })
+  }
   const setStrength = key => {
     setMenuOpen(false)
     strengthButton.current?.focus?.()
@@ -734,6 +779,12 @@ function TameruProgress() {
     if (!paused) { choose(`bias ${bias}`); return }
     // From Off: turn Tameru on again first, then set the strength unless it already is the one asked for.
     void applyPosture('resume').then(result => { if (result && biasWord(tuner.bias) !== bias) return applyPosture(`bias ${bias}`); return null })
+  }
+  const applyCustomBias = () => {
+    if (!tuner || parsedBias === null) return
+    customApplyButton.current?.focus?.()
+    if (!paused) { choose(`bias ${parsedBias}`); return }
+    void applyPosture('resume').then(result => (result ? applyPosture(`bias ${parsedBias}`) : null))
   }
   const hasRows = rows.length > 0
   const skewed = Number.isFinite(progress?.doctor?.panel_build) && progress.doctor.panel_build !== PANEL_BUILD
@@ -914,11 +965,12 @@ function TameruProgress() {
             h('span', { className: 'tameru-figure' }, fillPct === null ? '—' : [h('b', { key: 'n' }, `${fillPct}%`), h('span', { key: 'w', className: 'tameru-word' }, ' full')]))),
         h('span', { className: 'tameru-sep', 'aria-hidden': 'true' }),
         h('span', { className: 'tameru-controls' },
-          h(Tip, { title: 'Strength', text: `${STRENGTHS.find(item => item.key === strength)?.line || ''} ${STRENGTH_SCOPE}`.trim() },
+          h(Tip, { title: 'Strength', text: `${strengthMeta(strength)?.line || ''} ${STRENGTH_SCOPE}`.trim() },
             h('button', { ref: strengthButton, type: 'button', className: 'tameru-strength', disabled: saving || !canEdit || !tuner,
-              'aria-haspopup': 'menu', 'aria-expanded': menuOpen, 'aria-label': `Strength: ${STRENGTHS.find(item => item.key === strength)?.name || '—'}`,
-              onClick: () => setMenuOpen(value => !value) },
-              STRENGTHS.find(item => item.key === strength)?.name || '—', h(Icon, { name: 'chevron', size: 12 }))),
+              'aria-haspopup': 'menu', 'aria-expanded': menuOpen, 'aria-label': `Strength: ${strengthMeta(strength)?.name || '—'}`,
+              onClick: toggleMenu,
+              onKeyDown: event => { if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); if (!menuOpen) toggleMenu() } } },
+              strengthMeta(strength)?.name || '—', h(Icon, { name: 'chevron', size: 12 }))),
           h(Tip, { title: 'Shortened', text: 'Outputs the AI currently sees shortened.' },
             h('button', { ref: toggle, type: 'button', className: 'tameru-launch', 'aria-expanded': resultsOn, 'aria-controls': panelId,
               'aria-label': `Shortened (${shortenedCount})`,
@@ -929,13 +981,40 @@ function TameruProgress() {
               'aria-label': `Pins${pins.length ? ` (${pins.length})` : ''}`,
               onClick: () => { setMenuOpen(false); if (pinsOn) { setPinsOpen(false); setOpen(false) } else { setPinsOpen(true); setOpen(true) } } },
               h(Icon, { name: 'pin', size: 14 }), pins.length > 0 && h('span', null, String(pins.length)))))),
-      menuOpen && h('div', { className: 'tameru-menu', role: 'menu', 'aria-label': 'Strength',
-        onKeyDown: event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setMenuOpen(false); strengthButton.current?.focus?.() } } },
-        STRENGTHS.map(item => h('button', { key: item.key, type: 'button', role: 'menuitemradio', 'aria-checked': item.key === strength, className: 'tameru-menuitem',
+      menuOpen && (() => {
+        const presetItems = STRENGTHS.map(item => h('button', { key: item.key, type: 'button', role: 'menuitemradio', 'aria-checked': item.key === strength, className: 'tameru-menuitem',
           onClick: () => setStrength(item.key) },
           h('span', { className: 'tameru-check' }, item.key === strength ? h(Icon, { name: 'check', size: 14 }) : null),
-          h('b', null, item.name), h('span', { className: 'tameru-line' }, item.line))),
-        h('div', { className: 'tameru-menuscope' }, STRENGTH_SCOPE)),
+          h('b', null, item.name), h('span', { className: 'tameru-line' }, item.line)))
+        const customSection = h('div', { key: 'custom', className: 'tameru-custom' },
+          h('button', { type: 'button', className: 'tameru-customhead', 'aria-expanded': customOpen, 'aria-controls': `${panelId}-custom`,
+            onClick: () => setCustomOpen(value => !value) },
+            h('span', { className: 'tameru-chev', 'data-open': String(customOpen) }, h(Icon, { name: 'chevron', size: 12 })),
+            h('span', { className: 'tameru-customlabel' },
+              h('b', null, CUSTOMIZE.name),
+              h('span', { className: 'tameru-line' }, strength === 'custom' ? STRENGTH_CUSTOM.line : CUSTOMIZE.line)),
+            strength === 'custom' && h('span', { className: 'tameru-custombadge' }, 'Active')),
+          customOpen && h('div', { id: `${panelId}-custom`, className: 'tameru-custombody' },
+            h('div', { className: 'tameru-customends' }, h('span', null, 'More (-1)'), h('span', null, 'Normal (0)'), h('span', null, 'Less (+1)')),
+            h('div', { className: 'tameru-customrow' },
+              h('input', { type: 'range', min: '-1', max: '1', step: '0.05', 'aria-label': 'Detail to space balance',
+                value: parsedBias === null ? 0 : parsedBias,
+                onChange: event => setBiasDraft(event.target.value), onInput: event => setBiasDraft(event.target.value) }),
+              h('input', { type: 'number', min: '-1', max: '1', step: '0.05', className: 'tameru-customnum', 'aria-label': 'Custom bias value',
+                value: biasDraft,
+                onChange: event => setBiasDraft(event.target.value), onInput: event => setBiasDraft(event.target.value),
+                onKeyDown: event => { if (event.key === 'Enter') { event.preventDefault(); applyCustomBias() } } })),
+            parsedBias === null && h('div', { className: 'tameru-customerr', role: 'alert' }, 'Enter a value from -1 to 1.'),
+            h('div', { className: 'tameru-customactions' },
+              h('button', { ref: customApplyButton, type: 'button', className: 'tameru-btn', disabled: saving || !canEdit || !tuner || parsedBias === null,
+                onClick: applyCustomBias }, 'Apply'),
+              h('button', { type: 'button', className: 'tameru-btn', disabled: saving || !canEdit || !tuner,
+                onClick: () => setStrength('normal') }, 'Reset'))))
+        return h('div', { className: 'tameru-menu', role: 'menu', 'aria-label': 'Strength',
+          onKeyDown: event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setMenuOpen(false); strengthButton.current?.focus?.() } } },
+          strength === 'custom' ? [customSection, ...presetItems] : [...presetItems, customSection],
+          h('div', { className: 'tameru-menuscope' }, STRENGTH_SCOPE))
+      })(),
       open && h('div', { id: panelId, className: snapshot && (hasRows || detailing || pinsOpen) ? 'tameru-body' : undefined },
         snapshot && (hasRows || detailing || pinsOpen) ? h('div', { className: 'tameru-panes', 'data-detail': String(Boolean(detailing)) },
           h('div', { className: 'tameru-listpane', role: 'region', 'aria-label': 'Tameru results' },
