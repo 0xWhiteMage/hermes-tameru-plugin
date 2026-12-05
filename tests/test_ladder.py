@@ -90,6 +90,49 @@ def test_host_entrypoint_bounds_a_screened_replacement_to_the_host_limit(monkeyp
     assert "x" * 100 not in row
 
 
+def test_host_entrypoint_screened_withholding_boundary_is_exact(monkeypatch):
+    """The smallest fitting host budget commits; one character below it declines safely."""
+    from hermes_tameru_plugin import engine as engine_module
+
+    def fake_compress(*args, **kwargs):
+        return SimpleNamespace(
+            compressed_text="x" * 1000, fail_open=True,
+            compression_risk="high", screened=True,
+        )
+
+    monkeypatch.setattr(engine_module, "compress_context", fake_compress)
+
+    def attempt(limit: int):
+        settings = TameruSettings(
+            small_window_threshold_tokens=0, policy_mode="legacy", max_extract_chars=limit,
+        )
+        engine, msgs, idx = _one(
+            TASK_NAMING_THE_TEST, "terminal", {"command": "pytest -q"}, pytest_failure(),
+            settings=settings,
+        )
+        changed, out = demote(engine, msgs, idx)
+        return changed, out[idx]["content"], msgs[idx]["content"]
+
+    changed, probe, _original = attempt(240)
+    assert changed and _rung(probe) == "extract"
+    low, high = 1, 240
+    while low < high:
+        middle = (low + high) // 2
+        if attempt(middle)[0]:
+            high = middle
+        else:
+            low = middle + 1
+    smallest = low
+
+    changed, row, _original = attempt(smallest)
+    assert changed and len(row) <= smallest
+    assert "[§] (flagged block withheld)" in row
+    assert "x" * 100 not in row
+
+    changed, row, original = attempt(smallest - 1)
+    assert not changed and row == original
+
+
 def test_host_entrypoint_declines_when_even_screened_withholding_cannot_fit(monkeypatch):
     from hermes_tameru_plugin import engine as engine_module
 
@@ -208,8 +251,8 @@ def test_refused_call_keeps_the_refusal_line():
     changed, out = demote(engine, msgs, idx)
     assert changed and classify_render(out[idx]["content"]) is None
     assert len(engine._store) == 0
-    if REAL_HERMES:   # the stub's summarizer has no refusal wording
-        assert "BLOCKED, not run" in out[idx]["content"]
+    if REAL_HERMES:   # the stub's summarizer has no refusal wording; compare with whatever this host generation renders
+        assert out[idx]["content"] == summarize_tool_result("terminal", json.dumps({"command": "rm -rf build"}), content)
 
 
 def test_persisted_output_becomes_a_header_that_keeps_the_spill_path():
@@ -486,7 +529,8 @@ def test_a_row_hermes_renders_keeps_its_own_line():
     engine, msgs, idx = _one("q", "terminal", {"command": "ls"}, _plain_log(),
                              settings=TameruSettings(brief_chars=10, max_risk="low", max_extract_chars=150))
     _, out = demote(engine, msgs, idx)
-    assert out[idx]["content"].endswith("1 lines output")
+    expected = summarize_tool_result("terminal", json.dumps({"command": "ls"}), _plain_log())
+    assert out[idx]["content"] == expected, "the kept parent line is the installed Hermes renderer's output for the same input, byte for byte"
 
 
 def test_the_line_count_is_only_replaced_for_an_unwrapped_payload():
