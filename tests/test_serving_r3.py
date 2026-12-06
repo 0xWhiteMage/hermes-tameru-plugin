@@ -17,7 +17,7 @@ import sys
 import threading
 
 import pytest
-from engine_support import Chat, demote, make_engine
+from engine_support import Chat, assert_wrapped_before_archive_pointer, demote, make_engine, observe_prune_archives
 from persistence_support import RealSession
 
 from hermes_tameru_plugin.config import TameruSettings
@@ -128,12 +128,13 @@ def test_every_rung_of_a_web_row_that_has_a_body_has_an_intact_block(tool: str) 
     chat = Chat("what does the page say about foxes?")
     idx = chat.tool(tool, {"url": "http://x"}, _wrapped(tool, _page()))
     engine = make_engine()
-    out = engine.prune_tool_results_only(chat.finish(), 10**6)[0]
+    with observe_prune_archives() as host_archives:
+        out = engine.prune_tool_results_only(chat.finish(), 10**6)[0]
     row = out[idx]["content"]
     header = parse_header(row)
     assert header is not None
     if "\n" in row:
-        assert wrapped_intact(row.split("\n", 1)[1]), row
+        assert_wrapped_before_archive_pointer(row.split("\n", 1)[1], host_archives)
 
 
 # ---- the ledger does not carry a stranger's lines into the summary -----------------------------------

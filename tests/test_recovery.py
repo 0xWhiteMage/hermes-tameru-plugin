@@ -33,7 +33,7 @@ from hermes_tameru_plugin.recovery import (
     session_lookup_factory,
 )
 from hermes_tameru_plugin.render import RenderStats, header_only, make_ref
-from engine_support import Chat, make_engine, use_archive_commit
+from engine_support import Chat, assert_wrapped_before_archive_pointer, make_engine, observe_prune_archives, use_archive_commit
 from persistence_support import RealSession
 from hermes_tameru_plugin.config import TameruSettings
 
@@ -828,19 +828,28 @@ def test_a_real_session_db_hands_back_the_original_after_compaction(session_db):
     active = session_db.wire_rows("sess-1")
     assert active[-1]["content"] == pruned, "the live history now holds the render"
 
-    lookup = session_lookup_factory(session_db.db, "sess-1", make_ref)
+    lookup = session_lookup_factory(session_db.reader, "sess-1", make_ref)
     assert lookup(ref) == original
     out = json.loads(expand(
         OriginalStore(10, 10**6), {"ref": ref, "start_line": 200}, session_lookup=lookup, session_id="sess-1",
     ))
     assert out["content"] == "row 200: FAILED hard" and out["total_lines"] == 200
-    assert session_lookup_factory(session_db.db, "sess-1", make_ref)("00000000") is None
-    assert session_lookup_factory(session_db.db, "another-session", make_ref)(ref) is None
+    assert session_lookup_factory(session_db.reader, "sess-1", make_ref)("00000000") is None
+    assert session_lookup_factory(session_db.reader, "another-session", make_ref)(ref) is None
+
+    # Bind only the host-generation reader: native persistence on current Hermes, legacy SessionDB on the pin.
+    from hermes_tameru_plugin.engine import READ_ORIGINAL_TOOL_NAME
+    engine = make_engine()
+    session_db.bind(engine, "sess-1", native_only=True)
+    assert engine._session_db is session_db.reader
+    engine._store.clear()
+    recovered = json.loads(engine.handle_tool_call(READ_ORIGINAL_TOOL_NAME, {"ref": ref}))
+    assert recovered["content"] == original
 
     # Pinned-host fallback: the normal recovery request still works when only the legacy reader exists.
     from hermes_tameru_plugin.engine import READ_ORIGINAL_TOOL_NAME
     engine = make_engine()
-    engine.bind_session_state(session_db=session_db, session_id="sess-1")
+    engine.bind_session_state(session_db=session_db.db, session_id="sess-1")
     engine._store.clear()
     recovered = json.loads(engine.handle_tool_call(READ_ORIGINAL_TOOL_NAME, {"ref": ref}))
     assert recovered["content"] == original
@@ -926,7 +935,7 @@ def test_a_reopened_session_db_still_resolves_the_ref(tmp_path):
 
     reopened = RealSession(path)               # a new process: no store, same archive
     try:
-        assert session_lookup_factory(reopened.db, "sess-1", make_ref)(ref) == original
+        assert session_lookup_factory(reopened.reader, "sess-1", make_ref)(ref) == original
     finally:
         reopened.close()
 
@@ -990,7 +999,6 @@ class TestDeferredExternalProvenance:
     @pytest.mark.parametrize("underlying", ["mcp_example", "browser_extract"])
     def test_deferred_external_row_is_wrapped_and_not_scanned(self, underlying):
         from agent.tool_dispatch_helpers import make_tool_result_message
-        from hermes_tameru_plugin.hermes_compat import wrapped_intact
         from hermes_tameru_plugin.render import parse_header
         settings = TameruSettings(
             store_max_entries=1, small_window_threshold_tokens=0, policy_mode="legacy",
@@ -1007,7 +1015,8 @@ class TestDeferredExternalProvenance:
             indices.append(idx)
         messages = chat.finish()
         before = copy.deepcopy(messages)
-        pruned, count = engine.prune_tool_results_only(messages, 10**6)
+        with observe_prune_archives() as host_archives:
+            pruned, count = engine.prune_tool_results_only(messages, 10**6)
         assert pruned is not messages and count > 0
         rows = [pruned[i] for i in indices]
         own_refs = []
@@ -1015,7 +1024,7 @@ class TestDeferredExternalProvenance:
             header = parse_header(row["content"])
             assert header is not None and header["rung"] == "errors"
             body = row["content"].split("\n", 1)[1]
-            assert wrapped_intact(body), "the kept body must be one intact untrusted block"
+            assert_wrapped_before_archive_pointer(body, host_archives)
             assert tag in body
             own_refs.append(header["ref"])
         assert engine._store.peek(own_refs[0]) is None
@@ -1123,14 +1132,14 @@ class TestStaleReadRejection:
         from hermes_tameru_plugin.engine import EXPAND_TOOL_NAME, READ_ORIGINAL_TOOL_NAME
         name = READ_ORIGINAL_TOOL_NAME if tool_name == "read" else EXPAND_TOOL_NAME
         engine = make_engine()
-        session_db.bind(engine, "sess-1")
+        session_db.bind(engine, "sess-1", native_only=True)
         raw = "seed original\n" + "payload line\n" * 20
         tool_row = _flush_a_tool_turn(session_db, raw)
         ref = make_ref(tool_row, raw)
         old_store = engine._store
         entered = threading.Event()
         release = threading.Event()
-        real_get = session_db.db.get_messages
+        real_get = session_db.reader.get_messages
 
         def paused(*a, **k):
             rows = real_get(*a, **k)
@@ -1138,7 +1147,7 @@ class TestStaleReadRejection:
             assert release.wait(10), "reader was not released"
             return rows
 
-        session_db.db.get_messages = paused
+        session_db.reader.get_messages = paused
         db2 = None
         executor = ThreadPoolExecutor(max_workers=1)
         try:
@@ -1148,18 +1157,18 @@ class TestStaleReadRejection:
                 (tmp_path / "other").mkdir(exist_ok=True)
                 db2 = RealSession(tmp_path / "other" / "state.db")
                 db2.create_session("sess-2", "cli")
-                db2.bind(engine, "sess-2")
+                db2.bind(engine, "sess-2", native_only=True)
             elif transition == "same_id_db":
                 (tmp_path / "other").mkdir(exist_ok=True)
                 db2 = RealSession(tmp_path / "other" / "state.db")
                 db2.create_session("sess-1", "cli")
-                db2.bind(engine, "sess-1")
+                db2.bind(engine, "sess-1", native_only=True)
             elif transition == "rotation_other_db":
                 (tmp_path / "other").mkdir(exist_ok=True)
                 db2 = RealSession(tmp_path / "other" / "state.db")
                 db2.create_session("sess-2", "cli")
-                engine.on_session_start("sess-2", session_db=db2.db,
-                                        boundary_reason="compression",
+                engine.on_session_start("sess-2", session_db=db2.reader,
+                                        persistence=db2.persistence, boundary_reason="compression",
                                         old_session_id="sess-1")
             elif transition == "detach_db":
                 engine.bind_session_state(None, "sess-1")
@@ -1179,7 +1188,7 @@ class TestStaleReadRejection:
                 assert "error" in still
         finally:
             release.set()
-            session_db.db.get_messages = real_get
+            session_db.reader.get_messages = real_get
             executor.shutdown(wait=True)
             if db2 is not None:
                 db2.close()
