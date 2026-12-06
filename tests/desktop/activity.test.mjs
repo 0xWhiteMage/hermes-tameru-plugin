@@ -893,7 +893,7 @@ test('turning the page clears picked lines instead of quoting the wrong lines', 
   assert.ok(barButton(dom, 'Add'), 'a selection from another page must not survive')
   assert.equal(gutter(dom, 11)?.getAttribute('aria-pressed'), 'false')
   click(barButton(dom, 'Add')); await flush()
-  assert.match(host.__inserted[0].text, /\(lines 10–10\)[^`]*\n```\nsecond hidden\n```$/)
+  assert.match(host.__inserted[0].text, /\(lines 10\)[^`]*\n```\nsecond hidden\n```$/)
 })
 
 test('asking the agent to re-read inserts a short instruction, with the selected range when there is one', async () => {
