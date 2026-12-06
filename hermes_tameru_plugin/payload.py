@@ -166,6 +166,37 @@ def _programs(command: str) -> list[tuple[str, list[str]]]:
     return found[::-1]
 
 
+_JOURNAL_VALUE_SHORT_OPTIONS = frozenset("MSUctupgDF")
+_JOURNAL_OPTIONAL_VALUE_SHORT_OPTIONS = frozenset("bn")
+
+
+def _short_cluster_has_output_option(cluster: str) -> bool:
+    """Whether a clustered short-option token selects journalctl's ``-o`` output option."""
+    index = 0
+    while index < len(cluster):
+        option = cluster[index]
+        if option == "o":
+            return True
+        if option in _JOURNAL_VALUE_SHORT_OPTIONS:
+            return False
+        if option in _JOURNAL_OPTIONAL_VALUE_SHORT_OPTIONS and index + 1 < len(cluster):
+            return False
+        index += 1
+    return False
+
+
+def _journalctl_log_invocation(args: list[str]) -> bool:
+    """Whether journalctl was asked for its ordinary text output, not a structured/export format."""
+    for arg in args:
+        if arg == "--output" or arg.startswith("--output="):
+            return False
+        # Short options can be clustered (``-fo cat`` is ``-f -o cat``), but a letter after a
+        # value-taking option is that option's value (``-udocker`` is unit ``docker``).
+        if arg.startswith("-") and not arg.startswith("--") and _short_cluster_has_output_option(arg[1:]):
+            return False
+    return True
+
+
 def _git_subcommand(args: list[str]) -> str:
     skip = False
     for arg in args:
@@ -195,7 +226,7 @@ def _program_hint(program: str, args: list[str], inner: str) -> str | None:
     ):
         return "test"
     if (
-        program == "journalctl"
+        (program == "journalctl" and _journalctl_log_invocation(args))
         or (program in _CONTAINER_PROGRAMS and "logs" in args[:5])
         or (program == "tail" and any(arg.endswith(".log") for arg in args))
     ):
