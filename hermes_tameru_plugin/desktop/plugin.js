@@ -428,8 +428,19 @@ function TameruProgress() {
   const [biasDraft, setBiasDraft] = useState('0')
   const strengthButton = useRef(null)
   const customApplyButton = useRef(null)
+  const menuRef = useRef(null)
+  const menuFocusRef = useRef(null)
   useEffect(() => {
-    if (!menuOpen) return undefined
+    if (!menuOpen) {
+      menuFocusRef.current = null
+      return undefined
+    }
+    if (menuFocusRef.current && menuRef.current) {
+      const items = [...menuRef.current.querySelectorAll('button:not(:disabled)')]
+      const target = menuFocusRef.current === 'last' ? items.at(-1) : items[0]
+      target?.focus?.()
+      menuFocusRef.current = null
+    }
     const away = event => { if (!event.target?.closest?.('.tameru-menu, .tameru-strength')) setMenuOpen(false) }
     document.addEventListener('mousedown', away)
     return () => document.removeEventListener('mousedown', away)
@@ -777,8 +788,11 @@ function TameruProgress() {
     if (key === 'off') { choose('pause'); return }
     const bias = BIAS_OF[key]
     if (!paused) { choose(`bias ${bias}`); return }
-    // From Off: turn Tameru on again first, then set the strength unless it already is the one asked for.
-    void applyPosture('resume').then(result => { if (result && biasWord(tuner.bias) !== bias) return applyPosture(`bias ${bias}`); return null })
+    // From Off: turn Tameru on again first, then set the strength unless the saved bias already matches that exact preset.
+    void applyPosture('resume').then(result => {
+      if (result && !(isPresetBias(tuner.bias) && biasWord(tuner.bias) === bias)) return applyPosture(`bias ${bias}`)
+      return null
+    })
   }
   const applyCustomBias = () => {
     if (!tuner || parsedBias === null) return
@@ -969,7 +983,15 @@ function TameruProgress() {
             h('button', { ref: strengthButton, type: 'button', className: 'tameru-strength', disabled: saving || !canEdit || !tuner,
               'aria-haspopup': 'menu', 'aria-expanded': menuOpen, 'aria-label': `Strength: ${strengthMeta(strength)?.name || '—'}`,
               onClick: toggleMenu,
-              onKeyDown: event => { if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); if (!menuOpen) toggleMenu() } } },
+              onKeyDown: event => {
+                if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                  event.preventDefault()
+                  if (!menuOpen) {
+                    menuFocusRef.current = event.key === 'ArrowUp' ? 'last' : 'first'
+                    toggleMenu()
+                  }
+                }
+              } },
               strengthMeta(strength)?.name || '—', h(Icon, { name: 'chevron', size: 12 }))),
           h(Tip, { title: 'Shortened', text: 'Outputs the AI currently sees shortened.' },
             h('button', { ref: toggle, type: 'button', className: 'tameru-launch', 'aria-expanded': resultsOn, 'aria-controls': panelId,
@@ -1010,7 +1032,7 @@ function TameruProgress() {
                 onClick: applyCustomBias }, 'Apply'),
               h('button', { type: 'button', className: 'tameru-btn', disabled: saving || !canEdit || !tuner,
                 onClick: () => setStrength('normal') }, 'Reset'))))
-        return h('div', { className: 'tameru-menu', role: 'menu', 'aria-label': 'Strength',
+        return h('div', { ref: menuRef, className: 'tameru-menu', role: 'menu', 'aria-label': 'Strength',
           onKeyDown: event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setMenuOpen(false); strengthButton.current?.focus?.() } } },
           strength === 'custom' ? [customSection, ...presetItems] : [...presetItems, customSection],
           h('div', { className: 'tameru-menuscope' }, STRENGTH_SCOPE))

@@ -1640,3 +1640,46 @@ test('Customize Reset returns to Normal and applying custom bias from Off resume
   click(resetBtn); await flush()
   assert.equal(calls.at(-1).payload.arg, "--json bias balanced --lifecycle 'life-1'")
 })
+
+test('picking Less from Off with saved custom bias 0.5 writes bias detail and shows Less', async () => {
+  const { sdk, calls } = makeSdk()
+  const { dom } = await boot(sdk, calls, snapshotPayload('sid', {
+    progress: progressFixture({ tuner: { enabled: true, posture: 'custom', bias: 0.5, paused: true, adjustments: [] } }),
+  }))
+  assert.equal(strengthShown(dom), 'Off')
+
+  click(strengthButton(dom)); await flush()
+  click(strengthItems(dom).find(item => item.querySelector('b').textContent === 'Less'))
+  await flush()
+  assert.equal(calls.at(-1).payload.arg, "--json resume --lifecycle 'life-1'")
+  resolve(calls.at(-1), snapshotPayload('sid', {
+    progress: progressFixture({ tuner: { enabled: true, posture: 'custom', bias: 0.5, paused: false, adjustments: [] } }),
+  }))
+  await flush()
+  assert.equal(calls.at(-1).payload.arg, "--json bias detail --lifecycle 'life-1'")
+  resolve(calls.at(-1), snapshotPayload('sid', {
+    progress: progressFixture({ tuner: { enabled: true, posture: 'keeping more detail', bias: 1, paused: false, adjustments: [] } }),
+  }))
+  await flush()
+  assert.equal(strengthShown(dom), 'Less')
+})
+
+test('ArrowDown opens the Strength menu with focus inside, and Escape from activeElement closes it and returns focus', async () => {
+  const { sdk, calls } = makeSdk()
+  const { dom } = await boot(sdk, calls, snapshotPayload('sid', {
+    progress: progressFixture({ tuner: { enabled: true, posture: 'balanced', bias: 0, paused: false, adjustments: [] } }),
+  }))
+  const { window } = dom
+  act(() => {
+    strengthButton(dom).focus()
+    strengthButton(dom).dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+  })
+  await flush()
+  const menu = doc(dom).querySelector('[role="menu"]')
+  assert.ok(menu)
+  assert.ok(menu.contains(doc(dom).activeElement), 'focus moves inside the menu when opened by keyboard')
+  act(() => doc(dom).activeElement.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })))
+  await flush()
+  assert.equal(doc(dom).querySelector('[role="menu"]'), null)
+  assert.equal(doc(dom).activeElement, strengthButton(dom))
+})
