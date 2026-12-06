@@ -15,6 +15,8 @@ const selectedLinesLabel = (indexes, firstLine, dash = '–') => {
   }
   return ranges.map(([start, end]) => start === end ? `${firstLine + start}` : `${firstLine + start}${dash}${firstLine + end}`).join(', ')
 }
+// User-facing character counts count Unicode code points: `.length` counts an astral character as two UTF-16 units.
+const characterCount = text => Array.from(String(text)).length
 // Hidden characters are shown as ⟦U+XXXX⟧, so what the user sees matches what would be quoted. Legitimate joiners and
 // variation selectors stay inside emoji, keycaps and non-Latin words; the literal opening mark is escaped so shown text cannot be forged.
 const VS = '[\\ufe0e\\ufe0f]'
@@ -679,7 +681,7 @@ function TameruProgress() {
   const MAX_ADD = 4000
   const addBlocked = untrusted ? 'This output came from the web or another outside source. Ask the agent to re-read it instead.'
     : !target.length ? 'Nothing was left out on this page.'
-      : targetText.length > MAX_ADD ? `That is a lot of text (${targetText.length.toLocaleString()} characters). Select fewer lines, or ask the agent to re-read.` : ''
+      : characterCount(targetText) > MAX_ADD ? `That is a lot of text (${characterCount(targetText).toLocaleString()} characters). Select fewer lines, or ask the agent to re-read.` : ''
   const addPrimary = !addBlocked
   const sourceTool = visibleText(preview?.tool || byRef[selectedRef]?.tool || 'tool')
   const insertIntoMessage = async text => {
@@ -806,7 +808,7 @@ function TameruProgress() {
     else if (key === ']' && !loading && preview.next_offset !== null) { event.preventDefault(); void view(preview.ref, preview.next_offset) }
   }
   const addText = pickedLines.length ? `Add ${pickedLines.length}` : 'Add'
-  const addTip = addBlocked || `Adds ${target.length.toLocaleString()} line${target.length === 1 ? '' : 's'} (about ${Math.ceil(targetText.length / 4).toLocaleString()} tokens) to your message. Nothing is sent until you send it.`
+  const addTip = addBlocked || `Adds ${target.length.toLocaleString()} line${target.length === 1 ? '' : 's'} (about ${Math.ceil(characterCount(targetText) / 4).toLocaleString()} tokens) to your message. Nothing is sent until you send it.`
 
   const backTip = h(Tip, { title: 'Back', keys: 'Esc', text: 'Return to the list.' },
     h('button', { type: 'button', className: 'tameru-iconbtn', 'aria-label': 'Back', onClick: back }, h(Icon, { name: 'x', size: 14 })))
