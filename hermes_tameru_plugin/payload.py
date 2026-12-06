@@ -75,11 +75,29 @@ def _meta_fields(content: str) -> dict:
     return {key: parsed[key] for key in META_KEYS if key in parsed and _is_scalar(parsed[key])}
 
 
-def parse_payload(content: str) -> HermesPayload:
-    """Split ``content`` with the engine's ``unwrap_tool_payload``.
+def _search_matches_payload(content: str) -> HermesPayload | None:
+    """A dense ``search_files`` result split around its Hermes-specific ``matches_text`` body."""
+    text = content.strip()
+    if not text.startswith("{"):
+        return None
+    try:
+        parsed = json.loads(text)
+    except (json.JSONDecodeError, RecursionError):
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    matches = parsed.get("matches_text")
+    if not isinstance(matches, str) or len(matches) <= 200:
+        return None
+    meta = {key: value for key, value in parsed.items() if key != "matches_text" and _is_scalar(value)}
+    return HermesPayload(matches, "matches_text", meta, True)
 
-    A JSON object without a ``content`` / ``output`` text longer than 200 chars (``search_files``,
-    ``patch``, a short result) stays whole in ``inner``, but its ``META_KEYS`` fields
+
+def parse_payload(content: str) -> HermesPayload:
+    """Split ``content`` with the engine's ``unwrap_tool_payload``, plus Hermes' dense search body.
+
+    A JSON object without a ``content`` / ``output``/``matches_text`` text longer than 200 chars
+    (``patch``, a short result) stays whole in ``inner``, but its ``META_KEYS`` fields
     (``total_count``, ``success``, ``exit_code``, ...) still land in ``meta``.
     """
     if content is not None and not isinstance(content, str):
@@ -89,8 +107,12 @@ def parse_payload(content: str) -> HermesPayload:
         # result is one unwrapped payload) is the plugin's own.
         return HermesPayload(None, None, {}, False)
     payload = unwrap_tool_payload(content)
-    meta = payload.meta if payload.wrapped else _meta_fields(content)
-    return HermesPayload(payload.inner, payload.field, dict(meta), payload.wrapped)
+    if payload.wrapped:
+        return HermesPayload(payload.inner, payload.field, dict(payload.meta), True)
+    search = _search_matches_payload(content)
+    if search is not None:
+        return search
+    return HermesPayload(payload.inner, payload.field, _meta_fields(content), False)
 
 
 # ---- metadata line ---------------------------------------------------------------------------
