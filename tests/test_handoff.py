@@ -248,6 +248,155 @@ def test_digest_proofs_are_redacted_and_the_next_instruction_survives():
     assert "deadbeef" not in split_digest_quoted and "https://x" in split_digest_quoted
 
 
+def test_quoted_credential_passphrases_are_redacted():
+    from hermes_tameru_plugin.handoff import _redact
+
+    cases = (
+        'password = "correct horse battery"',
+        'passphrase = "correct horse battery"',
+        "db_password: 'correct horse battery'",
+        '{"password": "correct horse battery"}',
+        r'{\"password\":\"correct horse battery\",\"next\":\"keep\"}',
+    )
+    for raw in cases:
+        redacted = _redact(raw)
+        assert "correct horse battery" not in redacted
+        assert "***" in redacted
+    assert r'\"next\":\"keep\"' in _redact(cases[-1])
+    assert _redact('note = "correct horse battery"') == 'note = "correct horse battery"'
+    # Hermes at the pin leaves a short quoted assignment to the plugin's own length gate; current Hermes
+    # masks every quoted value after a credential key before the plugin layer runs. Both host generations
+    # are supported, so pin the host shape and require the export to follow it exactly.
+    from hermes_tameru_plugin.hermes_compat import _hermes, redact_compaction_text
+    short = 'password = "short"'
+    host_short = redact_compaction_text(short)
+    derived_generation = callable(_hermes("agent.context_compressor", "redact_derived_text"))
+    if derived_generation:
+        assert host_short == 'password = "***"', f"derived-redaction host generation returned {host_short!r}"
+        assert _redact(short) == host_short
+    else:
+        assert host_short == short, f"pin-era host generation returned {host_short!r}"
+        assert _redact(short) == short
+    unterminated = _redact('password = "correct horse battery')
+    assert "correct horse battery" not in unterminated and unterminated == 'password = "***"'
+    assert _redact("passphrase = correcthorsebattery") == "passphrase = ***"
+    continued = _redact('password = "correct horse\\\nbattery"\nnext visible')
+    assert continued == 'password = "***"\nnext visible'
+    multiline = _redact('password = "correct horse\nbattery"\nnext visible')
+    assert multiline == 'password = "***"\nnext visible'
+    triple = _redact('password = """correct horse battery"""\nnext visible')
+    assert triple == 'password = """***"""\nnext visible'
+    serialized_escaped = _redact(r'{\"password\":\"correct \\\"horse\\\" battery\",\"next\":\"keep\"}')
+    assert 'horse' not in serialized_escaped and r'\"next\":\"keep\"' in serialized_escaped
+    whitespace_value = _redact('{"password": " correct horse battery","next":"keep"}')
+    assert 'correct horse battery' not in whitespace_value and '"next":"keep"' in whitespace_value
+    inner = json.dumps({'password': 'correct horse battery\\', 'next': 'keep'}, separators=(',', ':'))
+    serialized_backslash = _redact(json.dumps(inner))
+    assert 'correct horse battery' not in serialized_backslash and r'\"next\":\"keep\"' in serialized_backslash
+    inner = json.dumps({'password': 'correct "horse" battery}', 'next': 'keep'}, separators=(',', ':'))
+    serialized_inner_quote = _redact(json.dumps(inner))
+    assert 'horse' not in serialized_inner_quote and r'\"next\":\"keep\"' in serialized_inner_quote
+    inner = json.dumps({'password': 'correct horse battery', 'next': 'keep'}, indent=2)
+    serialized_pretty = _redact(json.dumps(inner) + '\nunrelated instruction')
+    assert 'correct horse battery' not in serialized_pretty
+    assert r'\"next\": \"keep\"' in serialized_pretty and 'unrelated instruction' in serialized_pretty
+    split_cases = (
+        'password""="correct horse battery"',
+        'pass"word"="correct horse battery"',
+        '"pass"word="correct horse battery"',
+        'echo "arg" pass"word"="correct horse battery"',
+    )
+    for raw in split_cases:
+        assert 'correct horse battery' not in _redact(raw)
+    assert 'correct horse battery' not in _redact("I don't know password = 'correct horse battery'")
+    assert 'correct horse battery' not in _redact('api_tokens = "correct horse battery"')
+    assert _redact('api_tokens = correcthorsebattery') == 'api_tokens = ***'
+    shell_text = 'printf "password:"; ./restore-backups'
+    assert _redact(shell_text) == shell_text
+    usage_json = '{"token_count": 123456, "prompt_tokens": 123, "max_tokens": 456, "text":"keep"}'
+    assert _redact(usage_json) == usage_json
+    usage_yaml = 'cache_read_tokens: 123456\noutput_tokens: 789012'
+    assert _redact(usage_yaml) == usage_yaml
+    assert _redact('prompt_tokens = correcthorsebattery') == 'prompt_tokens = ***'
+    assert _redact('token_limit: 128000') == 'token_limit: 128000'
+    assert _redact('token_limits: 128000') == 'token_limits: 128000'
+    assert _redact('{"prompt_tokens": 1.2e+06}') == '{"prompt_tokens": 1.2e+06}'
+    assert _redact('token_count: 128_000') == 'token_count: 128_000'
+    collision_text = 'ordinary TameruUsage0 TameruShield0 text\ntoken_count=123456'
+    assert _redact(collision_text) == collision_text
+    collision_secret = 'ordinary TameruUsage0 text\npassword="correct horse battery"'
+    assert 'correct horse battery' not in _redact(collision_secret)
+    assert 'ordinary TameruUsage0 text' in _redact(collision_secret)
+
+    huge = "TameruUsage" + "9" * 5000
+    literal = f"token_count=123456\n{huge}"
+    literal_out = _redact(literal)
+    assert "token_count=123456" in literal_out and huge in literal_out
+
+    padded_literal = "TameruUsage0011 TameruUsage9\n" + "\n".join("token_count=1" for _ in range(10))
+    padded_out = _redact(padded_literal)
+    assert "TameruUsage0011" in padded_out and padded_out.count("token_count=1") == 10
+
+    long_collision = "_" * 65_000 + "TameruUsage0\ntoken_count=123456"
+    assert _redact(long_collision) == long_collision
+
+    compact_serialized = r'{\"token_count\":123456,\"password\":\"correcthorse\"}'
+    assert 'correcthorse' not in _redact(compact_serialized) and r'\"token_count\":123456' in _redact(compact_serialized)
+    long_compact = ','.join('token_count=123456' for _ in range(200)) + ',password=correcthorse'
+    redacted_long = _redact(long_compact)
+    assert redacted_long.count('token_count=123456') == 200
+    assert 'correcthorse' not in redacted_long and 'password=***' in redacted_long
+    assert _redact('aws_secret_usage = correcthorsebattery') == 'aws_secret_usage = ***'
+    assert 'correct horse battery' not in _redact('aws_secret_usage = "correct horse battery"')
+    assert 'correct horse battery' not in _redact('api_token_count = "correct horse battery"')
+    numeric_json = _redact('{"password": 123456, "text":"keep"}')
+    assert numeric_json == '{"password": ***, "text":"keep"}'
+    shell_labels = (
+        'printf "pass"word": "; ./restore',
+        'printf pass"word"": "\n./restore "backup"',
+        'printf pa"ss"word": "; ./restore',
+        '  printf "  password:"; ./restore',
+        'printf " password:"; ./restore',
+        'printf \' password:\'; ./restore',
+        'echo \\"done\\"\nprintf "password:"; ./restore',
+    )
+    for raw in shell_labels:
+        assert _redact(raw) == raw
+    oversized = _redact('password = "' + ('correct horse battery\n' * 700) + 'tail')
+    assert 'correct horse battery' not in oversized and 'tail' not in oversized
+
+
+def test_exported_handoff_redacts_quoted_credential_passphrases(tmp_path):
+    db = make_db(tmp_path / "state.db")
+    conn = sqlite3.connect(db)
+    conn.execute("UPDATE messages SET content=? WHERE id=1", ('use password = "correct horse battery" exactly once',))
+    conn.commit()
+    conn.close()
+    result = export_handoff(db, "old-session", tmp_path / "quoted-secret-export")
+    exported = result.handoff_path.read_text() + result.digest_path.read_text()
+    assert "correct horse battery" not in exported
+    assert 'password = "***"' in exported
+
+
+def test_exported_handoff_preserves_numeric_usage_metadata_and_redacts_lookalike_credentials(tmp_path):
+    db = make_db(tmp_path / "state.db")
+    conn = sqlite3.connect(db)
+    conn.execute(
+        "UPDATE messages SET content=? WHERE id=1",
+        ('ordinary TameruUsage0 marker-like text {"token_count": 123456, "prompt_tokens": 123, "max_tokens": 456, "text":"keep"} '
+         'aws_secret_usage = "correct horse battery"',),
+    )
+    conn.commit()
+    conn.close()
+    result = export_handoff(db, "old-session", tmp_path / "metadata-export")
+    for exported in (result.handoff_path.read_text(), result.digest_path.read_text()):
+        assert 'ordinary TameruUsage0 marker-like text' in exported
+        assert '"token_count": 123456' in exported and '"prompt_tokens": 123' in exported and '"max_tokens": 456' in exported
+        assert '"text":"keep"' in exported
+        assert "correct horse battery" not in exported
+        assert 'aws_secret_usage = "***"' in exported
+
+
 def test_exported_handoff_redacts_curl_inline_user_passwords(tmp_path):
     db = make_db(tmp_path / "state.db")
     conn = sqlite3.connect(db)
