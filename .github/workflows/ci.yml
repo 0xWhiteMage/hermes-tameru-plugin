@@ -10,6 +10,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: "${{ github.workflow }}-${{ github.ref }}"
+  cancel-in-progress: true
+
 # The Hermes Agent revision the plugin is verified against lives in the HERMES_PIN file at the repository root: it is the
 # commit the saved replay baselines were recorded on (tests/test_hermes_pin.py checks that). Bump it deliberately,
 # together with the baselines and tests/test_seam_contract.py if a seam moved.
