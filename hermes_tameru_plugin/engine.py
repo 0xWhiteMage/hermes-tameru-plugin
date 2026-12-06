@@ -825,7 +825,14 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
             return 0
         if consume or changes:
             self._activity.restore_done()           # an ask-time read that found nothing leaves the turn-time one
-        return self._activity.confirm(changes, messages, protected_refs=self._edits.live_refs()) if changes else 0
+        if not changes:
+            return 0
+        confirmed = self._activity.confirm(changes, messages, protected_refs=self._edits.live_refs())
+        lifecycle_id = self._activity.lifecycle_id
+        for change in changes:
+            if self._activity.get(change.ref) is not None:
+                self._activity.record_original_check(change.ref, True, lifecycle_id=lifecycle_id)
+        return confirmed
 
     @staticmethod
     def _prepared_matches(prepared: _Prepared, messages: list[dict]) -> bool:
@@ -974,19 +981,22 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
         if isinstance(rows, list) and all(isinstance(m, dict) for m in rows):
             self._restore_activity(rows, consume=False)
 
+    def _original_availability(self, change, archive_available: bool) -> str:
+        found = self._store.peek(change.ref)
+        if found is not None and activity_digest(found.text) == change.original_digest:
+            return "memory"
+        availability = self._activity.original_check(change.ref)
+        if availability is None:
+            availability = "unchecked" if archive_available else "unavailable"
+        return availability
+
     def _activity_snapshot_locked(self):
         if self._activity.restore_due() and self._activity.stored_read_once():
             self._restore_from_session()
         items = []
         archive_available = session_db_usable(getattr(self, "_session_db", None))
         for change in self._activity.rows():
-            found = self._store.peek(change.ref)
-            if found is not None and activity_digest(found.text) == change.original_digest:
-                availability = "memory"
-            else:
-                availability = self._activity.original_check(change.ref)
-                if availability is None:
-                    availability = "unchecked" if archive_available else "unavailable"
+            availability = self._original_availability(change, archive_available)
             items.append({
                 "ref": change.ref, "tool": change.tool,
                 "operation": ACTIVITY_LABELS.get(change.rung, "Context changed"),
@@ -1080,7 +1090,7 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
                 # Per line of this page: 1 = Tameru kept it, 0 = left out. Blank lines count as kept (nothing to recover).
                 result["first_line"] = text.count("\n", 0, offset) + 1
                 result["kept_flags"] = [1 if not line.strip() or line_key(line) in change.kept else 0
-                                        for line in page.split("\n")][:5000]
+                                        for line in page.split("\n")]
                 result["tool"] = change.tool
             return result
 

@@ -15,17 +15,25 @@ const selectedLinesLabel = (indexes, firstLine, dash = '–') => {
   }
   return ranges.map(([start, end]) => start === end ? `${firstLine + start}` : `${firstLine + start}${dash}${firstLine + end}`).join(', ')
 }
-const visibleText = text => {
-  let out = ''
-  for (const ch of String(text)) {
-    const cp = ch.codePointAt(0)
-    out += ((cp < 0x20 && cp !== 0x09 && cp !== 0x0a) || cp === 0x7f || (cp >= 0x80 && cp < 0xa0) || (cp >= 0x202a && cp <= 0x202e)
-      || (cp >= 0x2066 && cp <= 0x2069) || (cp >= 0xd800 && cp <= 0xdfff))
-      ? '\\u' + cp.toString(16).padStart(4, '0') : ch
-
-  }
-  return out
-}
+// User-facing character counts count Unicode code points: `.length` counts an astral character as two UTF-16 units.
+const characterCount = text => Array.from(String(text)).length
+// Hidden characters are shown as ⟦U+XXXX⟧, so what the user sees matches what would be quoted. Legitimate joiners and
+// variation selectors stay inside emoji, keycaps and non-Latin words; the literal opening mark is escaped so shown text cannot be forged.
+const VS = '[\\ufe0e\\ufe0f]'
+const WORD = '(?:(?![\\p{Script=Latin}\\p{Script=Greek}\\p{Script=Cyrillic}\\p{Script=Inherited}\\p{Script=Common}])[\\p{L}\\p{M}])'
+const EMOJI = '[\\p{Extended_Pictographic}\\p{Emoji_Modifier}]'
+const HIDDEN = [
+  '(?![\\u200c\\u200d\\ufe0e\\ufe0f])\\p{Default_Ignorable_Code_Point}',
+  '[\\u0080-\\u009f]',
+  `(?<!\\p{Emoji})${VS}|(?<=[#*0-9])${VS}(?!\\u20e3)`,
+  `(?<!${WORD})\\u200c|\\u200c(?!${WORD})`,
+  `\\u200d(?!(?<=${EMOJI}${VS}?\\u200d)${EMOJI}|(?<=${WORD}\\u200d)${WORD})`,
+].join('|')
+const SHOWN_OPEN = '⟦'
+const shownChar = ch => `${SHOWN_OPEN}U+${ch.codePointAt(0).toString(16).toUpperCase().padStart(4, '0')}⟧`
+const HIDDEN_OR_SHOWN = new RegExp(`${HIDDEN}|${SHOWN_OPEN}`, 'gu')
+const CONTROLS = new RegExp("[\\u0000-\\u0008\\u000b-\\u001f\\u007f]|(?<![\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]|[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])", "gu")
+const visibleText = text => String(text).replace(HIDDEN_OR_SHOWN, shownChar).replace(CONTROLS, shownChar)
 // A code fence one backtick longer than any run inside the text, so quoted output can never close its own fence
 // and put instructions outside it in the user's message.
 const fenceFor = text => '`'.repeat(Math.max(2, ...(String(text).match(/`+/g) || []).map(run => run.length)) + 1)
@@ -672,7 +680,7 @@ function TameruProgress() {
   const MAX_ADD = 4000
   const addBlocked = untrusted ? 'This output came from the web or another outside source. Ask the agent to re-read it instead.'
     : !target.length ? 'Nothing was left out on this page.'
-      : targetText.length > MAX_ADD ? `That is a lot of text (${targetText.length.toLocaleString()} characters). Select fewer lines, or ask the agent to re-read.` : ''
+      : characterCount(targetText) > MAX_ADD ? `That is a lot of text (${characterCount(targetText).toLocaleString()} characters). Select fewer lines, or ask the agent to re-read.` : ''
   const addPrimary = !addBlocked
   const sourceTool = visibleText(preview?.tool || byRef[selectedRef]?.tool || 'tool')
   const insertIntoMessage = async text => {
@@ -799,7 +807,7 @@ function TameruProgress() {
     else if (key === ']' && !loading && preview.next_offset !== null) { event.preventDefault(); void view(preview.ref, preview.next_offset) }
   }
   const addText = pickedLines.length ? `Add ${pickedLines.length}` : 'Add'
-  const addTip = addBlocked || `Adds ${target.length.toLocaleString()} line${target.length === 1 ? '' : 's'} (about ${Math.ceil(targetText.length / 4).toLocaleString()} tokens) to your message. Nothing is sent until you send it.`
+  const addTip = addBlocked || `Adds ${target.length.toLocaleString()} line${target.length === 1 ? '' : 's'} (about ${Math.ceil(characterCount(targetText) / 4).toLocaleString()} tokens) to your message. Nothing is sent until you send it.`
 
   const backTip = h(Tip, { title: 'Back', keys: 'Esc', text: 'Return to the list.' },
     h('button', { type: 'button', className: 'tameru-iconbtn', 'aria-label': 'Back', onClick: back }, h(Icon, { name: 'x', size: 14 })))
