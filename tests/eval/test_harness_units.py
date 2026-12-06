@@ -8,6 +8,7 @@ import sys
 import time
 import types
 from contextlib import nullcontext
+from pathlib import Path
 
 import pytest
 from fixtures import hermes_payloads as hp
@@ -16,12 +17,14 @@ from replay import (
     TOOLS_OVERHEAD_CHARS,
     FakeSummarizer,
     VirtualClock,
+    _ArchiveClockedTime,
     _common_prefix_len,
     _Session,
     _wire,
     _play,
     _result,
     _error_fingerprint_source,
+    _isolated_replay_pruned_archives,
     error_fingerprint,
     error_fingerprints,
     pairing_violations,
@@ -645,6 +648,239 @@ def test_virtual_clock_moves_only_when_advanced_and_is_deterministic():
     assert (t0, w0) == (b.monotonic(), b.time()) and a.monotonic() == t0  # does not drift on its own
     a.advance(300)
     assert a.monotonic() - t0 == 300 and a.time() - w0 == 300
+
+
+def test_archive_clock_virtualizes_only_filename_time():
+    clock = VirtualClock(20)
+    archive_time = _ArchiveClockedTime(clock)
+    assert archive_time.time is time.time           # retention compares real file mtimes
+    assert archive_time.monotonic is time.monotonic
+    assert archive_time.gmtime().tm_year == time.gmtime(clock.time()).tm_year
+    assert archive_time.gmtime().tm_year != time.gmtime().tm_year
+
+
+def test_replay_archive_isolation_uses_a_unique_home_without_touching_prior_archives(tmp_path, monkeypatch):
+    hermes_constants = types.ModuleType("hermes_constants")
+    active = {"home": tmp_path}
+
+    def set_override(path):
+        previous = active["home"]
+        active["home"] = Path(path)
+        return previous
+
+    def reset_override(previous):
+        active["home"] = previous
+
+    hermes_constants.get_hermes_home = lambda: active["home"]
+    hermes_constants.set_hermes_home_override = set_override
+    hermes_constants.reset_hermes_home_override = reset_override
+    monkeypatch.setitem(sys.modules, "hermes_constants", hermes_constants)
+    monkeypatch.delenv("TAMERU_EVAL_HERMES_HOME", raising=False)
+    monkeypatch.delenv("TAMERU_EVAL_KEEP_HERMES_HOME", raising=False)
+
+    prior_dir = tmp_path / "cache/pruned"
+    prior_dir.mkdir(parents=True)
+    prior = prior_dir / "replay-session_prior.json"
+    prior.write_text("prior", encoding="utf-8")
+    (tmp_path / "config.yaml").write_text("compression:\n  protect_last_n: 4\n", encoding="utf-8")
+
+    with _isolated_replay_pruned_archives() as run_home:
+        run_home = Path(run_home)
+        assert run_home != tmp_path and run_home.parent == tmp_path / ".replay-runs"
+        assert len(run_home.name) == 32
+        assert hermes_constants.get_hermes_home() == run_home
+        assert (run_home / "config.yaml").read_text(encoding="utf-8") == (tmp_path / "config.yaml").read_text(encoding="utf-8")
+        current = run_home / "cache/pruned/replay-session_current.json"
+        current.parent.mkdir(parents=True)
+        current.write_text("current", encoding="utf-8")
+        assert prior.read_text(encoding="utf-8") == "prior"
+    assert hermes_constants.get_hermes_home() == tmp_path
+    assert prior.read_text(encoding="utf-8") == "prior"
+    assert not run_home.exists()
+    assert not (tmp_path / ".replay-runs").exists()
+
+    monkeypatch.setenv("TAMERU_EVAL_KEEP_HERMES_HOME", "1")
+    with _isolated_replay_pruned_archives() as kept_home:
+        kept_home = Path(kept_home)
+        kept = kept_home / "cache/pruned/replay-session_kept.json"
+        kept.parent.mkdir(parents=True)
+        kept.write_text("kept", encoding="utf-8")
+    assert kept.read_text(encoding="utf-8") == "kept"
+    assert prior.read_text(encoding="utf-8") == "prior"
+
+
+def test_replay_archive_isolation_nests_and_restores_distinct_homes(tmp_path, monkeypatch):
+    hermes_constants = types.ModuleType("hermes_constants")
+    active = {"home": tmp_path}
+
+    def set_override(path):
+        previous = active["home"]
+        active["home"] = Path(path)
+        return previous
+
+    hermes_constants.get_hermes_home = lambda: active["home"]
+    hermes_constants.set_hermes_home_override = set_override
+    hermes_constants.reset_hermes_home_override = lambda previous: active.update(home=previous)
+    monkeypatch.setitem(sys.modules, "hermes_constants", hermes_constants)
+    with _isolated_replay_pruned_archives() as outer, _isolated_replay_pruned_archives() as inner:
+        assert Path(outer) != Path(inner)
+        assert hermes_constants.get_hermes_home() == Path(inner)
+    assert hermes_constants.get_hermes_home() == tmp_path
+
+
+def _fake_hermes_constants(monkeypatch, home):
+    import contextvars as _contextvars
+    import types as _types
+    module = _types.ModuleType("hermes_constants")
+    # Same shape as the real hermes_constants: the override is a ContextVar, so concurrent
+    # replays in separate threads each resolve their own home instead of clobbering one shared global.
+    override = _contextvars.ContextVar("test_hermes_home_override", default=None)
+
+    def get_home():
+        return Path(override.get()) if override.get() is not None else home
+
+    module.get_hermes_home = get_home
+    module.set_hermes_home_override = lambda path: override.set(str(path))
+    module.reset_hermes_home_override = lambda token: override.reset(token)
+    monkeypatch.setitem(sys.modules, "hermes_constants", module)
+    monkeypatch.delenv("TAMERU_EVAL_HERMES_HOME", raising=False)
+    monkeypatch.delenv("TAMERU_EVAL_KEEP_HERMES_HOME", raising=False)
+    return module
+
+
+def test_replay_archive_isolation_cleans_a_partial_home_when_setup_fails(tmp_path, monkeypatch):
+    _fake_hermes_constants(monkeypatch, tmp_path)
+    (tmp_path / "config.yaml").write_text("compression: {}", encoding="utf-8")
+    import shutil as _shutil
+    real_copy2 = _shutil.copy2
+
+    def failing_copy2(*args, **kwargs):
+        raise OSError("injected setup failure")
+
+    monkeypatch.setattr(_shutil, "copy2", failing_copy2)
+    runs_root = tmp_path / ".replay-runs"
+    with pytest.raises(OSError, match="injected setup failure"):
+        with _isolated_replay_pruned_archives():
+            pass
+    monkeypatch.setattr(_shutil, "copy2", real_copy2)
+    assert not runs_root.exists() or not list(runs_root.iterdir()), "the partial run directory is removed"
+    # the override was never activated, so the base home is untouched throughout
+    import hermes_constants
+    assert hermes_constants.get_hermes_home() == tmp_path
+
+
+def test_concurrent_replay_homes_leave_each_others_archives_intact(tmp_path, monkeypatch):
+    hermes_constants = _fake_hermes_constants(monkeypatch, tmp_path)
+    import threading
+
+    # a pre-existing archive under the BASE home: concurrent replays must never touch it
+    base_archive = tmp_path / "cache/pruned/replay-session_base.json"
+    base_archive.parent.mkdir(parents=True)
+    base_archive.write_text("base", encoding="utf-8")
+
+    barrier = threading.Barrier(2)
+    errors = []
+    archives = {}
+    homes = {}
+
+    def replay(name):
+        try:
+            with _isolated_replay_pruned_archives() as run_home:
+                run_home = Path(run_home)
+                archive = run_home / "cache/pruned" / f"replay-session_{name}.json"
+                archive.parent.mkdir(parents=True)
+                archive.write_text(name, encoding="utf-8")
+                archives[name] = archive
+                barrier.wait(timeout=10)
+                # while both arms are active, each resolves its OWN home through Hermes
+                homes[name] = hermes_constants.get_hermes_home()
+                assert homes[name] == run_home, "the running arm resolves its own home through Hermes"
+                # while the other replay is mid-run, this run's archive is untouched
+                assert archive.read_text(encoding="utf-8") == name
+                barrier.wait(timeout=10)
+        except Exception as exc:  # pragma: no cover - failure path surfaces through the join assertions
+            errors.append(exc)
+
+    threads = [threading.Thread(target=replay, args=(name,)) for name in ("alpha", "beta")]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=20)
+    assert not errors
+    assert archives["alpha"].parent.parent != archives["beta"].parent.parent, "each replay wrote inside its own home"
+    assert homes["alpha"] != homes["beta"], "the two active arms resolved distinct homes"
+    assert hermes_constants.get_hermes_home() == tmp_path, "the base home is restored once both arms exit"
+    for name, archive in archives.items():
+        assert not archive.exists(), "cleanup removed each run home after its arm exited"
+    assert not (tmp_path / ".replay-runs").exists() or not list((tmp_path / ".replay-runs").iterdir())
+    assert base_archive.read_text(encoding="utf-8") == "base", "the pre-existing base-home archive is unchanged"
+
+
+def test_concurrent_clocked_replays_are_serialized_and_each_sees_its_own_time():
+    import threading
+
+    mod = types.ModuleType("agent.context_compressor_clock_probe")  # matches the compression-module prefix
+    mod.time = time
+    sys.modules[mod.__name__] = mod
+    barrier = threading.Barrier(2)
+    regions, readings, errors = {}, {}, []
+
+    def arm(name, advance_by):
+        try:
+            barrier.wait(timeout=10)  # both arms race for the clock at the same moment
+            with simulated_clock(VirtualClock()) as clock:
+                regions[name] = [time.monotonic(), None]
+                base = mod.time.monotonic()
+                clock.advance(advance_by)
+                readings[name] = mod.time.monotonic() - base
+                time.sleep(0.05)  # hold the region: without serialization the two regions would overlap
+                regions[name][1] = time.monotonic()
+        except Exception as exc:  # pragma: no cover - failure path surfaces through the join assertions
+            errors.append(exc)
+
+    threads = [threading.Thread(target=arm, args=("alpha", 100.0)), threading.Thread(target=arm, args=("beta", 200.0))]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=20)
+    try:
+        assert not errors
+        alpha, beta = regions["alpha"], regions["beta"]
+        assert alpha[1] <= beta[0] or beta[1] <= alpha[0], "clocked regions must not overlap: concurrent runs are serialized"
+        assert readings["alpha"] == 100.0 and readings["beta"] == 200.0, "each arm reads only its own replay time"
+        assert mod.time is time, "the host clock is restored after the arms exit"
+    finally:
+        sys.modules.pop(mod.__name__, None)
+        mod.time = time
+
+
+def test_clock_setup_failure_restores_overrides_and_lets_a_later_replay_proceed(monkeypatch):
+    mod = types.ModuleType("agent.context_compressor_setup_probe")  # matches the compression-module prefix
+    mod.time = time
+    sys.modules[mod.__name__] = mod
+    import importlib as _importlib
+    real_import = _importlib.import_module
+
+    def exploding_import(name, *args, **kwargs):
+        if name == "tools.tool_result_storage":
+            raise RuntimeError("injected setup failure")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(_importlib, "import_module", exploding_import)
+    try:
+        with pytest.raises(RuntimeError, match="injected setup failure"):
+            with simulated_clock(VirtualClock()):
+                pass  # pragma: no cover - the setup raises before the body
+        monkeypatch.undo()
+        assert mod.time is time, "the clock override applied before the failure is restored"
+        # the lock is released: a later clocked replay proceeds and restores cleanly
+        with simulated_clock(VirtualClock()) as clock:
+            clock.advance(5)
+            assert mod.time is not time
+        assert mod.time is time
+    finally:
+        sys.modules.pop(mod.__name__, None)
+        mod.time = time
 
 
 def test_simulated_clock_patches_only_the_time_name_of_compression_modules_and_restores_it():
