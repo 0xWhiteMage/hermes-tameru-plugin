@@ -179,7 +179,9 @@ def test_scoring_grep_matches_the_recovery_child():
 
     texts = ["Alpha ok", "beta FAILED here", "gamma\nDELTA 7", "nothing", "版本 v3.27.15"]
     pattern = re.compile("failed|delta|3\.27", re.IGNORECASE)
-    payload = json.dumps({"p": pattern.pattern, "t": texts}).encode("ascii")
+    lines = [json.dumps({"p": pattern.pattern, "m": recovery.MAX_MAX_CHARS + 2}, separators=(",", ":"))]
+    lines += [json.dumps(text) for text in texts]
+    payload = ("\n".join(lines) + "\n").encode("ascii")
     child = json.loads(subprocess.run([_sys.executable, "-I", "-S", "-c", recovery._GREP_CHILD], input=payload,
                                       capture_output=True, check=True).stdout)
     original = recovery._grep_hits
