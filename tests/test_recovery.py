@@ -8,8 +8,11 @@ from __future__ import annotations
 
 import copy
 import json
+import re
+import subprocess
 import threading
 import time
+import tracemalloc
 
 import pytest
 
@@ -20,9 +23,12 @@ from hermes_tameru_plugin.recovery import (
     MAX_GREP_CHARS,
     MAX_MAX_CHARS,
     MAX_SCAN_ROWS,
+    ARCHIVE_PAGE_ROWS,
+    GREP_CLEANUP_ALLOWANCE,
     OriginalStore,
     StoredOriginal,
     expand,
+    _grep_hits,
     session_lookup_factory,
 )
 from hermes_tameru_plugin.render import RenderStats, header_only, make_ref
@@ -240,6 +246,18 @@ def test_expand_accepts_loose_ref_and_numeric_spellings():
     assert json.loads(expand(store, json.dumps({"ref": REF, "end_line": 1})))["content"] == "line 1\n"
 
 
+def test_expand_a_small_range_does_not_materialize_every_line():
+    store = stocked("\n" * 200_000)
+    tracemalloc.start()
+    try:
+        out = call(store, ref=REF, start_line=1, end_line=1, max_chars=100)
+        _current, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert out["total_lines"] == 200_001 and out["returned_lines"] == [1, 1]
+    assert peak < 100_000, "the answer is built lazily; splitting the original would cost megabytes even for one line"
+
+
 @pytest.mark.parametrize("pattern", ["(x|x)*y", "(x+)+y", "(?:x+)*y", "(\\w+\\s?)+$"])
 def test_grep_with_catastrophic_backtracking_is_refused_not_run(pattern):
     """``re`` cannot be interrupted: ``(x|x)*y`` on a 26-character line took 13 seconds."""
@@ -283,6 +301,97 @@ def test_grep_matches_the_text_of_a_line_not_its_break():
     store = stocked("alpha\r\nbeta\r\n")
     out = call(store, ref=REF, grep="^beta$")
     assert out["matched_lines"] == [2] and out["content"] == "beta\r\n"
+
+
+def test_grep_dense_output_is_scanned_without_materializing_it():
+    store = stocked("\n" * 100_000)
+    tracemalloc.start()
+    try:
+        out = call(store, ref=REF, grep="a*", max_chars=1000)
+        _current, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert out["matched_lines"] and out["truncated"] is True
+    assert peak < 5_000_000, "streaming lazy scanning stays bounded even when every empty line matches"
+
+
+def test_grep_hit_numbers_keep_their_original_indexes_in_dense_output():
+    lines = [""] * 10_002
+    lines[4_999] = "needle"
+    lines[10_000] = "needle"
+    out = call(stocked("\n".join(lines)), ref=REF, grep="needle")
+    assert out["matched_lines"] == [5_000, 10_001]
+
+
+def test_grep_uses_one_streaming_child(monkeypatch):
+    store = stocked("x\n" * 10_000)
+    real_popen = subprocess.Popen
+    popens = []
+
+    def counting_popen(*args, **kwargs):
+        proc = real_popen(*args, **kwargs)
+        popens.append(proc)
+        return proc
+
+    monkeypatch.setattr(subprocess, "Popen", counting_popen)
+    out = call(store, ref=REF, grep="x*")
+    assert out["matched_lines"] and len(popens) == 1
+
+
+def test_expand_first_line_of_dense_large_original_does_not_time_out():
+    text = "\n" * 20_000_000
+    store = OriginalStore(10, 21_000_000)
+    assert store.put(REF, text)
+    out = json.loads(expand(store, {"ref": REF, "end_line": 1}, grep_timeout=0.5))
+    assert out["returned_lines"] == [1, 1] and out["total_lines"] == 20_000_001
+
+
+def test_expand_deadline_bounds_dense_line_scanning_and_returns_promptly():
+    text = "\n" * 200_000 + "needle"
+    started = time.monotonic()
+    out = json.loads(expand(
+        stocked(text), {"ref": REF, "start_line": 199_999, "end_line": 200_001}, grep_timeout=0.01,
+    ))
+    elapsed = time.monotonic() - started
+    assert "timed out" in out["error"] and "needle" not in json.dumps(out)
+    assert elapsed < 1.0
+
+
+def test_expand_deadline_stops_and_reaps_the_grep_child(monkeypatch):
+    text = "\n" * 200_000 + "needle"
+    popens = []
+    real_popen = subprocess.Popen
+
+    def counting_popen(*args, **kwargs):
+        proc = real_popen(*args, **kwargs)
+        popens.append(proc)
+        return proc
+
+    threads = []
+    real_thread = threading.Thread
+
+    class SeenThread(real_thread):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            threads.append(self)
+
+    monkeypatch.setattr(subprocess, "Popen", counting_popen)
+    monkeypatch.setattr(threading, "Thread", SeenThread)
+    started = time.monotonic()
+    out = json.loads(expand(stocked(text), {"ref": REF, "grep": "x*"}, grep_timeout=0.2))
+    elapsed = time.monotonic() - started
+    assert "timed out" in out["error"] and elapsed < 0.2 + GREP_CLEANUP_ALLOWANCE + 0.15
+    assert popens and all(proc.poll() is not None for proc in popens)
+    assert len(threads) == 2 and all(not thread.is_alive() for thread in threads)
+
+
+def test_grep_timer_starts_after_the_lazy_scan_reaches_the_range():
+    def slowly_reaches_text():
+        time.sleep(0.1)
+        yield "needle"
+
+    hits, failure = _grep_hits(re.compile("needle|missing"), slowly_reaches_text(), 0.05)
+    assert (hits, failure) == ([0], "")
 
 
 # ---- expand: max_chars -------------------------------------------------------------------------
@@ -528,9 +637,10 @@ def test_the_scan_is_read_once_per_lookup_callable():
     assert db.calls == [], "nothing is read before the first lookup"
     assert lookup(ref) == text and lookup(ref) == text and lookup("00000000") is None
     assert lookup("00000000") is None
-    assert db.calls == [("sess-1", True, {"include_inactive": True, "include_ancestors": True})], (
-        "one read, with the compaction-archived and superseded rows and the compression lineage included"
-    )
+    assert db.calls == [("sess-1", True, {
+        "include_inactive": True, "include_ancestors": True,
+        "limit": ARCHIVE_PAGE_ROWS, "offset": 0, "latest": True,
+    })], "one paged read, with archived/superseded rows and compression lineage included"
 
 
 def test_the_scan_is_bounded_to_the_newest_rows():
@@ -543,6 +653,94 @@ def test_the_scan_is_bounded_to_the_newest_rows():
     assert lookup(oldest) is None, "the 5 oldest rows are beyond the scan bound"
     edge = 5
     assert lookup(make_ref(live(texts[edge], call_uid=f"t-{edge}", msg_uid=f"m-{edge}"), texts[edge])) == texts[edge]
+
+
+def test_exact_archive_hit_on_the_first_page_does_not_scan_later_pages():
+    text = "first page hit " * 20
+    row = db_row(text, call_uid="first-page", msg_uid="first-page")
+    ref = make_ref(live(text, call_uid="first-page", msg_uid="first-page"), text)
+
+    class PagedDB:
+        calls = 0
+
+        def get_messages(self, session_id, limit=None, offset=0, latest=False, **kwargs):
+            self.calls += 1
+            assert latest and limit == ARCHIVE_PAGE_ROWS
+            if offset:
+                raise AssertionError("a later page was read")
+            return [row] + [db_row("older", call_uid=f"x{i}", msg_uid=f"x{i}") for i in range(limit - 1)]
+
+    db = PagedDB()
+    assert session_lookup_factory(db, "s", make_ref)(ref) == text
+    assert db.calls == 1
+
+
+def test_paged_host_without_lineage_kwargs_still_recovers_an_archive_original():
+    text = "paged without lineage " * 20
+    row = db_row(text, call_uid="paged", msg_uid="paged")
+    ref = make_ref(live(text, call_uid="paged", msg_uid="paged"), text)
+
+    class PagedNoAncestorsDB:
+        def get_messages(self, session_id, include_inactive=False, include_compacted=False,
+                         limit=None, offset=0, latest=False):
+            assert latest and limit == ARCHIVE_PAGE_ROWS and include_compacted
+            return [row] if offset == 0 else []
+
+    assert session_lookup_factory(PagedNoAncestorsDB(), "s", make_ref)(ref) == text
+
+
+def test_archive_lookup_pages_obey_the_public_recovery_deadline():
+    class SlowPagedDB:
+        def get_messages(self, session_id, limit=None, offset=0, latest=False, **kwargs):
+            time.sleep(0.03)
+            if not latest or limit is None:
+                return []
+            return [db_row("row", call_uid=f"t-{offset}-{i}", msg_uid=f"m-{offset}-{i}") for i in range(limit)]
+
+    lookup = session_lookup_factory(SlowPagedDB(), "s", make_ref)
+    started = time.monotonic()
+    out = json.loads(expand(
+        OriginalStore(2, 10_000), {"ref": "a" * 16}, session_lookup=lookup, grep_timeout=0.05,
+    ))
+    elapsed = time.monotonic() - started
+    assert "timed out" in out["error"] and elapsed < 0.2
+
+
+def test_one_slow_archive_page_can_finish_before_the_cooperative_timeout_response():
+    class OneSlowPageDB:
+        def get_messages(self, session_id, limit=None, offset=0, latest=False, **kwargs):
+            time.sleep(0.06)
+            return [db_row("slow row", call_uid="slow", msg_uid="slow")]
+
+    lookup = session_lookup_factory(OneSlowPageDB(), "s", make_ref)
+    started = time.monotonic()
+    out = json.loads(expand(
+        OriginalStore(2, 10_000), {"ref": "a" * 16}, session_lookup=lookup, grep_timeout=0.01,
+    ))
+    elapsed = time.monotonic() - started
+    assert "timed out" in out["error"]
+    assert elapsed >= 0.05, "the current Hermes read is cooperative: the one slow page finishes before the timeout is reported"
+    assert elapsed < 0.2
+
+
+def test_archive_whole_read_fallback_is_explicitly_unavailable_when_deadline_cannot_be_honored():
+    class OldHostDB:
+        called = False
+
+        def get_messages(self, session_id):
+            self.called = True
+            time.sleep(0.03)
+            return []
+
+    db = OldHostDB()
+    lookup = session_lookup_factory(db, "s", make_ref)
+    started = time.monotonic()
+    out = json.loads(expand(
+        OriginalStore(2, 10_000), {"ref": "a" * 16}, session_lookup=lookup, grep_timeout=0.01,
+    ))
+    elapsed = time.monotonic() - started
+    assert "archive recovery is unavailable" in out["error"] and elapsed < 0.01
+    assert not db.called, "the unsupported synchronous whole read is not attempted"
 
 
 def test_the_lookup_never_raises():
@@ -1015,7 +1213,8 @@ def test_archived_reads_ask_for_superseded_rows_and_fall_back_for_older_hermes()
             return ["rows"]
 
     assert _archived_messages(Newest(), "s") == ["rows"]
-    assert calls == [dict(include_inactive=True, include_compacted=True, include_ancestors=True)]
+    assert calls == [dict(include_inactive=True, include_compacted=True, include_ancestors=True,
+                          limit=ARCHIVE_PAGE_ROWS, offset=0, latest=True)]
 
     calls.clear()
 
