@@ -8,8 +8,11 @@ from __future__ import annotations
 
 import copy
 import json
+import re
+import subprocess
 import threading
 import time
+import tracemalloc
 
 import pytest
 
@@ -20,13 +23,17 @@ from hermes_tameru_plugin.recovery import (
     MAX_GREP_CHARS,
     MAX_MAX_CHARS,
     MAX_SCAN_ROWS,
+    ARCHIVE_PAGE_ROWS,
+    GREP_CLEANUP_ALLOWANCE,
     OriginalStore,
     StoredOriginal,
     expand,
+    _grep_hits,
     session_lookup_factory,
 )
 from hermes_tameru_plugin.render import RenderStats, header_only, make_ref
-from engine_support import Chat, make_engine, use_archive_commit
+from engine_support import Chat, assert_wrapped_before_archive_pointer, make_engine, observe_prune_archives, use_archive_commit
+from persistence_support import RealSession
 from hermes_tameru_plugin.config import TameruSettings
 
 REF = "ab12cd34"
@@ -240,6 +247,18 @@ def test_expand_accepts_loose_ref_and_numeric_spellings():
     assert json.loads(expand(store, json.dumps({"ref": REF, "end_line": 1})))["content"] == "line 1\n"
 
 
+def test_expand_a_small_range_does_not_materialize_every_line():
+    store = stocked("\n" * 200_000)
+    tracemalloc.start()
+    try:
+        out = call(store, ref=REF, start_line=1, end_line=1, max_chars=100)
+        _current, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert out["total_lines"] == 200_001 and out["returned_lines"] == [1, 1]
+    assert peak < 100_000, "the answer is built lazily; splitting the original would cost megabytes even for one line"
+
+
 @pytest.mark.parametrize("pattern", ["(x|x)*y", "(x+)+y", "(?:x+)*y", "(\\w+\\s?)+$"])
 def test_grep_with_catastrophic_backtracking_is_refused_not_run(pattern):
     """``re`` cannot be interrupted: ``(x|x)*y`` on a 26-character line took 13 seconds."""
@@ -283,6 +302,97 @@ def test_grep_matches_the_text_of_a_line_not_its_break():
     store = stocked("alpha\r\nbeta\r\n")
     out = call(store, ref=REF, grep="^beta$")
     assert out["matched_lines"] == [2] and out["content"] == "beta\r\n"
+
+
+def test_grep_dense_output_is_scanned_without_materializing_it():
+    store = stocked("\n" * 100_000)
+    tracemalloc.start()
+    try:
+        out = call(store, ref=REF, grep="a*", max_chars=1000)
+        _current, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert out["matched_lines"] and out["truncated"] is True
+    assert peak < 5_000_000, "streaming lazy scanning stays bounded even when every empty line matches"
+
+
+def test_grep_hit_numbers_keep_their_original_indexes_in_dense_output():
+    lines = [""] * 10_002
+    lines[4_999] = "needle"
+    lines[10_000] = "needle"
+    out = call(stocked("\n".join(lines)), ref=REF, grep="needle")
+    assert out["matched_lines"] == [5_000, 10_001]
+
+
+def test_grep_uses_one_streaming_child(monkeypatch):
+    store = stocked("x\n" * 10_000)
+    real_popen = subprocess.Popen
+    popens = []
+
+    def counting_popen(*args, **kwargs):
+        proc = real_popen(*args, **kwargs)
+        popens.append(proc)
+        return proc
+
+    monkeypatch.setattr(subprocess, "Popen", counting_popen)
+    out = call(store, ref=REF, grep="x*")
+    assert out["matched_lines"] and len(popens) == 1
+
+
+def test_expand_first_line_of_dense_large_original_does_not_time_out():
+    text = "\n" * 20_000_000
+    store = OriginalStore(10, 21_000_000)
+    assert store.put(REF, text)
+    out = json.loads(expand(store, {"ref": REF, "end_line": 1}, grep_timeout=0.5))
+    assert out["returned_lines"] == [1, 1] and out["total_lines"] == 20_000_001
+
+
+def test_expand_deadline_bounds_dense_line_scanning_and_returns_promptly():
+    text = "\n" * 200_000 + "needle"
+    started = time.monotonic()
+    out = json.loads(expand(
+        stocked(text), {"ref": REF, "start_line": 199_999, "end_line": 200_001}, grep_timeout=0.01,
+    ))
+    elapsed = time.monotonic() - started
+    assert "timed out" in out["error"] and "needle" not in json.dumps(out)
+    assert elapsed < 1.0
+
+
+def test_expand_deadline_stops_and_reaps_the_grep_child(monkeypatch):
+    text = "\n" * 200_000 + "needle"
+    popens = []
+    real_popen = subprocess.Popen
+
+    def counting_popen(*args, **kwargs):
+        proc = real_popen(*args, **kwargs)
+        popens.append(proc)
+        return proc
+
+    threads = []
+    real_thread = threading.Thread
+
+    class SeenThread(real_thread):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            threads.append(self)
+
+    monkeypatch.setattr(subprocess, "Popen", counting_popen)
+    monkeypatch.setattr(threading, "Thread", SeenThread)
+    started = time.monotonic()
+    out = json.loads(expand(stocked(text), {"ref": REF, "grep": "x*"}, grep_timeout=0.2))
+    elapsed = time.monotonic() - started
+    assert "timed out" in out["error"] and elapsed < 0.2 + GREP_CLEANUP_ALLOWANCE + 0.15
+    assert popens and all(proc.poll() is not None for proc in popens)
+    assert len(threads) == 2 and all(not thread.is_alive() for thread in threads)
+
+
+def test_grep_timer_starts_after_the_lazy_scan_reaches_the_range():
+    def slowly_reaches_text():
+        time.sleep(0.1)
+        yield "needle"
+
+    hits, failure = _grep_hits(re.compile("needle|missing"), slowly_reaches_text(), 0.05)
+    assert (hits, failure) == ([0], "")
 
 
 # ---- expand: max_chars -------------------------------------------------------------------------
@@ -528,9 +638,10 @@ def test_the_scan_is_read_once_per_lookup_callable():
     assert db.calls == [], "nothing is read before the first lookup"
     assert lookup(ref) == text and lookup(ref) == text and lookup("00000000") is None
     assert lookup("00000000") is None
-    assert db.calls == [("sess-1", True, {"include_inactive": True, "include_ancestors": True})], (
-        "one read, with the compaction-archived and superseded rows and the compression lineage included"
-    )
+    assert db.calls == [("sess-1", True, {
+        "include_inactive": True, "include_ancestors": True,
+        "limit": ARCHIVE_PAGE_ROWS, "offset": 0, "latest": True,
+    })], "one paged read, with archived/superseded rows and compression lineage included"
 
 
 def test_the_scan_is_bounded_to_the_newest_rows():
@@ -543,6 +654,94 @@ def test_the_scan_is_bounded_to_the_newest_rows():
     assert lookup(oldest) is None, "the 5 oldest rows are beyond the scan bound"
     edge = 5
     assert lookup(make_ref(live(texts[edge], call_uid=f"t-{edge}", msg_uid=f"m-{edge}"), texts[edge])) == texts[edge]
+
+
+def test_exact_archive_hit_on_the_first_page_does_not_scan_later_pages():
+    text = "first page hit " * 20
+    row = db_row(text, call_uid="first-page", msg_uid="first-page")
+    ref = make_ref(live(text, call_uid="first-page", msg_uid="first-page"), text)
+
+    class PagedDB:
+        calls = 0
+
+        def get_messages(self, session_id, limit=None, offset=0, latest=False, **kwargs):
+            self.calls += 1
+            assert latest and limit == ARCHIVE_PAGE_ROWS
+            if offset:
+                raise AssertionError("a later page was read")
+            return [row] + [db_row("older", call_uid=f"x{i}", msg_uid=f"x{i}") for i in range(limit - 1)]
+
+    db = PagedDB()
+    assert session_lookup_factory(db, "s", make_ref)(ref) == text
+    assert db.calls == 1
+
+
+def test_paged_host_without_lineage_kwargs_still_recovers_an_archive_original():
+    text = "paged without lineage " * 20
+    row = db_row(text, call_uid="paged", msg_uid="paged")
+    ref = make_ref(live(text, call_uid="paged", msg_uid="paged"), text)
+
+    class PagedNoAncestorsDB:
+        def get_messages(self, session_id, include_inactive=False, include_compacted=False,
+                         limit=None, offset=0, latest=False):
+            assert latest and limit == ARCHIVE_PAGE_ROWS and include_compacted
+            return [row] if offset == 0 else []
+
+    assert session_lookup_factory(PagedNoAncestorsDB(), "s", make_ref)(ref) == text
+
+
+def test_archive_lookup_pages_obey_the_public_recovery_deadline():
+    class SlowPagedDB:
+        def get_messages(self, session_id, limit=None, offset=0, latest=False, **kwargs):
+            time.sleep(0.03)
+            if not latest or limit is None:
+                return []
+            return [db_row("row", call_uid=f"t-{offset}-{i}", msg_uid=f"m-{offset}-{i}") for i in range(limit)]
+
+    lookup = session_lookup_factory(SlowPagedDB(), "s", make_ref)
+    started = time.monotonic()
+    out = json.loads(expand(
+        OriginalStore(2, 10_000), {"ref": "a" * 16}, session_lookup=lookup, grep_timeout=0.05,
+    ))
+    elapsed = time.monotonic() - started
+    assert "timed out" in out["error"] and elapsed < 0.2
+
+
+def test_one_slow_archive_page_can_finish_before_the_cooperative_timeout_response():
+    class OneSlowPageDB:
+        def get_messages(self, session_id, limit=None, offset=0, latest=False, **kwargs):
+            time.sleep(0.06)
+            return [db_row("slow row", call_uid="slow", msg_uid="slow")]
+
+    lookup = session_lookup_factory(OneSlowPageDB(), "s", make_ref)
+    started = time.monotonic()
+    out = json.loads(expand(
+        OriginalStore(2, 10_000), {"ref": "a" * 16}, session_lookup=lookup, grep_timeout=0.01,
+    ))
+    elapsed = time.monotonic() - started
+    assert "timed out" in out["error"]
+    assert elapsed >= 0.05, "the current Hermes read is cooperative: the one slow page finishes before the timeout is reported"
+    assert elapsed < 0.2
+
+
+def test_archive_whole_read_fallback_is_explicitly_unavailable_when_deadline_cannot_be_honored():
+    class OldHostDB:
+        called = False
+
+        def get_messages(self, session_id):
+            self.called = True
+            time.sleep(0.03)
+            return []
+
+    db = OldHostDB()
+    lookup = session_lookup_factory(db, "s", make_ref)
+    started = time.monotonic()
+    out = json.loads(expand(
+        OriginalStore(2, 10_000), {"ref": "a" * 16}, session_lookup=lookup, grep_timeout=0.01,
+    ))
+    elapsed = time.monotonic() - started
+    assert "archive recovery is unavailable" in out["error"] and elapsed < 0.01
+    assert not db.called, "the unsupported synchronous whole read is not attempted"
 
 
 def test_the_lookup_never_raises():
@@ -590,9 +789,7 @@ def test_expand_recovers_a_pruned_original_through_the_lookup():
 # ---- the session-archive lookup (real SessionDB) -----------------------------------------------
 @pytest.fixture
 def session_db(tmp_path):
-    from hermes_state import SessionDB
-
-    db = SessionDB(tmp_path / "state.db")
+    db = RealSession(tmp_path / "state.db")
     db.create_session("sess-1", "cli")
     yield db
     db.close()
@@ -601,13 +798,13 @@ def session_db(tmp_path):
 def _flush_a_tool_turn(db, original: str) -> dict:
     """Persist ``user, assistant(tool call), tool`` and return the live tool message."""
     db.append_message("sess-1", "user", "run the job")
-    db.append_messages_batch("sess-1", [
+    db.append_rows("sess-1", [
         {"role": "assistant", "content": "", "tool_calls": [
             {"id": "call_1", "type": "function", "function": {"name": "terminal", "arguments": "{}"}},
         ]},
         {"role": "tool", "content": original, "tool_name": "terminal", "tool_call_id": "call_1"},
     ])
-    return db.get_messages_as_conversation("sess-1")[-1]
+    return db.conversation("sess-1")[-1]
 
 
 @pytest.mark.real_hermes
@@ -617,44 +814,51 @@ def test_a_real_session_db_hands_back_the_original_after_compaction(session_db):
     assert tool.get("_tool_call_uid") and tool.get("message_uid"), "Hermes stamps both identities"
     ref = make_ref(tool, original)
 
-    rows = session_db.get_messages("sess-1", include_compacted=True)
+    rows = session_db.wire_rows("sess-1", include_compacted=True)
     assert "tool_call_uid" in rows[-1] and "_tool_call_uid" not in rows[-1], "the column has no underscore"
 
     # Hermes commits the prune: the original row is archived, the rendered row becomes the live one.
-    conversation = session_db.get_messages_as_conversation("sess-1")
+    conversation = session_db.conversation("sess-1")
     pruned = header_only("[terminal] ran job -> exit 1", stats(), ref)
     conversation[-1] = {**conversation[-1], "content": pruned}
-    session_db.archive_and_compact(
-        "sess-1", conversation, watermark=session_db.get_active_message_watermark("sess-1"),
+    session_db.compact(
+        "sess-1", conversation, watermark=session_db.active_watermark("sess-1"),
     )
-    active = session_db.get_messages("sess-1")
+    active = session_db.wire_rows("sess-1")
     assert active[-1]["content"] == pruned, "the live history now holds the render"
 
-    lookup = session_lookup_factory(session_db, "sess-1", make_ref)
+    lookup = session_lookup_factory(session_db.reader, "sess-1", make_ref)
     assert lookup(ref) == original
     out = json.loads(expand(
         OriginalStore(10, 10**6), {"ref": ref, "start_line": 200}, session_lookup=lookup, session_id="sess-1",
     ))
     assert out["content"] == "row 200: FAILED hard" and out["total_lines"] == 200
-    assert session_lookup_factory(session_db, "sess-1", make_ref)("00000000") is None
-    assert session_lookup_factory(session_db, "another-session", make_ref)(ref) is None
+    assert session_lookup_factory(session_db.reader, "sess-1", make_ref)("00000000") is None
+    assert session_lookup_factory(session_db.reader, "another-session", make_ref)(ref) is None
+
+    # Bind only the host-generation reader: native persistence on current Hermes, legacy SessionDB on the pin.
+    from hermes_tameru_plugin.engine import READ_ORIGINAL_TOOL_NAME
+    engine = make_engine()
+    session_db.bind(engine, "sess-1", native_only=True)
+    assert engine._session_db is session_db.reader
+    engine._store.clear()
+    recovered = json.loads(engine.handle_tool_call(READ_ORIGINAL_TOOL_NAME, {"ref": ref}))
+    assert recovered["content"] == original
 
 
 @pytest.mark.real_hermes
 def test_a_reopened_session_db_still_resolves_the_ref(tmp_path):
-    from hermes_state import SessionDB
-
-    path = tmp_path / "resume.db"
-    db = SessionDB(path)
+    path = tmp_path / "state.db"
+    db = RealSession(path)
     db.create_session("sess-1", "cli")
     original = "resume me " * 50
     tool = _flush_a_tool_turn(db, original)
     ref = make_ref(tool, original)
     db.close()
 
-    reopened = SessionDB(path)               # a new process: no store, same archive
+    reopened = RealSession(path)               # a new process: no store, same archive
     try:
-        assert session_lookup_factory(reopened, "sess-1", make_ref)(ref) == original
+        assert session_lookup_factory(reopened.reader, "sess-1", make_ref)(ref) == original
     finally:
         reopened.close()
 
@@ -718,7 +922,6 @@ class TestDeferredExternalProvenance:
     @pytest.mark.parametrize("underlying", ["mcp_example", "browser_extract"])
     def test_deferred_external_row_is_wrapped_and_not_scanned(self, underlying):
         from agent.tool_dispatch_helpers import make_tool_result_message
-        from hermes_tameru_plugin.hermes_compat import wrapped_intact
         from hermes_tameru_plugin.render import parse_header
         settings = TameruSettings(
             store_max_entries=1, small_window_threshold_tokens=0, policy_mode="legacy",
@@ -735,7 +938,8 @@ class TestDeferredExternalProvenance:
             indices.append(idx)
         messages = chat.finish()
         before = copy.deepcopy(messages)
-        pruned, count = engine.prune_tool_results_only(messages, 10**6)
+        with observe_prune_archives() as host_archives:
+            pruned, count = engine.prune_tool_results_only(messages, 10**6)
         assert pruned is not messages and count > 0
         rows = [pruned[i] for i in indices]
         own_refs = []
@@ -743,7 +947,7 @@ class TestDeferredExternalProvenance:
             header = parse_header(row["content"])
             assert header is not None and header["rung"] == "errors"
             body = row["content"].split("\n", 1)[1]
-            assert wrapped_intact(body), "the kept body must be one intact untrusted block"
+            assert_wrapped_before_archive_pointer(body, host_archives)
             assert tag in body
             own_refs.append(header["ref"])
         assert engine._store.peek(own_refs[0]) is None
@@ -760,7 +964,6 @@ class TestArchiveLookupAfterEviction:
 
     @pytest.mark.parametrize("marker", ["v1", "legacy"])
     def test_copied_row_resolves_by_own_ref_after_cold_restart(self, tmp_path, marker, monkeypatch):
-        from hermes_state import SessionDB
         from hermes_tameru_plugin.engine import READ_ORIGINAL_TOOL_NAME
         from hermes_tameru_plugin.render import classify_render, parse_header
         foreign = make_ref({"role": "tool"}, "unrelated victim bytes")
@@ -771,7 +974,7 @@ class TestArchiveLookupAfterEviction:
             raw = "legacy raw\n[…]\n" + "ordinary payload line\n" * 100
         assert classify_render(raw) == marker, "fixture must exercise the recognized shape"
 
-        db = SessionDB(tmp_path / "state.db")
+        db = RealSession(tmp_path / "state.db")
         try:
             db.create_session("sess-1", "cli")
             chat = Chat("run the job")
@@ -781,18 +984,18 @@ class TestArchiveLookupAfterEviction:
             # Ensure a real commit also when the legacy row is conservatively retained.
             chat.tool("other_fixture_reader", {}, "independent ordinary payload\n" * 200)
             messages = chat.finish()
-            db.append_messages_batch(
+            db.append_rows(
                 "sess-1", [m for m in messages if m["role"] != "system"])
             original_row = next(
-                m for m in db.get_messages("sess-1")
+                m for m in db.wire_rows("sess-1")
                 if m.get("role") == "tool" and m.get("tool_call_id") == tool_call_id)
-            live = db.get_messages_as_conversation("sess-1")
+            live = db.conversation("sess-1")
             stamped = next(m for m in live if m.get("role") == "tool"
                            and m.get("tool_call_id") == tool_call_id)
             assert stamped["content"] == raw
             before = copy.deepcopy(live)
             engine = make_engine()
-            engine.bind_session_state(db, "sess-1")
+            db.bind(engine, "sess-1")
             use_archive_commit(monkeypatch, engine)   # this test is about the archive-and-compact commit path
             pruned, count = engine.prune_tool_results_only(live, 10**6)
             assert count > 0 and pruned is not live
@@ -809,8 +1012,8 @@ class TestArchiveLookupAfterEviction:
             assert own_ref == make_ref(stamped, raw)
             assert live == before, "caller messages must be unchanged"
 
-            active = db.get_messages("sess-1")
-            archived = db.get_messages("sess-1", include_compacted=True)
+            active = db.wire_rows("sess-1")
+            archived = db.wire_rows("sess-1", include_compacted=True)
             assert original_row["id"] not in {row["id"] for row in active}
             if marker == "v1":
                 assert any(row["id"] == original_row["id"] and row["content"] == raw for row in archived)
@@ -821,10 +1024,10 @@ class TestArchiveLookupAfterEviction:
             engine._store.clear()
         finally:
             db.close()
-        db2 = SessionDB(tmp_path / "state.db")
+        db2 = RealSession(tmp_path / "state.db")
         try:
             fresh = make_engine()
-            fresh.bind_session_state(db2, "sess-1")
+            db2.bind(fresh, "sess-1")
             out = json.loads(fresh.handle_tool_call(READ_ORIGINAL_TOOL_NAME, {"ref": own_ref}))
             assert out["content"] == raw
             assert out["truncated"] is False
@@ -849,18 +1052,17 @@ class TestStaleReadRejection:
         import json as _json
         import threading
         from concurrent.futures import ThreadPoolExecutor
-        from hermes_state import SessionDB
         from hermes_tameru_plugin.engine import EXPAND_TOOL_NAME, READ_ORIGINAL_TOOL_NAME
         name = READ_ORIGINAL_TOOL_NAME if tool_name == "read" else EXPAND_TOOL_NAME
         engine = make_engine()
-        engine.bind_session_state(session_db, "sess-1")
+        session_db.bind(engine, "sess-1", native_only=True)
         raw = "seed original\n" + "payload line\n" * 20
         tool_row = _flush_a_tool_turn(session_db, raw)
         ref = make_ref(tool_row, raw)
         old_store = engine._store
         entered = threading.Event()
         release = threading.Event()
-        real_get = session_db.get_messages
+        real_get = session_db.reader.get_messages
 
         def paused(*a, **k):
             rows = real_get(*a, **k)
@@ -868,25 +1070,28 @@ class TestStaleReadRejection:
             assert release.wait(10), "reader was not released"
             return rows
 
-        session_db.get_messages = paused
+        session_db.reader.get_messages = paused
         db2 = None
         executor = ThreadPoolExecutor(max_workers=1)
         try:
             future = executor.submit(engine.handle_tool_call, name, {"ref": ref})
             assert entered.wait(10), "reader never reached the archive lookup"
             if transition == "rebind":
-                db2 = SessionDB(tmp_path / "other.db")
+                (tmp_path / "other").mkdir(exist_ok=True)
+                db2 = RealSession(tmp_path / "other" / "state.db")
                 db2.create_session("sess-2", "cli")
-                engine.bind_session_state(db2, "sess-2")
+                db2.bind(engine, "sess-2", native_only=True)
             elif transition == "same_id_db":
-                db2 = SessionDB(tmp_path / "other.db")
+                (tmp_path / "other").mkdir(exist_ok=True)
+                db2 = RealSession(tmp_path / "other" / "state.db")
                 db2.create_session("sess-1", "cli")
-                engine.bind_session_state(db2, "sess-1")
+                db2.bind(engine, "sess-1", native_only=True)
             elif transition == "rotation_other_db":
-                db2 = SessionDB(tmp_path / "other.db")
+                (tmp_path / "other").mkdir(exist_ok=True)
+                db2 = RealSession(tmp_path / "other" / "state.db")
                 db2.create_session("sess-2", "cli")
-                engine.on_session_start("sess-2", session_db=db2,
-                                        boundary_reason="compression",
+                engine.on_session_start("sess-2", session_db=db2.reader,
+                                        persistence=db2.persistence, boundary_reason="compression",
                                         old_session_id="sess-1")
             elif transition == "detach_db":
                 engine.bind_session_state(None, "sess-1")
@@ -906,7 +1111,7 @@ class TestStaleReadRejection:
                 assert "error" in still
         finally:
             release.set()
-            session_db.get_messages = real_get
+            session_db.reader.get_messages = real_get
             executor.shutdown(wait=True)
             if db2 is not None:
                 db2.close()
@@ -1015,7 +1220,8 @@ def test_archived_reads_ask_for_superseded_rows_and_fall_back_for_older_hermes()
             return ["rows"]
 
     assert _archived_messages(Newest(), "s") == ["rows"]
-    assert calls == [dict(include_inactive=True, include_compacted=True, include_ancestors=True)]
+    assert calls == [dict(include_inactive=True, include_compacted=True, include_ancestors=True,
+                          limit=ARCHIVE_PAGE_ROWS, offset=0, latest=True)]
 
     calls.clear()
 
