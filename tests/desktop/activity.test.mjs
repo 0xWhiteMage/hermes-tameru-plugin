@@ -360,8 +360,16 @@ test('visibleText keeps layout and escapes controls in mounted pre', async () =>
   const { sdk, calls } = makeSdk()
   const { dom } = await boot(sdk, calls, snapshotPayload('sid'))
   await viewRow(dom, 0)
-  resolve(calls.at(-1), originalPayload('sid', ref(0), 'line1\n\tline2\u0007‮日本語𠮷')); await flush()
-  assert.equal(doc(dom).querySelector('pre').textContent, 'line1\n\tline2\\u0007\\u202e日本語𠮷')
+  resolve(calls.at(-1), originalPayload('sid', ref(0), 'line1\n\tline2\u0007\r‮日本語𠮷\ud800')); await flush()
+  assert.equal(doc(dom).querySelector('pre').textContent, 'line1\n\tline2⟦U+0007⟧⟦U+000D⟧⟦U+202E⟧日本語𠮷⟦U+D800⟧')
+})
+
+test('visibleText makes zero-width characters visible without breaking emoji or keycaps', async () => {
+  const { sdk, calls } = makeSdk()
+  const { dom } = await boot(sdk, calls, snapshotPayload('sid'))
+  await viewRow(dom, 0)
+  resolve(calls.at(-1), originalPayload('sid', ref(0), 'zero\u200bwidth ⟦U+200B⟧ 👨‍👩‍👧 key1️⃣')); await flush()
+  assert.equal(doc(dom).querySelector('pre').textContent, 'zero⟦U+200B⟧width ⟦U+27E6⟧U+200B⟧ 👨‍👩‍👧 key1️⃣')
 })
 
 test('an old view failure cannot clear the newer loading state', async () => {
@@ -527,7 +535,7 @@ test('tuning steps and your own lean-mode changes sit in the same table as one-l
   assert.deepEqual(rows[0].slice(1).filter(Boolean), ['You turned Tameru on again', 'On'])
   assert.deepEqual(rows[1].slice(1).filter(Boolean), ['You set Tameru to Off — no changes until you turn it on', 'Off'])
   assert.deepEqual(rows[2].slice(1).filter(Boolean), ['You set the strength to Less', 'Strength'])
-  assert.deepEqual(rows[3].slice(1).filter(Boolean), ['bell\\u0007 reason', 'Tuned'])
+  assert.deepEqual(rows[3].slice(1).filter(Boolean), ['bell⟦U+0007⟧ reason', 'Tuned'])
 })
 
 test('every row spans exactly the header columns, so a note row cannot push the table wider', async () => {
@@ -982,7 +990,7 @@ test('an older Tameru without line flags still shows the original and offers onl
 test('control characters and bidi marks in a quoted line are escaped before they reach the message box', async () => {
   const { dom, host } = await openKept({}, ['ok', 'bad\u0007\u202e line'], [1])
   click(barButton(dom, 'Add')); await flush()
-  assert.match(host.__inserted[0].text, /bad\\u0007\\u202e line/)
+  assert.match(host.__inserted[0].text, /bad⟦U\+0007⟧⟦U\+202E⟧ line/)
   assert.doesNotMatch(host.__inserted[0].text, /[\u0007\u202e]/)
 })
 

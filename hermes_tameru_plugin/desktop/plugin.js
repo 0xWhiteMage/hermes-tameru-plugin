@@ -17,17 +17,23 @@ const selectedLinesLabel = (indexes, firstLine, dash = '–') => {
 }
 // User-facing character counts count Unicode code points: `.length` counts an astral character as two UTF-16 units.
 const characterCount = text => Array.from(String(text)).length
-const visibleText = text => {
-  let out = ''
-  for (const ch of String(text)) {
-    const cp = ch.codePointAt(0)
-    out += ((cp < 0x20 && cp !== 0x09 && cp !== 0x0a) || cp === 0x7f || (cp >= 0x80 && cp < 0xa0) || (cp >= 0x202a && cp <= 0x202e)
-      || (cp >= 0x2066 && cp <= 0x2069) || (cp >= 0xd800 && cp <= 0xdfff))
-      ? '\\u' + cp.toString(16).padStart(4, '0') : ch
-
-  }
-  return out
-}
+// Hidden characters are shown as ⟦U+XXXX⟧, so what the user sees matches what would be quoted. Legitimate joiners and
+// variation selectors stay inside emoji, keycaps and non-Latin words; the literal opening mark is escaped so shown text cannot be forged.
+const VS = '[\\ufe0e\\ufe0f]'
+const WORD = '(?:(?![\\p{Script=Latin}\\p{Script=Greek}\\p{Script=Cyrillic}\\p{Script=Inherited}\\p{Script=Common}])[\\p{L}\\p{M}])'
+const EMOJI = '[\\p{Extended_Pictographic}\\p{Emoji_Modifier}]'
+const HIDDEN = [
+  '(?![\\u200c\\u200d\\ufe0e\\ufe0f])\\p{Default_Ignorable_Code_Point}',
+  '[\\u0080-\\u009f]',
+  `(?<!\\p{Emoji})${VS}|(?<=[#*0-9])${VS}(?!\\u20e3)`,
+  `(?<!${WORD})\\u200c|\\u200c(?!${WORD})`,
+  `\\u200d(?!(?<=${EMOJI}${VS}?\\u200d)${EMOJI}|(?<=${WORD}\\u200d)${WORD})`,
+].join('|')
+const SHOWN_OPEN = '⟦'
+const shownChar = ch => `${SHOWN_OPEN}U+${ch.codePointAt(0).toString(16).toUpperCase().padStart(4, '0')}⟧`
+const HIDDEN_OR_SHOWN = new RegExp(`${HIDDEN}|${SHOWN_OPEN}`, 'gu')
+const CONTROLS = new RegExp("[\\u0000-\\u0008\\u000b-\\u001f\\u007f]|(?<![\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]|[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])", "gu")
+const visibleText = text => String(text).replace(HIDDEN_OR_SHOWN, shownChar).replace(CONTROLS, shownChar)
 // A code fence one backtick longer than any run inside the text, so quoted output can never close its own fence
 // and put instructions outside it in the user's message.
 const fenceFor = text => '`'.repeat(Math.max(2, ...(String(text).match(/`+/g) || []).map(run => run.length)) + 1)
