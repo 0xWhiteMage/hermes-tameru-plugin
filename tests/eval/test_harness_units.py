@@ -312,6 +312,54 @@ def test_fake_summarizer_without_any_user_turn_uses_the_sentinel():
     )
 
 
+def test_fake_summarizer_reads_the_user_source_message_of_a_split_prompt():
+    s = FakeSummarizer()
+    out = s(messages=[
+        {"role": "system", "content": "summary instructions without turn records"},
+        {"role": "user", "content": _fresh_prompt(["[USER]: split prompt", "[ASSISTANT]: answer"])},
+    ])
+    assert s.unparsed == 0
+    text = out["choices"][0]["message"]["content"]
+    assert text.startswith("## Historical Task Snapshot\nsplit prompt\n")
+    assert "[ASSISTANT]: answer" in text
+
+
+def test_fake_summarizer_reads_current_hermes_typed_turns():
+    pointer = "[The turns to summarize are the messages above this one, in their original roles.]"
+    s = FakeSummarizer()
+    out = s(messages=[
+        {"role": "system", "content": "summary instructions"},
+        {"role": "user", "content": "[Start of the recorded conversation to summarize.]"},
+        {"role": "user", "content": "typed user question"},
+        {"role": "assistant", "content": "typed answer", "tool_calls": [{
+            "id": "call_1", "type": "function", "function": {"name": "terminal", "arguments": "{}"},
+        }]},
+        {"role": "tool", "tool_call_id": "call_1", "content": "typed result"},
+        {"role": "user", "content": "TURNS TO SUMMARIZE:\n" + pointer},
+    ])
+    assert s.unparsed == 0
+    text = out["choices"][0]["message"]["content"]
+    assert text.startswith("## Historical Task Snapshot\ntyped user question\n")
+    assert "[TOOL RESULT call_1]: typed result" in text
+    assert "terminal({})" in text
+
+
+def test_fake_summarizer_carries_previous_actions_from_typed_iterative_input():
+    pointer = "[The turns to summarize are the messages above this one, in their original roles.]"
+    previous = "## Historical Task Snapshot\nold task\n\n## Completed Actions\n1. old action\n"
+    control = "PREVIOUS SUMMARY:\n" + previous + "\n\nNEW TURNS TO INCORPORATE:\n" + pointer
+    s = FakeSummarizer()
+    out = s(messages=[
+        {"role": "system", "content": "summary instructions"},
+        {"role": "assistant", "content": "new action"},
+        {"role": "user", "content": control},
+    ])
+    text = out["choices"][0]["message"]["content"]
+    assert s.unparsed == 0
+    assert "old action" in text and "new action" in text
+    assert text.startswith("## Historical Task Snapshot\nold task\n")
+
+
 # ---- the Hermes gate placement ----------------------------------------------------------------
 def test_prune_runs_only_on_requests_that_follow_tool_results():
     """turn_preflight.run_preflight_compression (turn start): compress gate only. compress_after_tool_results: + prune."""

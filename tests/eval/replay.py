@@ -269,8 +269,68 @@ class FakeSummarizer:
         body = body[: end.start()] if end else body
         return _RECORD_SPLIT_RE.split(body), prev_actions, prev_task
 
+    @staticmethod
+    def _typed_record(message: dict) -> str | None:
+        """One typed host message in the flattened record shape the deterministic summaries consume."""
+        content = message.get("content") or ""
+        if not isinstance(content, str):
+            content = "\n".join(
+                part.get("text", "") if isinstance(part, dict) else str(part)
+                for part in content if isinstance(part, (dict, str))
+            )
+        if content in {
+            "[Start of the recorded conversation to summarize.]",
+            "[End of the recorded conversation to summarize.]",
+        }:
+            return None
+        role = message.get("role", "unknown")
+        if role == "assistant" and message.get("tool_calls"):
+            calls = []
+            for index, call in enumerate(message["tool_calls"]):
+                if isinstance(call, dict):
+                    function = call.get("function") or {}
+                    name = function.get("name") or "?"
+                    arguments = function.get("arguments") or ""
+                else:
+                    function = getattr(call, "function", None)
+                    name = getattr(function, "name", "?") if function else "?"
+                    arguments = getattr(function, "arguments", "") if function else ""
+                calls.append(f"  {name}({arguments})")
+            content += "\n[Tool calls:\n" + "\n".join(calls) + "\n]"
+        if role == "tool":
+            return f"[TOOL RESULT {message.get('tool_call_id', '')}]: {content}"
+        return f"[{str(role).upper()}]: {content}"
+
+    @classmethod
+    def _source_prompt(cls, messages: list[dict]) -> str:
+        """Flatten current Hermes' role-typed summary input; pass flattened legacy input through.
+
+        Current Hermes sends the turns as real OpenAI messages and puts only the previous-summary /
+        typed-input envelope in the final user message. The deterministic summarizers still consume
+        the older record format, so the harness performs that serialization explicitly for both host
+        generations.
+        """
+        typed_pointer = "[The turns to summarize are the messages above this one, in their original roles."
+        control_index = next(
+            (index for index in range(len(messages) - 1, -1, -1)
+             if messages[index].get("role") == "user" and typed_pointer in (messages[index].get("content") or "")),
+            None,
+        )
+        if control_index is None:
+            user_parts = [message["content"] for message in messages if message.get("role") == "user"]
+            return "\n\n".join(user_parts) if user_parts else messages[0]["content"]
+
+        records = [record for message in messages[1:control_index] if (record := cls._typed_record(message)) is not None]
+        control = messages[control_index].get("content") or ""
+        body = "\n\n".join(records)
+        previous = re.search(r"PREVIOUS SUMMARY:\n(.*?)\n\nNEW TURNS TO INCORPORATE:\n", control, re.DOTALL)
+        if previous:
+            return f"PREVIOUS SUMMARY:\n{previous.group(1)}\n\nNEW TURNS TO INCORPORATE:\n{body}"
+        return f"TURNS TO SUMMARIZE:\n{body}"
+
     def __call__(self, **kwargs: Any) -> dict:
-        prompt = kwargs["messages"][0]["content"]
+        messages = kwargs["messages"]
+        prompt = self._source_prompt(messages)
         self.calls += 1
         self.prompt_chars += len(prompt)
         self.input_chars += sum(len(_wire(message)) + 1 for message in kwargs["messages"])
