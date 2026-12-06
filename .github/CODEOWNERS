@@ -1,0 +1,14 @@
+# Every change is reviewed by a maintainer. The paths below define the plugin's contract surfaces —
+# the host pin, the version metadata, the vendor parity check and the CI itself — so a change to any
+# of them is always a maintainer's decision.
+*                                     @0xWhiteMage
+/.github/                             @0xWhiteMage
+/HERMES_PIN                           @0xWhiteMage
+/pyproject.toml                       @0xWhiteMage
+/hermes_tameru_plugin/plugin.yaml     @0xWhiteMage
+/hermes_tameru_plugin/tameru/         @0xWhiteMage
+/scripts/check_vendored.py            @0xWhiteMage
+/CONTRIBUTING.md                      @0xWhiteMage
+/SECURITY.md                          @0xWhiteMage
+/LICENSE                              @0xWhiteMage
+/NOTICE                               @0xWhiteMage

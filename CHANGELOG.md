@@ -6,6 +6,7 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **Governance and packaging baseline.** `CODEOWNERS`, issue and pull-request templates, `.editorconfig`, an `AGENTS.md` contributor bootstrap and [docs/compatibility.md](docs/compatibility.md) — the recorded contract covering the independent plugin version line, the `VENDORED_FROM` engine pin, the `HERMES_PIN` host pin, the Python floor and the pinned CI build/test tools (uv, build, the Pillow override and the Desktop-panel packages are now version-pinned or documented).
 - **Read-only disaster handoff export.** `/tameru handoff [SESSION_ID]` opens the session database read-only and writes a fresh local export (`handoff.md`, `digest.txt`, `manifest.json`) for sessions that died or grew past the model window. The handoff carries full user messages in posted order, compaction summaries, the artifact trail, tool-call pairing gaps and an adaptively bounded recent tail; the digest covers every row without loading it into chat. Credential-shaped material is redacted. The same exporter is available as `python -m hermes_tameru_plugin.handoff STATE_DB SESSION_ID --out DIR`.
 - **Shadow posture evaluation.** `tests/eval/shadow_select.py` replays adaptive and fixed posture candidates as isolated end-to-end branches and writes conservative per-scenario/window recommendations. It is evidence-only in this stage: production policy is unchanged and no recommendation is applied automatically.
 
