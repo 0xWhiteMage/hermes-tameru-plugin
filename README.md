@@ -142,6 +142,7 @@ Measured behaviour and the full knob list: [CHANGELOG.md](CHANGELOG.md) · [docs
 |---|---|
 | Every setting and its default | [the settings table](#settings) |
 | Version history + replay numbers | [CHANGELOG.md](CHANGELOG.md) |
+| Which Hermes / engine / Python / tools this works with | [docs/compatibility.md](docs/compatibility.md) |
 | What the shared plugin bar looks like | [engine PLUGIN-UI spec](https://github.com/0xWhiteMage/tameru-compaction-system/blob/v1.10.0/docs/PLUGIN-UI.md) |
 | The engine itself | [tameru-compaction-system](https://github.com/0xWhiteMage/tameru-compaction-system) |
 | The DeepSeek Harness sibling | [dsh-tameru-plugin](https://github.com/0xWhiteMage/dsh-tameru-plugin) |
