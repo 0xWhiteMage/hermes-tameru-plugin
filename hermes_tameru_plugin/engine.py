@@ -1079,7 +1079,7 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
                 # Per line of this page: 1 = Tameru kept it, 0 = left out. Blank lines count as kept (nothing to recover).
                 result["first_line"] = text.count("\n", 0, offset) + 1
                 result["kept_flags"] = [1 if not line.strip() or line_key(line) in change.kept else 0
-                                        for line in page.split("\n")][:5000]
+                                        for line in page.split("\n")]
                 result["tool"] = change.tool
             return result
 
