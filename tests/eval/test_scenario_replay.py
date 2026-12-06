@@ -159,6 +159,7 @@ def test_equal_gates_twin_runs_the_same_prune_gates_as_stock(scenario):
 
 
 # ---- exact comparison with the saved baselines --------------------------------------------------------------
+@pytest.mark.pinned_baseline
 @pytest.mark.parametrize("name", engines.BASELINE_ENGINES)
 @pytest.mark.parametrize("scenario", SCENARIOS)
 def test_matches_saved_baseline(scenario, name):

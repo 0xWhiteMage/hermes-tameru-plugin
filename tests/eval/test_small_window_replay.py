@@ -148,6 +148,7 @@ def test_hermes_as_shipped_compacts_on_a_small_window(scenario):
 
 
 # ---- exact comparison with the saved baselines ---------------------------------------------------------------------
+@pytest.mark.pinned_baseline
 @pytest.mark.parametrize("name", ENGINES)
 @pytest.mark.parametrize("scenario", SCENARIOS)
 def test_matches_saved_baseline(scenario, name):

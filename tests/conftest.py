@@ -22,6 +22,7 @@ import itertools
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -87,16 +88,43 @@ def pytest_configure(config):
     config.addinivalue_line("markers", "real_hermes: needs a real Hermes checkout (HERMES_REPO_ROOT); skipped otherwise")
     config.addinivalue_line("markers", "stub_only: only meaningful against tests/hermes_stub; skipped on real Hermes")
     config.addinivalue_line("markers", "perf: scaling/performance assertion; CI runs the suite with -m 'not perf'")
+    config.addinivalue_line("markers", "pinned_baseline: exact replay comparison recorded on HERMES_PIN")
+
+
+def _hermes_checkout_revision(root: Path) -> str | None:
+    """HEAD of a real Hermes git checkout, or None for source archives/non-git trees."""
+    try:
+        return subprocess.check_output(
+            ["git", "-C", str(root), "rev-parse", "HEAD"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+        ).strip()
+    except (OSError, subprocess.CalledProcessError):
+        return None
+
+
+def _eval_checkout_is_pinned() -> bool:
+    """The evaluation baselines are exact measurements of the pinned Hermes generation."""
+    if not REAL_HERMES or HERMES_REPO_ROOT is None:
+        return False
+    pin = (REPO_ROOT / "HERMES_PIN").read_text(encoding="utf-8").strip()
+    return _hermes_checkout_revision(HERMES_REPO_ROOT) == pin
 
 
 def pytest_collection_modifyitems(config, items):
     skip_real = pytest.mark.skip(reason="needs real Hermes (set HERMES_REPO_ROOT)")
     skip_stub = pytest.mark.skip(reason="stub-only test; real Hermes is active")
+    skip_unpinned_eval = pytest.mark.skip(
+        reason="evaluation baselines are recorded on HERMES_PIN; use the pinned Hermes checkout"
+    )
+    pinned_eval = _eval_checkout_is_pinned()
     for item in items:
         if "real_hermes" in item.keywords and not REAL_HERMES:
             item.add_marker(skip_real)
         if "stub_only" in item.keywords and REAL_HERMES:
             item.add_marker(skip_stub)
+        if REAL_HERMES and not pinned_eval and "pinned_baseline" in item.keywords:
+            item.add_marker(skip_unpinned_eval)
 
 
 # ---- fixtures -------------------------------------------------------------------------------
