@@ -99,7 +99,7 @@ class RecordingDB:
     def archive_and_compact(self, session_id, messages, **kwargs):
         return None
 
-    def get_messages(self, session_id, include_compacted=False):
+    def get_messages(self, session_id, include_compacted=False, limit=None, offset=0, latest=False, **kwargs):
         self.asked.append((session_id, include_compacted))
         return []
 
@@ -260,8 +260,15 @@ class ReadOnlySessionDB:
     def __init__(self, rows: list[dict]) -> None:
         self.rows = rows
 
-    def get_messages(self, session_id, include_inactive=False, include_compacted=False, include_ancestors=False):
-        return list(self.rows) if include_compacted or include_inactive else []
+    def get_messages(self, session_id, include_inactive=False, include_compacted=False, include_ancestors=False,
+                     limit=None, offset=0, latest=False):
+        rows = list(self.rows) if include_compacted or include_inactive else []
+        if limit is None:
+            return rows
+        if latest:
+            end = len(rows) - offset
+            return rows[max(0, end - limit):end] if end > 0 else []
+        return rows[offset:offset + limit]
 
 
 def _later_turn_over_a_read_only_archive(content: str):
