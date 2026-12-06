@@ -34,10 +34,172 @@ _SESSION_FIELDS = (
     "parent_session_id", "profile_name", "archived", "hidden",
 )
 _SAFE_FILE = re.compile(r"[^A-Za-z0-9_.-]+")
-_CREDENTIAL_ASSIGNMENT = re.compile(
-    r"(?i)\b([a-z0-9_]*(?:api[_-]?key|token|secret|password|passwd|private[_-]?key))"
-    r"(\s*[:=]\s*)([\"']?)[^\s\"']{6,}\3"
+
+
+def _quote_split_word(word: str) -> str:
+    """Regex spelling that also matches shell-split quoting inside ``word``."""
+    return "".join(re.escape(char) + r"\\?[\"']?" for char in word[:-1]) + re.escape(word[-1])
+
+
+_CREDENTIAL_WORD_PATTERN = "|".join(
+    _quote_split_word(word)
+    for word in (
+        "apikey", "api_key", "api-key", "token", "secret", "passphrase",
+        "password", "passwd", "privatekey", "private_key", "private-key",
+    )
 )
+_CREDENTIAL_KEY_PATTERN = r"([a-z0-9_]*(?:" + _CREDENTIAL_WORD_PATTERN + r")[a-z0-9_]*)"
+_CREDENTIAL_ASSIGNMENT = re.compile(
+    r"(?i)\b" + _CREDENTIAL_KEY_PATTERN
+    + r"((?:(?:\\?[\"']){2})*(?:\\?[\"'])?\s*[:=]\s*)([\"']?)[^\s\"']{6,}\3"
+)
+_QUOTED_CREDENTIAL_START = re.compile(
+    r"(?i)\b" + _CREDENTIAL_KEY_PATTERN
+    + r"((?:(?:\\?[\"']){2})*(?:\\?[\"'])?\s*[:=]\s*)(\\?[\"'])"
+)
+_QUOTED_CREDENTIAL_SCAN_CHARS = 16_384
+_USAGE_METRIC_KEYS = {
+    "token_count", "input_tokens", "output_tokens", "total_tokens", "cache_read_tokens",
+    "cache_write_tokens", "prompt_tokens", "completion_tokens", "max_tokens", "token_limit", "token_limits",
+}
+
+
+def _usage_metric_key(key: str) -> bool:
+    normalized = re.sub(r"[\\\"']", "", key).casefold()
+    return normalized in _USAGE_METRIC_KEYS
+
+
+_USAGE_NUMBER = re.compile(r"-?(?:[0-9][0-9_]*(?:\.[0-9][0-9_]*)?|\.[0-9][0-9_]*)(?:[eE][+-]?[0-9]+)?")
+
+
+def _usage_number_length(match: re.Match[str]) -> int | None:
+    """Length of the numeric prefix when this is an explicitly recognized typed usage field."""
+    if not _usage_metric_key(match.group(1)) or match.group(3):
+        return None
+    value = match.group(0)[len(match.group(1) + match.group(2)):]
+    number = _USAGE_NUMBER.match(value)
+    if number is None:
+        return None
+    end = number.end()
+    return end if end == len(value) or value[end] in ",}];" else None
+
+
+_USAGE_ASSIGNMENT = re.compile(
+    r"(?i)\b(" + "|".join(_quote_split_word(key) for key in sorted(_USAGE_METRIC_KEYS, key=len, reverse=True))
+    + r")((?:(?:\\?[\"']){2})*(?:\\?[\"'])?\s*[:=]\s*)(" + _USAGE_NUMBER.pattern + r")(?=[,}\];\s]|$)"
+)
+
+
+def _marker_base(kind: str, text: str) -> int:
+    """First numeric marker namespace above every literal ``Tameru<kind><digits>`` already in the text.
+
+    One linear scan keeps restoration exact even when the source itself contains marker-looking prose;
+    digit strings too long to be one of this text's generated indexes cannot collide and are not converted.
+    """
+    highest = -1
+    width = len(str(len(text) + 1))
+    for match in re.finditer(rf"Tameru{kind}([0-9]+)", text):
+        digits = match.group(1)
+        if len(digits) <= width:
+            highest = max(highest, int(digits))
+    return highest + 1
+
+
+def _protect_usage_assignments(text: str, base: int) -> tuple[str, list[str]]:
+    """Hide exact numeric usage assignments from the broader host redactor, then restore them verbatim."""
+    protected: list[str] = []
+
+    def protect(match: re.Match[str]) -> str:
+        protected.append(match.group(1))
+        return f"TameruUsage{base + len(protected) - 1}" + match.group(2) + match.group(3)
+
+    return _USAGE_ASSIGNMENT.sub(protect, text), protected
+
+
+def _mask_credential_assignment_plain(match: re.Match[str]) -> str:
+    masked = match.group(1) + match.group(2) + "***"
+    if match.group(2).startswith(("\\\"", "\\'", "\"", "'")):
+        suffix_len = len(match.group(0)) - len(match.group(0).rstrip(",}];"))
+        if suffix_len:
+            masked += match.group(0)[-suffix_len:]
+    return masked
+
+
+def _redact_assignment_tail(text: str) -> str:
+    """Redact assignments in compact text iteratively, preserving each typed usage number without recursion."""
+    parts: list[str] = []
+    pos = 0
+    while True:
+        match = _CREDENTIAL_ASSIGNMENT.search(text, pos)
+        if match is None:
+            parts.append(text[pos:])
+            return "".join(parts)
+        parts.append(text[pos:match.start()])
+        usage_len = _usage_number_length(match)
+        if usage_len is None:
+            parts.append(_mask_credential_assignment_plain(match))
+            pos = match.end()
+            continue
+        end = match.start() + len(match.group(1) + match.group(2)) + usage_len
+        parts.append(text[match.start():end])
+        pos = end
+
+
+def _mask_credential_assignment(match: re.Match[str]) -> str:
+    usage_len = _usage_number_length(match)
+    if usage_len is not None:
+        offset = len(match.group(1) + match.group(2)) + usage_len
+        rest = match.group(0)[offset:]
+        return match.group(0)[:offset] + (_redact_assignment_tail(rest) if rest else "")
+    return _mask_credential_assignment_plain(match)
+
+
+def _shell_word_start_tracker(text: str):
+    """Return shell-word starts for monotonically increasing positions in one pass."""
+    cursor = 0
+    state = None
+    word_start = None
+
+    def at(position: int) -> int:
+        nonlocal cursor, state, word_start
+        while cursor < position:
+            char = text[cursor]
+            if state is not None:
+                if char == state and (state == "'" or _unescaped(text, cursor)):
+                    state = None
+            elif char in "\"'" and _unescaped(text, cursor):
+                contraction = (char == "'" and cursor + 1 < len(text)
+                               and cursor > 0 and text[cursor - 1].isalpha() and text[cursor + 1].isalpha())
+                if not contraction:
+                    if word_start is None:
+                        word_start = cursor
+                    state = char
+            elif char in " \t\r\n;|&":
+                word_start = None
+            elif word_start is None:
+                word_start = cursor
+            cursor += 1
+        return word_start if word_start is not None else position
+
+    return at
+
+def _shell_quote_closes_at(text: str, start: int, end: int) -> bool:
+    """Whether the quote at ``end - 1`` closes shell quoting scanned from ``start``."""
+    state = None
+    last_close = None
+    cursor = start
+    while cursor < end:
+        char = text[cursor]
+        if state is None:
+            if char in "\"'":
+                state = char
+        elif char == state and (state == "'" or _unescaped(text, cursor)):
+            state = None
+            last_close = cursor
+        cursor += 1
+    return last_close == end - 1
+
+
 _BEARER = re.compile(r"(?i)\b(bearer\s+)[A-Za-z0-9._~+/=-]{8,}")
 _AUTHORIZATION_START = re.compile(
     r"(?i)(?<![a-z0-9])authorization([\"']?)\s*[:=]\s*([\"']?)"
@@ -528,6 +690,104 @@ def _json(value: Any) -> Any:
         return value
 
 
+def _redact_quoted_credential_assignments(text: str) -> str:
+    """Mask quoted credential values, including multiline and triple-quoted passphrases."""
+    parts: list[str] = []
+    pos = 0
+    shell_word_start_at = _shell_word_start_tracker(text)
+    for match in _QUOTED_CREDENTIAL_START.finditer(text):
+        if match.start() < pos:
+            continue
+        opener = match.group(3)
+        quote = opener[-1]
+        # In text such as ``printf "password:"; command``, the quote after the colon is
+        # closing the shell word, not opening a credential value. A quoted JSON key closes
+        # before the colon, so it is not this shell shape even when the value starts with
+        # whitespace; inner quotes of the other kind (``echo "password = '...'"``) remain
+        # valid assignments and are masked.
+        before_key = match.start() - 1
+        json_key = False
+        if before_key >= 0 and text[before_key] in "\"'":
+            container = before_key - 1
+            while container >= 0 and text[container] in " \t":
+                container -= 1
+            json_key = container >= 0 and text[container] in "{[,"
+        shell_word_start = shell_word_start_at(match.start())
+        closes_outer_shell_word = bool(
+            not opener.startswith("\\")
+            and not json_key
+            and _shell_quote_closes_at(text, shell_word_start, match.end())
+        )
+        if closes_outer_shell_word:
+            continue
+        content_start = match.end()
+        serialized = opener.startswith("\\")
+        if not serialized and text.startswith(quote * 2, content_start):
+            opener = quote * 3
+            content_start += 2
+        scan_end = min(len(text), content_start + _QUOTED_CREDENTIAL_SCAN_CHARS)
+        close_start = None
+        close_end = None
+        if serialized:
+            probe = content_start
+            while True:
+                found = text.find(opener, probe, scan_end)
+                if found == -1:
+                    break
+                slashes = 0
+                cursor = found
+                while cursor >= 0 and text[cursor] == "\\":
+                    slashes += 1
+                    cursor -= 1
+                # In serialized JSON a structural quote is encoded as ``\"``. Each literal
+                # backslash before it is doubled twice (four backslashes), while an escaped
+                # quote inside the value has three modulo four. The residue therefore
+                # distinguishes both even when the passphrase itself ends in backslashes.
+                if slashes % 4 == 1:
+                    close_start = found
+                    close_end = found + len(opener)
+                    break
+                probe = found + 1
+        elif len(opener) == 3:
+            probe = content_start
+            while True:
+                found = text.find(opener, probe, scan_end)
+                if found == -1:
+                    break
+                if _unescaped(text, found):
+                    close_start = found
+                    close_end = found + len(opener)
+                    break
+                probe = found + 1
+        else:
+            escaped = False
+            cursor = content_start
+            while cursor < scan_end:
+                char = text[cursor]
+                if escaped:
+                    escaped = False
+                elif char == "\\":
+                    escaped = True
+                elif char == quote:
+                    close_start = cursor
+                    close_end = cursor + 1
+                    break
+                cursor += 1
+        if close_start is None:
+            # An unterminated credential value is credential-shaped too. Mask the rest of the
+            # export rather than leaving a long value's tail visible after the scan window.
+            close_start = close_end = len(text)
+        if close_start - content_start < 6:
+            continue
+        parts.append(text[pos:match.start()])
+        parts.append(match.group(1) + match.group(2) + opener + "***" + opener)
+        pos = close_end
+    if not parts:
+        return text
+    parts.append(text[pos:])
+    return "".join(parts)
+
+
 def _redact(text: str) -> str:
     # Mask authorization credentials first, then hide every authorization-shaped word while the
     # broader host redactor runs. Hermes intentionally treats those words as secret keys, but it
@@ -536,20 +796,42 @@ def _redact(text: str) -> str:
     redacted = _redact_curl_user_credentials(text)
     redacted = _redact_authorization_headers(redacted)
     protected: list[str] = []
+    shield_base = _marker_base("Shield", redacted)
 
     def protect(match: re.Match[str]) -> str:
         protected.append(match.group(0))
-        return f"TameruShield{len(protected) - 1}"
+        return f"TameruShield{shield_base + len(protected) - 1}"
 
     redacted = _AUTH_WORD.sub(protect, redacted)
+    usage_base = _marker_base("Usage", redacted)
+    redacted, usage_protected = _protect_usage_assignments(redacted, usage_base)
     try:
         redacted = redact_compaction_text(redacted)
     except Exception:
         pass
-    redacted = _CREDENTIAL_ASSIGNMENT.sub(lambda match: match.group(1) + match.group(2) + "***", redacted)
+    redacted = _redact_quoted_credential_assignments(redacted)
+    redacted = _CREDENTIAL_ASSIGNMENT.sub(_mask_credential_assignment, redacted)
     redacted = _BEARER.sub(lambda match: match.group(1) + "***", redacted)
-    for index in range(len(protected) - 1, -1, -1):
-        redacted = redacted.replace(f"TameruShield{index}", protected[index])
+    if protected:
+        def restore_shield(match: re.Match[str]) -> str:
+            digits = match.group(1)
+            if len(digits) <= len(str(shield_base + len(protected))):
+                index = int(digits) - shield_base
+                if 0 <= index < len(protected) and digits == str(shield_base + index):
+                    return protected[index]
+            return match.group(0)
+
+        redacted = re.sub(r"TameruShield([0-9]+)", restore_shield, redacted)
+    if usage_protected:
+        def restore_usage(match: re.Match[str]) -> str:
+            digits = match.group(1)
+            if len(digits) <= len(str(usage_base + len(usage_protected))):
+                index = int(digits) - usage_base
+                if 0 <= index < len(usage_protected) and digits == str(usage_base + index):
+                    return usage_protected[index]
+            return match.group(0)
+
+        redacted = re.sub(r"TameruUsage([0-9]+)", restore_usage, redacted)
     return redacted
 
 

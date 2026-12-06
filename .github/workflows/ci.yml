@@ -178,3 +178,15 @@ jobs:
           assert not stray, f"sdist must not ship tests/docs (see MANIFEST.in): {stray}"
           print(f"{wheel}: {len(expected)} expected files present; {sdist} has no tests/docs")
           PY
+
+  all:
+    needs: [unit, real-hermes, hermes-main-nightly, vendored, desktop-panel, lint, build]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require all needed jobs to have succeeded
+        env:
+          NEEDS_JSON: ${{ toJson(needs) }}
+        run: >
+          node -e 'const n=JSON.parse(process.env.NEEDS_JSON); const b=Object.entries(n).filter(([,v])=>v.result!=="success"&&v.result!=="skipped"); if(b.length){console.error("Failing or cancelled jobs:", b.map(([k,v])=>k+": "+v.result).join(", ")); process.exit(1);} console.log("All needed jobs succeeded or were skipped.");'
+
