@@ -67,8 +67,12 @@ from .supersession import (
     apply_supersession,
     _append_scoped,
     _assignments,
+    _ASSIGN_RE,
+    _comment_only_value,
     _document_headers,
     _document_scopes,
+    _confirmed_settings_scopes,
+    _distinctive_key,
     _line_scopes,
     _supersedes,
     _SUPERSESSION_MARKERS,
@@ -741,6 +745,7 @@ _SECRET_FOLDED_LITERALS = (
     "pgpassword", "rediscliauth", "rediscli_auth", "rediscli-auth",
     "redis-cli", "machine ", "login ",
 )
+_SECRET_LITERALS_CASEFOLDED = tuple(lit.lower() for lit in _SECRET_LITERALS)
 
 
 def _secret_scan(text: str) -> bool:
@@ -1272,6 +1277,7 @@ def _is_progress_bar(line: str) -> bool:
 # run (base64 blob, minified bundle) must not make backtracking regexes
 # quadratic. The full line is still kept/emitted by callers.
 _RX_LINE_CAP = 2000
+
 
 # A leading log timestamp is a prefix, not a fact: ISO / RFC3339, syslog
 # ("Mar 14 12:00:03") and bare "HH:MM:SS[.mmm]", optionally bracketed. It
@@ -2145,8 +2151,21 @@ def _marked_lines(kept_lines: list[str]) -> list[str]:
     here would let the floor restore the stale ``k = v1`` beside it."""
     return [
         o for o in kept_lines
-        if any(m in o.casefold() for m in _SUPERSESSION_MARKERS) or _assignments(o)
+        if (any(m in o.casefold() for m in _SUPERSESSION_MARKERS)
+                or _assignments(o)
+                or ((m := _ASSIGN_RE.match(o)) is not None
+                    and _distinctive_key(m["key"], m["op"])))
     ]
+
+
+def _first_line_index(text: str | None) -> dict[str, int] | None:
+    """First position of each exact line, for spotting repeated occurrences."""
+    if text is None:
+        return None
+    out: dict[str, int] = {}
+    for i, ln in enumerate(text.split("\n")):
+        out.setdefault(ln, i)
+    return out
 
 
 def _fact_superseded_in(
@@ -2156,6 +2175,8 @@ def _fact_superseded_in(
     line_scopes: dict[str, str] | None = None,
     bounded_index: dict[str, int] | None = None,
     scope_of: dict | None = None,
+    confirmed_scopes=None,
+    orig_first_index: dict[str, int] | None = None,
 ) -> bool:
     """``True`` when a line surviving in the output explicitly marks ``line`` stale
     (``supersession._supersedes``: an is-now/obsolete/override marker plus shared distinctive
@@ -2163,9 +2184,12 @@ def _fact_superseded_in(
     deletion is deliberate — the floor and stage restores never put
     the stale line back, the same way they never put back a safety deletion.
     Reassignment supersession is directionless on its own (``k = v1`` vs ``k = v2`` are
-    symmetric), so ``orig_index`` — each line's position in the original text — gates it:
+    symmetric), so ``orig_index`` — each line's last position in the original text — gates it:
     only a surviving line with a KNOWN-later position may veto the candidate, otherwise
-    a kept stale value would refuse to let the current one back in. A line inside a JSON
+    a kept stale value would refuse to let the current one back in. Repeated exact
+    assignment text can be a rollback, a same-name setting in another section, or a
+    log echo, so interleaved/duplicated occurrences veto destructive supersession
+    instead of supplying directional evidence. A line inside a JSON
     envelope has no position in ``orig_index``, so its order is unknown — unknown order
     still permits prose-marker vetoes (render markers count as later, matching the
     pre-gate behavior) but never a bare reassignment. A kept bounded variant resolves
@@ -2173,17 +2197,41 @@ def _fact_superseded_in(
     not make its order unknowable. ``line_scopes`` is each original
     line's config section: same-named keys in different sections are different settings,
     so a later ``[b] k = v2`` must not veto restoring ``[a] k = v1``."""
-    lp = orig_index.get(line) if orig_index is not None else None
+    first_positions = orig_first_index if orig_first_index is not None else orig_index
     ls = line_scopes or {}
     old_scope = ls.get(line)
 
-    def _later(o: str) -> bool | None:
-        if lp is None or orig_index is None:
+    def _bounds(x: str) -> tuple[int, int] | None:
+        if orig_index is None or first_positions is None:
             return None
-        pos = orig_index.get(o)
-        if pos is None and bounded_index is not None:
-            pos = bounded_index.get(o)
-        return None if pos is None else pos > lp
+        last = orig_index.get(x)
+        first = first_positions.get(x)
+        if last is None and bounded_index is not None:
+            last = bounded_index.get(x)
+        if last is None:
+            return None
+        return (first if first is not None else last, last)
+
+    def _later(o: str) -> bool | None:
+        candidate = _bounds(line)
+        newer = _bounds(o)
+        if candidate is None or newer is None:
+            return None
+        c_first, c_last = candidate
+        o_first, o_last = newer
+        prose_marker = any(m in o.casefold() for m in _SUPERSESSION_MARKERS)
+        if not prose_marker and c_first != c_last:
+            # Repeated exact assignment text can be independent occurrences —
+            # including the same key in different sections, a rollback, or a
+            # log echo. Line-level deletion cannot distinguish them.
+            return False
+        if c_last < o_first:
+            return True
+        if o_last < c_first:
+            return False
+        # Overlapping repetition intervals are ambiguous ordering evidence,
+        # not merely unknown positions: veto destructive supersession outright.
+        return False
 
     return any(
         o != line
@@ -2194,6 +2242,7 @@ def _fact_superseded_in(
             newer_scope=ls.get(o),
             older_scope=old_scope,
             scopes=(scope_of.get(o), scope_of.get(line)) if scope_of is not None else None,
+            confirmed_scopes=confirmed_scopes,
         )
         for o in marked
     )
@@ -4120,8 +4169,10 @@ def _restore_facts(protected, after: str, before: str | None = None) -> str:
         return after
     kept = after.split("\n")
     orig_index = {ln: i for i, ln in enumerate(before.split("\n"))} if before is not None else None
+    orig_first_index = _first_line_index(before)
     bounded = _bounded_orig_index(kept, orig_index)
     scope_of = _document_scopes(before) if before is not None else None
+    confirmed_scopes = _confirmed_settings_scopes([before]) if before is not None else None
     line_headers: dict[str, str] = {}
     scopes = _line_scopes(before, line_headers) if before is not None else None
     marked = _marked_lines(kept)
@@ -4146,7 +4197,7 @@ def _restore_facts(protected, after: str, before: str | None = None) -> str:
     )
     missing = [(i, -1, _bound_fact_line(ln, must=(_k, _v))) for i, _k, _v, ln in protected
                if ln != after and ln not in after
-               and not _fact_superseded_in(ln, marked, orig_index, scopes, bounded, scope_of)
+               and not _fact_superseded_in(ln, marked, orig_index, scopes, bounded, scope_of, confirmed_scopes, orig_first_index)
                and not _fact_variant_present(ln, kept, tuple(s for s in (_k, _v) if s))
                and not (record_doc and _RECORD_BOUNDARY_RE.match(ln))]
     extra = list(err) + sorted(out.difference(err))
@@ -4154,7 +4205,7 @@ def _restore_facts(protected, after: str, before: str | None = None) -> str:
         index = orig_index or {}
         for pos, ln in enumerate(extra):
             if (ln != after and ln not in after
-                    and not _fact_superseded_in(ln, marked, orig_index, scopes, bounded, scope_of)
+                    and not _fact_superseded_in(ln, marked, orig_index, scopes, bounded, scope_of, confirmed_scopes, orig_first_index)
                     and not _fact_variant_present(ln, kept)
                     and not (record_doc and _RECORD_BOUNDARY_RE.match(ln))):
                 missing.append((index.get(ln, float("inf")), pos, _bound_fact_line(ln)))
@@ -4182,20 +4233,22 @@ def _restore_fact_lines(before: str, after: str) -> str:
     marked = _marked_lines(kept)
     extra = list(err) + sorted(out.difference(err))
     index = {ln: i for i, ln in enumerate(before.split("\n"))}
+    first_index = _first_line_index(before)
     bounded = _bounded_orig_index(kept, index)
     scope_of = _document_scopes(before)
+    confirmed_scopes = _confirmed_settings_scopes([before])
     line_headers: dict[str, str] = {}
     scopes = _line_scopes(before, line_headers)
     missing = [(i, -1, _bound_fact_line(ln, must=(_k, _v))) for i, _k, _v, ln in protected
                if ln != before and ln not in after
-               and not _fact_superseded_in(ln, marked, index, scopes, bounded, scope_of)
+               and not _fact_superseded_in(ln, marked, index, scopes, bounded, scope_of, confirmed_scopes, first_index)
                and not _fact_variant_present(ln, kept, tuple(s for s in (_k, _v) if s))]
     # E6: an error exemplar the stage saw in ``before`` and lost goes back too —
     # independent of fact density, same supersession guard, same original order.
     # E12: protected outcome lines get the same treatment.
     for pos, ln in enumerate(extra):
         if (ln in before and ln not in after
-                and not _fact_superseded_in(ln, marked, index, scopes, bounded, scope_of)
+                and not _fact_superseded_in(ln, marked, index, scopes, bounded, scope_of, confirmed_scopes, first_index)
                 and not _fact_variant_present(ln, kept)):
             missing.append((index.get(ln, float("inf")), pos, _bound_fact_line(ln)))
     return _restored_block(
@@ -4385,6 +4438,7 @@ def _apply_fact_floor(*, compressed: str, facts, query: str, budget_chars: int |
     remains the append stands and the cost gate decides, exactly as before."""
     kept = compressed.split("\n")
     orig_index = {ln: i for i, ln in enumerate(original_text.split("\n"))} if original_text else None
+    orig_first_index = _first_line_index(original_text)
     bounded = _bounded_orig_index(kept, orig_index)
     line_headers: dict[str, str] = {}
     scopes = _line_scopes(original_text, line_headers) if original_text else None
@@ -4435,6 +4489,8 @@ def _apply_fact_floor(*, compressed: str, facts, query: str, budget_chars: int |
     raw_terms = tuple(t for t in _extract_terms(query or "") if len(t) >= 3)
     hit_terms = tuple(t.casefold() for t in raw_terms)
     scope_of = _document_scopes(original_text) if original_text is not None else None
+    confirmed_scopes = (_confirmed_settings_scopes([original_text])
+                        if original_text is not None else None)
     marked = _marked_lines(kept)
     # A stale assignment kept outright — the head of a document is kept without
     # scoring, so a ``k = v1`` at line 2 could sit beside the later ``k = v2``
@@ -4455,7 +4511,8 @@ def _apply_fact_floor(*, compressed: str, facts, query: str, budget_chars: int |
         # and never when the caller pinned it (a pinned drop cancels the
         # compaction via pin-loss fail-open).
         masked = _triple_quoted_lines(original_text or "")
-        eligible = [ln for ln in marked if ln not in masked]
+        eligible = [ln for ln in kept if ln not in masked]
+        superseding = [ln for ln in marked if ln not in masked]
         pinned_lines = _PINNED_LINES.get()
         orig_counts = collections.Counter(original_text.split("\n")) if original_text else {}
         # A line can only be superseded by a same-key peer: precount the
@@ -4468,11 +4525,15 @@ def _apply_fact_floor(*, compressed: str, facts, query: str, budget_chars: int |
         stale = {
             ln for ln in eligible
             if _eq_assignment_line(ln)
+            and (m := _ASSIGN_RE.match(ln)) is not None
+            and not _comment_only_value(m)
+            and _distinctive_key(m["key"], m["op"])
+            and (" " not in m["key"] or ln[:m.start("op")].endswith((" ", "\t")))
             and eq_counts.get(ln.split("=", 1)[0].strip().casefold(), 0) > 1
             and ln in orig_index
             and orig_counts.get(ln, 0) == 1
             and ln not in pinned_lines
-            and _fact_superseded_in(ln, eligible, orig_index, scopes, bounded, scope_of)
+            and _fact_superseded_in(ln, superseding, orig_index, scopes, bounded, scope_of, confirmed_scopes, orig_first_index)
         }
         if stale:
             kept = [ln for ln in kept if ln not in stale]
@@ -4480,7 +4541,7 @@ def _apply_fact_floor(*, compressed: str, facts, query: str, budget_chars: int |
             marked = [o for o in marked if o not in stale]
     missing = [
         f for f in facts
-        if f[3] not in compressed and not _fact_superseded_in(f[3], marked, orig_index, scopes, bounded, scope_of)
+        if f[3] not in compressed and not _fact_superseded_in(f[3], marked, orig_index, scopes, bounded, scope_of, confirmed_scopes, orig_first_index)
         and not _fact_variant_present(f[3], kept, tuple(s for s in (f[1], f[2]) if s))
         and not _pair_kept(f)
     ]
@@ -4888,15 +4949,80 @@ _OUTCOME_SECRET_LINE_RE = re.compile(
     r"|[a-z][a-z0-9+.-]*://[^\s/:]{1,64}:[^\s@]{1,256}@",
     re.IGNORECASE,
 )
+
+# The token alternatives above are linear in practice: every unbounded body is
+# anchored behind a fixed literal, so a long matching run is itself a hit. The
+# connection-string alternative is the exception because a long run of scheme
+# characters can end without ``://``; it is checked by the exact linear parser
+# below instead of by regex search.
+_OUTCOME_SECRET_TOKEN_RE = re.compile(
+    r"-----BEGIN |\bAKIA[0-9A-Z]{8,}|\bgh[pousr]_\w{8,}|github_pat_\w+|\bxox[baprs]?-\w+"
+    r"|\bsk-[\w-]{8,}|\beyJ[\w-]{8,}|\bAIza[\w-]{8,}|\bya29\.\w+|\bhf_[\w-]{8,}"
+    r"|\bnpm_\w{8,}|pypi-AgE|SG\.[\w-]{8,}\.[\w-]{8,}|glpat-\w+|dckr_pat_\w+|xapp-\w+"
+    r"|hooks\.slack\.com|/api/webhooks/|whsec_\w+|dop_v1_\w+|sshpass\b|1//0[\w-]{6,}",
+    re.IGNORECASE,
+)
+_OUTCOME_SCHEME_EXTRA_ALPHA = frozenset("İıſK")
+
+
+def _outcome_scheme_alpha(ch: str) -> bool:
+    return "a" <= ch <= "z" or "A" <= ch <= "Z" or ch in _OUTCOME_SCHEME_EXTRA_ALPHA
+
+
+def _outcome_scheme_char(ch: str) -> bool:
+    return _outcome_scheme_alpha(ch) or "0" <= ch <= "9" or ch in "+.-"
+
+
+def _outcome_uri_credential_hit(text: str) -> bool:
+    """Exact linear scan for ``scheme://user:password@`` as specified by
+    ``_OUTCOME_SECRET_LINE_RE``. ``://`` positions split scheme-character runs,
+    so the backward scans are disjoint and each forward user/password probe is
+    bounded by the pattern's own limits."""
+    pos = text.find("://")
+    while pos != -1:
+        end = pos
+        start = end - 1
+        while start >= 0 and _outcome_scheme_char(text[start]):
+            start -= 1
+        if any(_outcome_scheme_alpha(ch) for ch in text[start + 1:end]):
+            at = pos + 3
+            user_end = at
+            limit = min(len(text), at + 65)
+            while (
+                user_end < limit
+                and text[user_end] != ":"
+                and not text[user_end].isspace()
+                and text[user_end] != "/"
+            ):
+                user_end += 1
+            if user_end < len(text) and text[user_end] == ":" and 1 <= user_end - at <= 64:
+                pw_start = user_end + 1
+                pw_end = pw_start
+                limit = min(len(text), pw_start + 257)
+                while pw_end < limit and text[pw_end] != "@" and not text[pw_end].isspace():
+                    pw_end += 1
+                if (
+                    pw_end < len(text)
+                    and text[pw_end] == "@"
+                    and 1 <= pw_end - pw_start <= 256
+                ):
+                    return True
+        pos = text.find("://", pos + 3)
+    return False
+
+
 # "???" in a result row is an unresolved/failed record (an mtr hop that never
 # answered, a missing field) — failure evidence even without an error word.
 # "!<word>!" is the same unresolved-marker idiom ("!missing!").
 _OUTCOME_ANOMALY_RE = re.compile(r"\?\?\?|!\w[\w -]{1,30}!")
 # A decorated header ("=== warnings summary ===") or a docs pointer line
 # ("-- Docs: https://...") is furniture even when its text holds a warning
-# word — the failure vocabulary wants events, not framing.
-_OUTCOME_FRAME_RE = re.compile(r"^\s*[-=*_+#~]{3,}.*[-=*_+#~]{3,}\s*$")
+# word — the failure vocabulary wants events, not framing. Frame edges are
+# checked directly because regex edge quantifiers on a raw hostile line are a
+# needless backtracking hazard.
+_OUTCOME_FRAME_EDGE_CHARS = frozenset("-=*_+#~")
 _OUTCOME_DOC_LINK_RE = re.compile(r"(?i)^\s*-{0,3}\s*(?:docs?|see also|ref(?:erence)?|link)\s*:")
+_OUTCOME_DOC_LINK_WORD_RE = re.compile(r"(?i)^(?:docs?|see also|ref(?:erence)?|link)\s*:")
 # Perf: the failure-vocabulary probes merge into one scan — ERR_NEAR's
 # pattern verbatim, ANOMALY's appended (its `\w`/`[\w -]` classes match
 # either case already, so ERR_NEAR's leading `(?i)` changes nothing for it).
@@ -4904,11 +5030,35 @@ _OUTCOME_DOC_LINK_RE = re.compile(r"(?i)^\s*-{0,3}\s*(?:docs?|see also|ref(?:ere
 _OUTCOME_ERR_ANY_RE = re.compile(
     _OUTCOME_ERR_NEAR_RE.pattern + "|" + _OUTCOME_ANOMALY_RE.pattern
 )
-# FRAME and DOC_LINK both "match" guards on the same lines — one alternation.
-_OUTCOME_NOT_ERR_RE = re.compile(
-    _OUTCOME_FRAME_RE.pattern + "|" + _OUTCOME_DOC_LINK_RE.pattern.replace("(?i)", "", 1),
-    re.IGNORECASE,
-)
+def _outcome_is_frame_line(ln: str) -> bool:
+    """True when the first and last three non-whitespace characters are frame
+    glyphs and the two edges do not overlap — the linear form of the former
+    frame regex, checked against the real ends of the original line."""
+    stripped = ln.strip()
+    return (
+        len(stripped) >= 6
+        and all(ch in _OUTCOME_FRAME_EDGE_CHARS for ch in stripped[:3])
+        and all(ch in _OUTCOME_FRAME_EDGE_CHARS for ch in stripped[-3:])
+    )
+
+
+def _outcome_is_doc_link_line(ln: str) -> bool:
+    """Direct form of the documentation-link guard; no backtracking whitespace
+    regex is needed for this anchored prefix test."""
+    text = ln.lstrip()
+    dashes = 0
+    while dashes < len(text) and text[dashes] == "-" and dashes < 3:
+        dashes += 1
+    text = text[dashes:].lstrip()
+    return _OUTCOME_DOC_LINK_WORD_RE.match(text) is not None
+
+
+def _outcome_is_error_line(ln: str) -> bool:
+    if _outcome_is_frame_line(ln) or _outcome_is_doc_link_line(ln):
+        return False
+    return _OUTCOME_ERR_ANY_RE.search(ln) is not None
+
+
 # A run of 8+ box/block-drawing glyphs at line start is a download/progress
 # bar ("   ━━━━ 119.0/119.0 kB"), never failure context — _is_progress_bar
 # misses shapes that carry no % or /.
@@ -4968,6 +5118,20 @@ _OUTCOME_TABLE_HEADS = frozenset(
 )
 
 
+def _outcome_secret_hit(probe: str) -> bool:
+    """Exact outcome secret screen. The fixed-prefix token regex and the
+    linear connection-string parser together preserve the reference whole-line
+    decision without running the backtracking-prone URI regex."""
+    if probe.isascii() and not any(
+        lit in probe.lower() for lit in _SECRET_LITERALS_CASEFOLDED
+    ):
+        return False
+    return (
+        _OUTCOME_SECRET_TOKEN_RE.search(probe) is not None
+        or _outcome_uri_credential_hit(probe)
+    )
+
+
 def _outcome_worthy(ln: str, *, allow_short: bool = False) -> bool:
     """Same worthiness guards as the stream-break floor: substantive, not
     injection-shaped, not sink filler, never credential material. Landmark
@@ -4979,7 +5143,7 @@ def _outcome_worthy(ln: str, *, allow_short: bool = False) -> bool:
     if _is_trust_risk_line(ln) or _is_sink_noise(ln) or _TEST_FILE_NOISE_RE.search(ln):
         return False
     probe = ln if ln.isascii() else unicodedata.normalize("NFKC", ln)
-    if _OUTCOME_SECRET_LINE_RE.search(probe):
+    if _outcome_secret_hit(probe):
         return False
     if _OUTCOME_CRED_RE.search(probe):
         return False
@@ -5000,9 +5164,7 @@ def _outcome_lines_scan(lines: list[str]) -> tuple[tuple[int, str, str, str], ..
     # re-running the same four patterns on every line.
     is_err = [False] * len(lines)
     for i in nb_i:
-        is_err[i] = bool(
-            _OUTCOME_ERR_ANY_RE.search(lines[i]) and not _OUTCOME_NOT_ERR_RE.match(lines[i])
-        )
+        is_err[i] = _outcome_is_error_line(lines[i])
     err_near = [False] * len(lines)
     for i in nb_i:
         if is_err[i]:

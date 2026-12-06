@@ -329,8 +329,28 @@ def test_curl_grouped_flags_are_redacted():
 
 def test_curl_path_invocation_is_redacted():
     from hermes_tameru_plugin.handoff import _redact
-    out = _redact("/usr/bin/curl -u user:pass12345 https://x")
-    assert "pass12345" not in out
+    for command in (
+        "/usr/bin/curl -u user:pass12345 https://x",
+        "./curl -u user:pass12345 https://x",
+        "sudo curl -u user:pass12345 https://x",
+    ):
+        assert "pass12345" not in _redact(command)
+
+
+def test_a_quoted_long_path_segment_does_not_stall_the_curl_scan():
+    """A stored shell line can quote a long path component without invoking curl."""
+    from hermes_tameru_plugin.handoff import _redact
+    segment = "a" * 40
+    text = f'echo "/{segment}/not-a-curl-invocation" && journalctl -u shop-worker'
+    assert _redact(text) == text
+
+
+def test_sudo_inside_an_escaped_password_does_not_hide_the_next_curl_command():
+    """A newline must not join a password-shaped sudo fragment to a real curl command."""
+    from hermes_tameru_plugin.handoff import _redact
+    text = "curl -u user:pass12345\\ sudo\n/usr/bin/curl -u user:second12345 https://x"
+    out = _redact(text)
+    assert "pass12345" not in out and "second12345" not in out
 
 
 def test_curl_unquoted_comma_password_is_redacted_whole():
