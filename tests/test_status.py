@@ -22,9 +22,15 @@ class _Db:
     def __init__(self, rows=()):
         self.rows, self.asked = list(rows), []
 
-    def get_messages(self, session_id, include_compacted=False):
+    def get_messages(self, session_id, include_compacted=False, limit=None, offset=0, latest=False, **kwargs):
         self.asked.append((session_id, include_compacted))
-        return self.rows
+        rows = list(self.rows)
+        if limit is None:
+            return rows
+        if latest:
+            end = len(rows) - offset
+            return rows[max(0, end - limit):end] if end > 0 else []
+        return rows[offset:offset + limit]
 
     def archive_and_compact(self, *args, **kwargs):
         return None
