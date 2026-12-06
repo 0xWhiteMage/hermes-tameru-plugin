@@ -11,11 +11,12 @@ from functools import wraps
 import pytest
 from engine_support import Chat, fake_summary_llm, make_engine, pytest_failure_with_passes, server_log, use_archive_commit
 from fixtures import hermes_payloads as hp
+from persistence_support import RealSession
 
 from hermes_tameru_plugin import engine as engine_module
 from hermes_tameru_plugin.config import TameruSettings
 from hermes_tameru_plugin.engine import TameruContextEngine
-from hermes_tameru_plugin.hermes_compat import message_budget_tokens
+from hermes_tameru_plugin.hermes_compat import ARCHIVE_POINTER_RE, message_budget_tokens
 from hermes_tameru_plugin.payload import parse_payload
 from hermes_tameru_plugin.recovery import EXPAND_TOOL_NAME
 from hermes_tameru_plugin.render import make_ref
@@ -164,27 +165,26 @@ def test_a_small_rewrite_does_not_batch_under_an_invalidated_suffix(hermes_home,
 
 @pytest.mark.real_hermes
 def test_a_committed_prune_updates_policy_state_but_not_a_clone_or_reset(hermes_home, tmp_path, monkeypatch):
-    """A real SessionDB commit: one persistence attempt, durable rearm, exact originals."""
-    from hermes_state import SessionDB
+    """A real persistence commit: one storage attempt, durable rearm, exact originals."""
     from agent.context_compressor import PROACTIVE_PRUNE_REARM_MODEL_CONFIG_KEY
     from hermes_tameru_plugin.payload import parse_payload
 
-    db = SessionDB(tmp_path / "state.db")
+    db = RealSession(tmp_path / "state.db")
     try:
         engine = _engine(monkeypatch, activation="earlier")
         use_archive_commit(monkeypatch, engine)
-        engine.bind_session_state(session_db=db, session_id="sess-1")
+        db.bind(engine, "sess-1")
         db.create_session("sess-1", "cli")
         db.append_message("sess-1", "user", TASK)
         raw = server_log(1)
-        db.append_messages_batch("sess-1", [
+        db.append_rows("sess-1", [
             {"role": "assistant", "content": "", "tool_calls": [{
                 "id": "call_1", "type": "function",
                 "function": {"name": "terminal", "arguments": json.dumps({"command": "server-log 1"})}}]},
             {"role": "tool", "content": raw, "tool_name": "terminal", "tool_call_id": "call_1"},
         ])
         for i in range(2, 9):
-            db.append_messages_batch("sess-1", [
+            db.append_rows("sess-1", [
                 {"role": "assistant", "content": "", "tool_calls": [{
                     "id": f"call_{i}", "type": "function",
                     "function": {"name": "terminal",
@@ -193,37 +193,38 @@ def test_a_committed_prune_updates_policy_state_but_not_a_clone_or_reset(hermes_
                  "tool_call_id": f"call_{i}"},
             ])
         db.append_message("sess-1", "user", "what failed?")
-        convo = db.get_messages_as_conversation("sess-1")
+        convo = db.conversation("sess-1")
         new_row = next(m for m in convo if m.get("tool_call_id") == "call_1")
         new_ref = make_ref(new_row, raw)
         inner = parse_payload(raw).inner
 
-        real_commit = db.archive_and_compact
+        real_commit = db.commit_implementation()
         calls = []
 
         def counted(*a, **k):
             calls.append(1)
             return real_commit(*a, **k)
 
-        db.archive_and_compact = counted
+        db.intercept_compact(counted)
         res, n = engine.prune_tool_results_only(convo, current_tokens=80_000)
         assert res is not convo and n > 0
         assert calls == [1], "exactly one native persistence attempt"
         rearm = engine.get_status()["tameru"]["policy"]["rearm_body_tokens"]
-        stored = db.get_session_model_config_value(
+        stored = db.get_model_config_value(
             "sess-1", PROACTIVE_PRUNE_REARM_MODEL_CONFIG_KEY)
         assert type(stored) is int
         # Storage holds Hermes' own runway; the plugin's shorter mark lives in memory only and is never written back.
         assert rearm <= stored
         resumed = _engine(monkeypatch, activation="earlier")
-        resumed.bind_session_state(session_db=db, session_id="sess-1")
+        db.bind(resumed, "sess-1")
         assert resumed.get_status()["tameru"]["policy"]["rearm_body_tokens"] == stored
         assert engine._store.peek(new_ref) is not None
         assert json.loads(engine.handle_tool_call(
             EXPAND_TOOL_NAME, {"ref": new_ref, "max_chars": 50_000}))["content"] == inner
         assert engine.get_policy_status()["last_commit"] is not None
 
-        engine._session_db = None            # the durable handle is not part of a clone's state
+        engine._session_db = None            # durable handles are not part of a clone's state
+        engine._persistence = None
         clone = engine.clone_for_agent()
         assert len(clone._policy.growth) == 0, "growth observations never carry into a clone"
         assert clone._policy.last_commit is None
@@ -336,37 +337,37 @@ def test_stage_retention_reaches_the_actual_old_tool_body(hermes_home, monkeypat
     assert count > 0
     assert result[first]["content"] != original
     assert witness in result[first]["content"]
-    assert len(result[first]["content"]) <= 1_000
+    without_archive_pointer = ARCHIVE_POINTER_RE.sub("", result[first]["content"])
+    assert len(without_archive_pointer) <= 1_000
     assert messages[first]["content"] == original
 
 
 @pytest.mark.real_hermes
 def test_a_persistence_failure_commits_nothing_and_the_retry_succeeds(hermes_home, tmp_path, monkeypatch):
     """A failed archive_and_compact is one attempt; the restored retry commits for real."""
-    from hermes_state import SessionDB
     from hermes_tameru_plugin.payload import parse_payload
 
-    db = SessionDB(tmp_path / "state.db")
+    db = RealSession(tmp_path / "state.db")
     try:
         engine = _engine(monkeypatch, activation="earlier")
         use_archive_commit(monkeypatch, engine)
-        engine.bind_session_state(session_db=db, session_id="sess-1")
+        db.bind(engine, "sess-1")
         db.create_session("sess-1", "cli")
-        db.append_messages_batch("sess-1", _history())
-        convo = db.get_messages_as_conversation("sess-1")
+        db.append_rows("sess-1", _history())
+        convo = db.conversation("sess-1")
         snapshot = json.dumps(convo, sort_keys=True)
         original = next(m for m in convo if m["role"] == "tool")
         ref = make_ref(original, original["content"])
         expected = parse_payload(original["content"]).inner
         before = engine.get_status()["tameru"]
-        real_commit = db.archive_and_compact
+        real_commit = db.commit_implementation()
         attempts = []
 
         def reject(*a, **k):
             attempts.append("failed")
             raise OSError("simulated persistence failure")
 
-        db.archive_and_compact = reject
+        db.intercept_compact(reject)
         res, n = engine.prune_tool_results_only(convo, current_tokens=80_000)
         assert res is convo and n == 0
         assert attempts == ["failed"]
@@ -381,7 +382,7 @@ def test_a_persistence_failure_commits_nothing_and_the_retry_succeeds(hermes_hom
             attempts.append("succeeded")
             return real_commit(*a, **k)
 
-        db.archive_and_compact = commit
+        db.intercept_compact(commit)
         result, count = engine.prune_tool_results_only(convo, current_tokens=80_000)
         assert result is not convo and count > 0
         assert attempts == ["failed", "succeeded"]
@@ -399,23 +400,22 @@ def test_reset_during_pruning_cannot_commit_an_old_candidate(
     hermes_home, tmp_path, monkeypatch, current_tokens,
 ):
     from agent.context_compressor import ContextCompressor
-    from hermes_state import SessionDB
 
-    db = SessionDB(tmp_path / "reset.db")
+    db = RealSession(tmp_path / "state.db")
     try:
         db.create_session("reset", "cli")
-        db.append_messages_batch("reset", _history())
+        db.append_rows("reset", _history())
         engine = _engine(monkeypatch, activation="earlier")
-        engine.bind_session_state(db, "reset")
-        messages = db.get_messages_as_conversation("reset")
-        real_commit = db.archive_and_compact
+        db.bind(engine, "reset")
+        messages = db.conversation("reset")
+        real_commit = db.commit_implementation()
         commits = []
 
         def commit(*args, **kwargs):
             commits.append(True)
             return real_commit(*args, **kwargs)
 
-        db.archive_and_compact = commit
+        db.intercept_compact(commit)
         native_prune = ContextCompressor._prune_old_tool_results
         resets = []
 
@@ -592,20 +592,19 @@ def test_stale_full_entry_cannot_discard_an_existing_preparation(hermes_home, mo
 
 @pytest.mark.parametrize("legitimate", [False, True])
 def test_compression_rotation_adopts_only_the_exact_committed_prefix(hermes_home, tmp_path, monkeypatch, legitimate):
-    from hermes_state import SessionDB
     fake_summary_llm(monkeypatch)
-    db = SessionDB(tmp_path / "state.db")
+    db = RealSession(tmp_path / "state.db")
     try:
         engine = _engine(monkeypatch)
         db.create_session("s1", "cli")
-        db.append_messages_batch("s1", _history())
+        db.append_rows("s1", _history())
         db.create_session("rotated", "cli")
-        engine.bind_session_state(session_db=db, session_id="s1")
-        original = db.get_messages_as_conversation("s1")
+        db.bind(engine, "s1")
+        original = db.conversation("s1")
         candidate = engine.compress(original, current_tokens=100_000)
         assert candidate is not original and candidate != original
         assert engine.get_status()["tameru"]["store"]["entries"] == 0
-        db.append_messages_batch("rotated", candidate if legitimate
+        db.append_rows("rotated", candidate if legitimate
                                  else [{"role": "user", "content": "Unrelated checkpoint"}])
         engine.on_session_start("rotated", boundary_reason="compression", old_session_id="s1")
         status = engine.get_status()["tameru"]
@@ -852,8 +851,7 @@ def test_ambiguous_registry_session_observes_neither_engine(hermes_home, monkeyp
 
 
 def _session_policy_db(tmp_path):
-    from hermes_state import SessionDB
-    db = SessionDB(tmp_path / "state.db")
+    db = RealSession(tmp_path / "state.db")
     db.create_session("s1", "cli")
     db.create_session("s2", "cli")
     return db
@@ -874,11 +872,11 @@ def test_persisted_policy_controls_roundtrip_and_reset(hermes_home, monkeypatch,
     try:
         state.set("foreign_plugin", {"nested": "keep-me"})
         engine = _with_state(_engine(monkeypatch), state)
-        engine.bind_session_state(session_db=db, session_id="s1")
+        db.bind(engine, "s1")
         life = engine._activity.lifecycle_id
         history = _history()
-        db.append_messages_batch("s1", history)
-        before_messages = deepcopy(db.get_messages_as_conversation("s1"))
+        db.append_rows("s1", history)
+        before_messages = deepcopy(db.conversation("s1"))
         schemas = deepcopy(engine.get_tool_schemas())
         native = (engine.max_tokens, engine.threshold_tokens,
                   engine.tail_token_budget, engine.proactive_prune_tokens)
@@ -889,14 +887,14 @@ def test_persisted_policy_controls_roundtrip_and_reset(hermes_home, monkeypatch,
         assert status["controls_source"] == "session"
         assert status["controls"] == {"mode": "adaptive", "preference": "preserve_detail",
                                       "activation": "earlier", "recent": "long"}
-        assert db.get_messages_as_conversation("s1") == before_messages
+        assert db.conversation("s1") == before_messages
         assert engine.get_tool_schemas() == schemas
         assert (engine.max_tokens, engine.threshold_tokens,
                 engine.tail_token_budget, engine.proactive_prune_tokens) == native
         assert state.get("foreign_plugin") == {"nested": "keep-me"}, "another plugin's key is never touched"
 
         fresh = _with_state(_engine(monkeypatch), state)
-        fresh.bind_session_state(session_db=db, session_id="s1")
+        db.bind(fresh, "s1")
         assert fresh.get_policy_status()["controls_source"] == "session"
         assert fresh.get_policy_status()["controls"]["preference"] == "preserve_detail"
 
@@ -914,10 +912,10 @@ def test_persisted_policy_controls_roundtrip_and_reset(hermes_home, monkeypatch,
         assert engine.get_policy_status()["controls"]["preference"] == "preserve_detail"
         assert engine.get_policy_status()["controls_source"] == "session"
 
-        engine.bind_session_state(session_db=db, session_id="s2")
+        db.bind(engine, "s2")
         assert engine.get_policy_status()["controls"]["preference"] == "balanced"
         assert engine.get_policy_status()["controls_source"] == "default"
-        engine.bind_session_state(session_db=db, session_id="s1")
+        db.bind(engine, "s1")
         assert engine.get_policy_status()["controls"]["preference"] == "preserve_detail"
 
         status = engine.set_policy_controls({}, reset=True, session_id="s1",
@@ -927,7 +925,7 @@ def test_persisted_policy_controls_roundtrip_and_reset(hermes_home, monkeypatch,
         assert status["controls_source"] == "default"
         assert store.read("s1", "policy") is None
         reopened = _with_state(_engine(monkeypatch), state)
-        reopened.bind_session_state(session_db=db, session_id="s1")
+        db.bind(reopened, "s1")
         assert reopened.get_policy_status()["controls"]["preference"] == "balanced"
     finally:
         db.close()
@@ -942,7 +940,7 @@ def test_policy_setter_fencing_and_write_failures(hermes_home, monkeypatch, tmp_
     store = ChatStore(state)
     try:
         engine = _with_state(_engine(monkeypatch), state)
-        engine.bind_session_state(session_db=db, session_id="s1")
+        db.bind(engine, "s1")
         life = engine._activity.lifecycle_id
         with pytest.raises(PolicyError):
             engine.set_policy_controls({"preference": "save_space"},
@@ -968,7 +966,7 @@ def test_policy_setter_fencing_and_write_failures(hermes_home, monkeypatch, tmp_
 
         # With no durable state at all a choice still applies, in memory, and says so.
         volatile = _engine(monkeypatch)
-        volatile.bind_session_state(session_db=db, session_id="s2")
+        db.bind(volatile, "s2")
         status = volatile.set_policy_controls({"preference": "save_space"}, session_id="s2",
                                               lifecycle_id=volatile._activity.lifecycle_id)
         assert status["controls_source"] == "memory" and status["controls"]["preference"] == "save_space"
@@ -995,9 +993,9 @@ def test_policy_change_during_full_staging_flows_to_rotated_session(hermes_home,
             "version": 1, "controls": {"mode": "adaptive", "preference": "preserve_detail",
                                        "activation": "auto", "recent": "auto"}})
         engine = _with_state(_engine(monkeypatch), state)
-        engine.bind_session_state(session_db=db, session_id="s1")
-        db.append_messages_batch("s1", _history())
-        messages = db.get_messages_as_conversation("s1")
+        db.bind(engine, "s1")
+        db.append_rows("s1", _history())
+        messages = db.conversation("s1")
         life = engine._activity.lifecycle_id
         engine.set_policy_controls({"preference": "preserve_detail"},
                                    session_id="s1", lifecycle_id=life)
@@ -1007,7 +1005,7 @@ def test_policy_change_during_full_staging_flows_to_rotated_session(hermes_home,
         engine.set_policy_controls({"preference": "save_space"},
                                    session_id="s1", lifecycle_id=life)
         assert engine.get_status()["tameru"]["store"]["entries"] == 0
-        db.append_messages_batch("child", candidate)
+        db.append_rows("child", candidate)
         engine.on_session_start("child", boundary_reason="compression", old_session_id="s1")
         assert calls == []
         assert engine._activity.lifecycle_id == life
@@ -1017,7 +1015,7 @@ def test_policy_change_during_full_staging_flows_to_rotated_session(hermes_home,
         assert status["controls"]["preference"] == "save_space"
         assert store.read("child", "policy")["controls"]["preference"] == "save_space"
         child = _with_state(_engine(monkeypatch), state)
-        child.bind_session_state(session_db=db, session_id="child")
+        db.bind(child, "child")
         assert child.get_policy_status()["controls"]["preference"] == "save_space"
         assert engine.get_status()["tameru"]["store"]["entries"] > 0
         with pytest.raises(PolicyError):
@@ -1049,7 +1047,7 @@ def test_malformed_policy_records_fall_back_to_defaults(hermes_home, monkeypatch
             db.create_session(sid, "cli")
             store.write(sid, "policy", record)
             engine = _with_state(_engine(monkeypatch), state)
-            engine.bind_session_state(session_db=db, session_id=sid)
+            db.bind(engine, sid)
             status = engine.get_policy_status()
             assert status["controls"]["preference"] == "balanced"
             assert status["controls_source"] == "default"
@@ -1067,13 +1065,13 @@ def test_reentrant_bind_during_policy_write_fails_the_fence(hermes_home, monkeyp
     state = FakeState()
     try:
         engine = _with_state(_engine(monkeypatch), state)
-        engine.bind_session_state(session_db=db, session_id="s1")
+        db.bind(engine, "s1")
         life = engine._activity.lifecycle_id
         real_set = state.set
 
         def set_then_rebind(key, value):
             real_set(key, value)
-            engine.bind_session_state(session_db=db, session_id="s2")
+            db.bind(engine, "s2")
         monkeypatch.setattr(state, "set", set_then_rebind)
         with pytest.raises(PolicyError):
             engine.set_policy_controls({"preference": "save_space"},

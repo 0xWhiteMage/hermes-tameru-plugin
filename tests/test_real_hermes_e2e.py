@@ -18,9 +18,10 @@ import types
 from pathlib import Path
 
 import pytest
-from engine_support import Chat, fake_summary_llm, pytest_failure
+from engine_support import Chat, fake_summary_llm, in_scope, pytest_failure
 from fixtures import hermes_payloads as hp
 
+from hermes_tameru_plugin.hermes_compat import tool_calls_by_id
 from hermes_tameru_plugin.render import classify_render, is_tameru_rendered, parse_header
 
 pytestmark = pytest.mark.real_hermes
@@ -252,6 +253,77 @@ def test_a_noop_prune_returns_the_input_object(home):
     messages = [{"role": "system", "content": "s"}, {"role": "user", "content": "hi"}]
     out, n = engine.prune_tool_results_only(messages, current_tokens=60_000)
     assert out is messages and n == 0
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_an_unread_pending_round_falls_back_through_the_instance_seam(home, enabled):
+    """Hermes main's unread-row wrapper must not call the instance seam unbound."""
+    engine = build_through_agent_init(session_db=FakeSessionDB())
+    if not enabled:
+        from dataclasses import replace as dc_replace
+        engine._settings = dc_replace(engine._settings, enabled=False)
+    from agent.context_compressor import ContextCompressor
+    has_unread_seam = hasattr(ContextCompressor, "_demote_unread_at")
+    rows = 100
+    calls = [{
+        "id": f"u{i}", "type": "function",
+        "function": {"name": "terminal", "arguments": json.dumps({"command": f"cat log-{i}"})},
+    } for i in range(rows)]
+    messages = [
+        {"role": "system", "content": "s"},
+        {"role": "user", "content": "inspect the logs"},
+        {"role": "assistant", "content": "", "tool_calls": calls},
+    ]
+    messages.extend(
+        {"role": "tool", "tool_call_id": f"u{i}", "content": hp.terminal_result(("x" * 1240) + str(i)), "tool_name": "terminal"}
+        for i in range(rows)
+    )
+    if has_unread_seam:
+        out, n = engine._prune_old_tool_results(messages, protect_tail_count=4)
+        assert out is not messages and n > 0
+        return
+
+    probe = [dict(m) for m in messages]
+    idx = next(i for i, m in enumerate(probe) if m.get("role") == "tool")
+    with in_scope(engine, probe):
+        changed = engine._demote_unread_at(probe, idx, tool_calls_by_id(probe), 200)
+    assert changed
+    if enabled:
+        assert is_tameru_rendered(probe[idx]["content"])
+    else:
+        assert not is_tameru_rendered(probe[idx]["content"])
+        assert probe[idx]["content"] != messages[idx]["content"]
+
+
+def test_an_excerptable_unread_round_keeps_hermes_head_tail_ux(home):
+    """When upstream's excerpt fits, the plugin must not replace it with a tameru render."""
+    engine = build_through_agent_init(session_db=FakeSessionDB())
+    from agent.context_compressor import ContextCompressor
+    if not hasattr(ContextCompressor, "_demote_unread_at"):
+        pytest.skip("pinned Hermes predates the unread-row seam")
+    rows = 100
+    calls = [{
+        "id": f"e{i}", "type": "function",
+        "function": {"name": "terminal", "arguments": json.dumps({"command": f"cat log-{i}"})},
+    } for i in range(rows)]
+    messages = [
+        {"role": "system", "content": "s"},
+        {"role": "user", "content": "inspect the logs"},
+        {"role": "assistant", "content": "", "tool_calls": calls},
+    ]
+    messages.extend(
+        {"role": "tool", "tool_call_id": f"e{i}", "content": hp.terminal_result(("x" * 1490) + str(i)), "tool_name": "terminal"}
+        for i in range(rows)
+    )
+    out, n = engine._prune_old_tool_results(messages, protect_tail_count=4)
+    assert out is not messages and n > 0
+    demoted = [m for m in out if m.get("role") == "tool" and "--- begin excerpt ---" in str(m.get("content"))]
+    assert demoted, "upstream unread excerpts were bypassed"
+    assert all(not is_tameru_rendered(m["content"]) for m in demoted)
+    before = [m["content"] for m in demoted]
+    out2, _ = engine._prune_old_tool_results(out, protect_tail_count=4)
+    after = [m["content"] for m in out2 if m.get("role") == "tool" and "--- begin excerpt ---" in str(m.get("content"))]
+    assert after == before, "a later pressure pass must not demote the excerpt itself"
 
 
 def _japanese_log_chat() -> list[dict]:
