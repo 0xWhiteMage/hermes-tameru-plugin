@@ -10,7 +10,7 @@ All notable changes to this project are documented here. The format follows
 - **Shadow posture evaluation.** `tests/eval/shadow_select.py` replays adaptive and fixed posture candidates as isolated end-to-end branches and writes conservative per-scenario/window recommendations. It is evidence-only in this stage: production policy is unchanged and no recommendation is applied automatically.
 
 ### Changed
-- **The vendored engine tracks the current 1.10.0-line source at `6ea331c`.** Since the `v0.1.0` tag (`d37fd43`, the engine release commit) the copy has picked up the post-release pin/ANSI alignment fixes, huge-input sampling hardening and dense-log performance work. The plugin version is unchanged because this line has not been released; `/tameru stats` continues to report engine `1.10.0` plus the vendored commit.
+- **The vendored engine tracks the current 1.10.0-line source at `5574134`.** Since `be2033e` the copy picks up merged upstream fixes for malformed hexadecimal arrays, scalar JSON and report probes, nested YAML/settings restoration, stale-scan and probe bounds, and supersession scope handling. `VENDORED_FROM` records the exact commit; the plugin version is unchanged because this line has not been released.
 
 ### Fixed
 - **Stale Keep/Restore edits can always be cleared.** A failed edit whose shortened row later left the live history used to be impossible to `unkeep` or `cancel`, so it still counted toward the edit cap; expired edits likewise could not be removed with `unkeep`. `unkeep` now drops the edit even when the row is no longer live or its activity row has been evicted.
