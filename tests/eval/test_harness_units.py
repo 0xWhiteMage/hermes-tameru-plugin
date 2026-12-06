@@ -1050,3 +1050,106 @@ def test_unrealistic_session_keeps_the_old_behaviour():
     sess.request(_big(8000))
     assert sess.overflow_errors == 0 and sess.failed_turns == 0 and len(sess.request_chars) == 1
     assert sess.requests_over_window == 1 and sess.max_sent_tokens > 100  # sent anyway; reported, not rejected
+
+
+def test_run_hex_scrub_replaces_only_the_run_directory_hex():
+    """Newer Hermes extracts prune-archive paths into summary anchors; the run hex is harness noise, not content."""
+    from eval.replay import _scrub_run_hex
+
+    run_hex = "624694cd8a56456992faf234875585aa"
+    payload = {
+        "metrics": {"compactions": 2},
+        "series": [[{"row": f"hermes/.replay-runs/{run_hex}/cache/pruned/s.txt", "n": 1}]],
+        "final_request": [
+            {"role": "user", "content": f"commits: {run_hex}(x2)\nfiles: hermes/.replay-runs/{run_hex}/cache/pruned/s.txt"},
+            {"role": "assistant", "content": "unrelated"},
+        ],
+    }
+    _scrub_run_hex(payload, run_hex)
+    mask = "<run>" + "_" * 27
+    assert payload["series"][0][0]["row"] == f"hermes/.replay-runs/{mask}/cache/pruned/s.txt"
+    assert payload["final_request"][0]["content"] == f"commits: {run_hex}(x2)\nfiles: hermes/.replay-runs/{mask}/cache/pruned/s.txt"
+    assert payload["final_request"][1]["content"] == "unrelated"
+    assert payload["metrics"] == {"compactions": 2}
+    # a different hex stays: it is content, not this run's noise
+    other = {"final_request": [{"content": "commits: 4cc3ae84ed084ba5b721d3e198a155d3(x1)"}]}
+    _scrub_run_hex(other, run_hex)
+    assert "4cc3ae84ed084ba5b721d3e198a155d3" in other["final_request"][0]["content"]
+
+
+def test_run_hex_scrub_leaves_the_same_prefix_outside_a_replay_home_path():
+    """A bare or ordinary-content prefix is real output and must still affect comparison."""
+    from eval.replay import _scrub_run_hex
+
+    run_hex = "624694cd8a56456992faf234875585aa"
+    payload = {"final_request": [{"content": f"commits: {run_hex[:20]}(x2)"}]}
+    _scrub_run_hex(payload, run_hex)
+    assert payload["final_request"][0]["content"] == f"commits: {run_hex[:20]}(x2)"
+
+
+def test_run_hex_scrub_masks_the_full_hex_in_an_anchor_commit_line():
+    """Current Hermes harvests the random home hex into mechanical commit anchors."""
+    from eval.replay import _scrub_run_hex
+
+    run_hex = "624694cd8a56456992faf234875585aa"
+    mask = "<run>" + "_" * 27
+    heading = "## Anchor Index (mechanically extracted, exact)"
+    outside = f"commits: {run_hex}(x2)"
+    content = (
+        outside
+        + f"\n\n{heading}\ncommits: {run_hex}(x3)\nfiles: src/app.py\n"
+        + "(Exact identifiers from the compacted region — use these verbatim.)\n"
+    )
+    payload = {"final_request": [{"content": content}]}
+    _scrub_run_hex(payload, run_hex)
+    assert payload["final_request"][0]["content"] == (
+        outside
+        + f"\n\n{heading}\ncommits: {mask}(x3)\nfiles: src/app.py\n"
+        + "(Exact identifiers from the compacted region — use these verbatim.)\n"
+    )
+
+
+def test_run_hex_scrub_masks_a_capped_path_prefix_at_its_original_length():
+    """A fake-summary record can end inside the random home hex; that harness noise is still masked,
+    while the length-preserving mask keeps differently truncated rows visibly different."""
+    from eval.replay import _scrub_run_hex
+
+    run_hex = "624694cd8a56456992faf234875585aa"
+    truncated = {"final_request": [{"content": f"files: .replay-runs/{run_hex[:20]}"}]}
+    _scrub_run_hex(truncated, run_hex)
+    assert truncated["final_request"][0]["content"] == "files: .replay-runs/" + ("<run>" + "_" * 27)[:20]
+
+    full = {"final_request": [{"content": f"files: .replay-runs/{run_hex}"}]}
+    shorter = {"final_request": [{"content": f"files: .replay-runs/{run_hex[:20]}"}]}
+    _scrub_run_hex(full, run_hex)
+    _scrub_run_hex(shorter, run_hex)
+    assert full != shorter
+
+
+def test_run_hex_scrub_keeps_a_cross_run_home_with_the_same_prefix_distinct():
+    """A different run home may share the minimum masked prefix; its unmasked suffix still differs."""
+    from eval.replay import _scrub_run_hex
+
+    run_hex = "624694cd8a56456992faf234875585aa"
+    other_hex = run_hex[:8] + ("0" if run_hex[8] != "0" else "1") + run_hex[9:]
+    current = {"final_request": [{"content": f"files: .replay-runs/{run_hex}/cache/pruned/s.txt"}]}
+    other = {"final_request": [{"content": f"files: .replay-runs/{other_hex}/cache/pruned/s.txt"}]}
+    _scrub_run_hex(current, run_hex)
+    _scrub_run_hex(other, run_hex)
+    assert current != other
+    assert current["final_request"][0]["content"] != other["final_request"][0]["content"]
+
+
+def test_run_hex_scrub_never_masks_a_real_content_difference():
+    """Two payloads differing in a real content field must still differ after the scrub: only the exact
+    run hex is replaced, so divergence anywhere else survives byte comparison."""
+    from eval.replay import _scrub_run_hex
+
+    run_hex = "624694cd8a56456992faf234875585aa"
+    base = {"final_request": [{"content": f"files: .replay-runs/{run_hex}/cache/pruned/s.txt"}]}
+    import copy
+    a, b = copy.deepcopy(base), copy.deepcopy(base)
+    b["final_request"][0]["content"] += "\nreal divergence"
+    _scrub_run_hex(a, run_hex)
+    _scrub_run_hex(b, run_hex)
+    assert a != b
