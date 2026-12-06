@@ -76,8 +76,8 @@ def kept_keys(rendered: str) -> frozenset:
     for line in rendered.replace("\r\n", "\n").split("\n"):
         if line.strip():
             keys.add(line_key(line))
-            if len(keys) >= _KEPT_CAP:
-                break
+            if len(keys) > _KEPT_CAP:
+                return frozenset()   # a partial set would mark kept lines as left out; no flags is the safe answer
     return frozenset(keys)
 
 
