@@ -251,6 +251,25 @@ def test_unkeep_clears_a_stale_edit_even_after_its_activity_row_is_evicted():
     assert ref not in engine._edits.entries
 
 
+def test_a_kept_row_is_not_evicted_from_activity_by_newer_rows():
+    engine, out, idx, ref, original = _shortened()
+    engine.edit_change("keep", ref)
+    _turn(engine)
+    change = engine._activity.get(ref)
+    additions = [
+        dataclasses.replace(change, ref=f"{n:016x}", current_digest="x" * 64, original_digest="x" * 64,
+                            identity=(("message_uid", f"unrelated-{n}"),))
+        for n in range(engine._activity.limit)
+    ]
+    engine._activity.defer(additions, out)
+
+    engine._observe_activity(out)
+
+    assert engine._activity.get(ref) is not None
+    overlaid = engine._edits_overlay(out)
+    assert overlaid is not None and overlaid[idx]["content"] == original
+
+
 def test_cancel_drops_what_has_not_started_but_not_what_is_running():
     engine, out, idx, ref, original = _shortened()
     engine.edit_change("restore", ref)
