@@ -18,11 +18,13 @@ imported when a lookup first runs, so a plugin dir without it still loads.
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 import re
 import subprocess
 import sys
 import threading
+import time
 from collections import OrderedDict
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -37,17 +39,25 @@ DEFAULT_MAX_CHARS = 12_000
 MAX_MAX_CHARS = 50_000
 MAX_GREP_CHARS = 200
 MAX_SCAN_ROWS = 20_000    # newest session rows a lookup considers
+ARCHIVE_PAGE_ROWS = 500   # rows per archive page, so a recovery deadline is checked between database reads
+GREP_CLEANUP_ALLOWANCE = 0.1  # documented seconds reserved for killing/reaping a grep child and joining its pump threads
 DEFAULT_GREP_TIMEOUT = 2.0        # seconds a grep that may backtrack can run (in a child process) before it is killed
 DEFAULT_GREP_LINE_CHARS = 20_000  # chars of each line a grep scans (defence in depth; the rest of the line is not searched)
 
 # The child that runs a grep which may backtrack: ``re`` cannot be interrupted in-process, a process can be killed.
 # Stdlib only, isolated (-I) and without site (-S), so it starts in tens of milliseconds and imports nothing of the
-# host. Input: JSON {"p": pattern, "t": [line, ...]} on stdin (ASCII: surrogates escaped); output: JSON hit indexes.
+# host. Input: one JSON header line {"p": pattern, "m": hit limit}, then one JSON string per line to scan
+# (ASCII: surrogates and line breaks escaped); output: JSON hit indexes.
 _GREP_CHILD = (
     "import json,re,sys\n"
-    "d=json.loads(sys.stdin.buffer.read().decode('ascii'))\n"
-    "p=re.compile(d['p'],re.IGNORECASE)\n"
-    "sys.stdout.write(json.dumps([i for i,t in enumerate(d['t']) if p.search(t)]))\n"
+    "h=json.loads(sys.stdin.buffer.readline().decode('ascii'))\n"
+    "p=re.compile(h['p'],re.IGNORECASE)\n"
+    "limit=h['m']\n"
+    "hits=[]\n"
+    "for i,line in enumerate(sys.stdin.buffer):\n"
+    "    t=json.loads(line)\n"
+    "    if p.search(t) and len(hits)<limit: hits.append(i)\n"
+    "sys.stdout.write(json.dumps(hits))\n"
 )
 
 EXPAND_SCHEMA: dict[str, Any] = {
@@ -95,6 +105,69 @@ READ_ORIGINAL_SCHEMA = {**EXPAND_SCHEMA, "name": READ_ORIGINAL_TOOL_NAME}
 _REF_RE = re.compile(r"[0-9a-f]{16}|[0-9a-f]{8}")
 _NESTED_QUANTIFIER_RE = re.compile(r"[)][*+]|[)][{]\d*,?\d*[}]")   # fallback when ``re``'s parser is unreachable
 _TERMINATOR_RE = re.compile(r"(\r\n|\r|\n)")   # the same line breaks ``render`` counts lines by
+
+
+class _RecoveryTimeout(Exception):
+    """The end-to-end recovery budget ran out."""
+
+
+class _ArchiveUnavailable(Exception):
+    """The host cannot bound archive reads enough to offer deadline-aware recovery."""
+
+
+class _Deadline:
+    """Shared wall-clock budget for one recovery call."""
+
+    def __init__(self, timeout: float) -> None:
+        self.timeout = timeout
+        self.at = time.monotonic() + timeout
+
+    def remaining(self) -> float:
+        return self.at - time.monotonic()
+
+    def expired(self) -> bool:
+        return self.remaining() <= 0
+
+    def check(self) -> None:
+        if self.expired():
+            raise _RecoveryTimeout
+
+
+def _operation_timeout_message(timeout: float) -> str:
+    return (
+        f"recovery timed out after {timeout:g} s before the original could be returned; "
+        "narrow the line range or simplify grep"
+    )
+
+
+def _line_count(text: str, deadline: _Deadline | None = None) -> int:
+    """Lines in ``text`` under ``_TERMINATOR_RE`` without materializing them."""
+    deadline = deadline or _Deadline(float("inf"))
+    deadline.check()
+    lines = text.count("\n")
+    deadline.check()
+    carriage_returns = text.count("\r")
+    deadline.check()
+    joined = text.count("\r\n")
+    deadline.check()
+    return lines + carriage_returns - joined + 1
+
+
+def _iter_lines(text: str, deadline: _Deadline | None = None):
+    """Yield ``(1-based number, line text, original line break)`` lazily."""
+    pos = 0
+    number = 1
+    for match in _TERMINATOR_RE.finditer(text):
+        if deadline is not None and number % 64 == 0:
+            deadline.check()
+        yield number, text[pos:match.start()], match.group(0)
+        pos = match.end()
+        number += 1
+    if deadline is not None:
+        deadline.check()
+    yield number, text[pos:], ""
+
+
 _MISS_HINT = "session_search(query=..., role_filter='tool', session_id='{session_id}')"
 
 
@@ -125,30 +198,109 @@ def _linear_pattern(pattern: str) -> bool:
         return False
 
 
+def _grep_timeout_message(timeout: float) -> str:
+    return (
+        f"grep timed out after {timeout:g} s and was stopped: the pattern backtracks too much on this output; "
+        "simplify it (a literal word, or fewer .* / \\w* repeats)"
+    )
+
+
 def _grep_hits(
-    pattern: re.Pattern[str], texts: list[str], timeout: float,
+    pattern: re.Pattern[str], texts, timeout: float, deadline: _Deadline | None = None,
 ) -> tuple[list[int] | None, str]:
     """Indexes of ``texts`` that ``pattern`` matches: ``(hits, "")``, or ``(None, error)`` when the search ran past
-    ``timeout`` seconds (the child is killed) or the child could not run."""
+    ``timeout`` seconds (the child is killed) or the child could not run. ``texts`` may be a lazy iterable. A nonlinear
+    search streams the iterable through one isolated child, so neither side materializes dense output line-object by
+    line-object and one slow pattern cannot hang the host.
+    """
+    hit_limit = MAX_MAX_CHARS + 2
     if _linear_pattern(pattern.pattern):
-        return [i for i, text in enumerate(texts) if pattern.search(text)], ""
+        hits = []
+        for i, text in enumerate(texts):
+            if deadline is not None and i % 64 == 0:
+                deadline.check()
+            if pattern.search(text) and len(hits) < hit_limit:
+                hits.append(i)
+        return hits, ""
     if not sys.executable:   # an embedded interpreter has no program to start
         return None, "grep could not run in a child process (no Python executable); use a literal pattern"
-    payload = json.dumps({"p": pattern.pattern, "t": texts}).encode("ascii")
+
+    iterator = iter(texts)
     try:
-        done = subprocess.run(
-            [sys.executable, "-I", "-S", "-c", _GREP_CHILD], input=payload, capture_output=True,
-            timeout=timeout, check=False, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
-    except subprocess.TimeoutExpired:
-        return None, (
-            f"grep timed out after {timeout:g} s and was stopped: the pattern backtracks too much on this output; "
-            "simplify it (a literal word, or fewer .* / \\w* repeats)"
+        first = next(iterator)
+    except StopIteration:
+        return [], ""
+    # Pulling the first searchable line happens before the child starts. Its cost still comes out of the shared deadline.
+    if deadline is not None:
+        deadline.check()
+    child_timeout = timeout if deadline is None else min(timeout, max(0.0, deadline.remaining()))
+    if child_timeout <= 0:
+        return None, _operation_timeout_message(timeout)
+    try:
+        proc = subprocess.Popen(
+            [sys.executable, "-I", "-S", "-c", _GREP_CHILD], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
     except (OSError, ValueError, TypeError) as exc:
         return None, f"grep could not run in a child process ({type(exc).__name__}); use a literal pattern"
+
+    output: list[bytes] = []
+    write_errors: list[str] = []
+    read_errors: list[str] = []
+
+    def write_input() -> None:
+        assert proc.stdin is not None
+        try:
+            proc.stdin.write(json.dumps({"p": pattern.pattern, "m": hit_limit}, separators=(",", ":")).encode("ascii") + b"\n")
+            proc.stdin.write(json.dumps(first).encode("ascii") + b"\n")
+            for text in iterator:
+                proc.stdin.write(json.dumps(text).encode("ascii") + b"\n")
+        except Exception as exc:
+            write_errors.append(type(exc).__name__)
+        finally:
+            try:
+                assert proc.stdin is not None
+                proc.stdin.close()
+            except Exception:
+                pass
+
+    def read_output() -> None:
+        assert proc.stdout is not None
+        try:
+            while True:
+                chunk = proc.stdout.read(65_536)
+                if not chunk:
+                    break
+                output.append(chunk)
+        except Exception as exc:
+            read_errors.append(type(exc).__name__)
+
+    writer = threading.Thread(target=write_input, daemon=True)
+    reader = threading.Thread(target=read_output, daemon=True)
+    writer.start()
+    reader.start()
+    timed_out = False
+    if deadline is not None:
+        child_timeout = min(timeout, max(0.0, deadline.remaining()))
     try:
-        hits = json.loads(done.stdout.decode("ascii"))
+        proc.wait(timeout=child_timeout)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        proc.kill()
+        try:
+            proc.wait(timeout=GREP_CLEANUP_ALLOWANCE / 2)
+        except subprocess.TimeoutExpired:
+            pass
+    writer.join(GREP_CLEANUP_ALLOWANCE / 5)
+    reader.join(GREP_CLEANUP_ALLOWANCE / 5)
+    if deadline is not None and deadline.expired():
+        return None, _operation_timeout_message(timeout)
+    if timed_out:
+        return None, _grep_timeout_message(timeout)
+    if write_errors or read_errors or proc.returncode != 0:
+        return None, "grep could not run in a child process (no result); use a literal pattern"
+    try:
+        hits = json.loads(b"".join(output).decode("ascii"))
     except (ValueError, UnicodeDecodeError):
         return None, "grep could not run in a child process (no result); use a literal pattern"
     return [int(i) for i in hits], ""
@@ -400,12 +552,19 @@ def expand(
     raises. The answer for a web, browser or MCP result (the store knows the tool; an archived one is
     told by Hermes' wrapper at the start of its text) is wrapped whole as untrusted data, like the result was.
 
-    A ``grep`` with any repeat or alternation runs in a child process killed after ``grep_timeout`` seconds (an
-    error asks the model to simplify the pattern); each line is searched in its first ``grep_line_chars`` chars
+    The whole read is bounded by ``grep_timeout`` seconds end to end. A ``grep`` with any repeat or alternation runs in
+    a child process killed inside that budget (an error asks the model to simplify the pattern); process reaping and pump-thread
+    cleanup have a separate measured allowance of at most ``GREP_CLEANUP_ALLOWANCE`` seconds because a kill cannot itself be
+    interrupted. Archive hosts that accept a ``timeout``/``deadline`` fetch argument receive the remaining budget; current Hermes
+    exposes neither, so one database read cannot be interrupted and the deadline is enforced cooperatively immediately after it returns.
+    Older whole-read hosts without such an argument return an explicit unavailable result rather than blocking past the deadline. Each line is searched in its first ``grep_line_chars`` chars
     (``lines_capped`` counts the lines that were longer).
     """
     try:
-        return _expand(store, args, session_lookup, session_id, grep_timeout, grep_line_chars)
+        deadline = _Deadline(grep_timeout)
+        return _expand(store, args, session_lookup, session_id, grep_timeout, grep_line_chars, deadline)
+    except _RecoveryTimeout:
+        return _error(_operation_timeout_message(grep_timeout))
     except Exception as exc:  # a tool call must always answer with JSON
         return _error(f"tameru_read_original failed: {type(exc).__name__}: {exc}")
 
@@ -436,6 +595,7 @@ def screen_original(text: str | None) -> str | None:
 def lookup_original(
     store: OriginalStore, ref: str,
     session_lookup: Callable[[str], str | None] | None, *, cache: bool,
+    deadline: _Deadline | None = None,
 ) -> tuple[StoredOriginal | None, str]:
     """Resolve ``ref`` to one ``(StoredOriginal | None, 'memory'|'archive')``.
 
@@ -445,6 +605,8 @@ def lookup_original(
     wrong original. ``cache=True`` records the archive hit under the selected
     canonical key; ``cache=False`` never touches the store.
     """
+    if isinstance(session_lookup, _SessionLookup):
+        session_lookup.deadline = deadline
     if len(ref) == 8 and isinstance(session_lookup, _SessionLookup):
         memory = store.matches(ref)
         if len(memory) > 1:
@@ -482,6 +644,8 @@ def lookup_original(
     if session_lookup is not None:
         try:
             text = session_lookup(ref)
+        except (_RecoveryTimeout, _ArchiveUnavailable):
+            raise
         except Exception:
             text = None
         if text is not None:
@@ -496,6 +660,7 @@ def lookup_original(
 def _expand(
     store: OriginalStore, args: Any, session_lookup: Callable[[str], str | None] | None,
     session_id: str, grep_timeout: float = DEFAULT_GREP_TIMEOUT, grep_line_chars: int = DEFAULT_GREP_LINE_CHARS,
+    deadline: _Deadline | None = None,
 ) -> str:
     if isinstance(args, str):
         try:
@@ -529,10 +694,15 @@ def _expand(
                 "repeat, \\s+, .*)."
             )
 
-    entry, _source = lookup_original(store, ref, session_lookup, cache=True)
+    try:
+        entry, _source = lookup_original(store, ref, session_lookup, cache=True, deadline=deadline)
+    except _ArchiveUnavailable as exc:
+        return _error(str(exc))
     if _source == SECRET_SOURCE:
         return _error("That output held a credential, so Tameru does not keep or show it. "
                       "Re-run the command if you need it again.")
+    if deadline is not None:
+        deadline.check()
     original = entry.text if entry is not None else None
     tool = entry.tool if entry is not None else ""
     if original is None:
@@ -541,9 +711,7 @@ def _expand(
             hint=_MISS_HINT.format(session_id=session_id or "<id>"),
         )
 
-    parts = _TERMINATOR_RE.split(original)   # text, break, text, ..., text
-    texts, breaks = parts[0::2], parts[1::2]
-    total = len(texts)
+    total = _line_count(original, deadline)
     first = first or 1
     last = min(last or total, total)
     if first > total:
@@ -551,31 +719,54 @@ def _expand(
     if last < first:
         return _error("end_line must not be before start_line", total_lines=total)
 
-    chosen = list(range(first, last + 1))
     capped = 0
     if pattern is not None:
         cap = max(1, grep_line_chars)
-        capped = sum(1 for n in chosen if len(texts[n - 1]) > cap)
-        hits, failure = _grep_hits(pattern, [texts[n - 1][:cap] for n in chosen], grep_timeout)
+
+        def scan_lines():
+            nonlocal capped
+            for n, line, _break in _iter_lines(original, deadline):
+                if n > last:
+                    break
+                if n < first:
+                    continue
+                capped += int(len(line) > cap)
+                yield line[:cap]
+
+        hits, failure = _grep_hits(pattern, scan_lines(), grep_timeout, deadline)
         if hits is None:
             return _error(failure)
-        chosen = [chosen[i] for i in hits]
+    else:
+        hits = []
+
     content: list[str] = []
     returned: list[int] = []
     used = 0
     truncated = False
-    for n in chosen:
-        line = texts[n - 1] + (breaks[n - 1] if n <= len(breaks) else "")
-        overhead = len(str(n)) + 2 if pattern is not None else 0
-        if used + len(line) + overhead > limit:
-            truncated = True
-            if not content:   # one oversized line: its head, so the call still makes progress
-                content.append(line[:max(1, limit - overhead)])
-                returned.append(n)
-            break
-        content.append(line)
-        returned.append(n)
-        used += len(line) + overhead
+    if pattern is None or hits:
+        stop = last if pattern is None else first + hits[-1]
+        hit_index = 0
+        for n, text, line_break in _iter_lines(original, deadline):
+            if n > stop:
+                break
+            if pattern is None:
+                if n < first:
+                    continue
+            else:
+                if n != first + hits[hit_index]:
+                    continue
+                hit_index += 1
+            line = text + line_break
+            overhead = len(str(n)) + 2 if pattern is not None else 0
+            if used + len(line) + overhead > limit:
+                truncated = True
+                if not content:   # one oversized line: its head, so the call still makes progress
+                    content.append(line[:max(1, limit - overhead)])
+                    returned.append(n)
+                break
+            content.append(line)
+            returned.append(n)
+            used += len(line) + overhead
     result: dict[str, Any] = {
         "ref": ref,
         "total_lines": total,
@@ -628,33 +819,91 @@ def _resolve_ref(keys: Any, ref: str) -> str | None:
 
 def _ref_index(
     rows: list[tuple[dict, str]], make_ref: Callable[[dict, str], str], *, fallback: bool,
+    deadline: _Deadline | None = None,
 ) -> dict[str, str]:
     """``ref -> original`` over ``rows``, from each row's likeliest identity (or its fallbacks)."""
     index: dict[str, str] = {}
-    for row, content in rows:
+    for position, (row, content) in enumerate(rows):
+        if deadline is not None and position % 64 == 0:
+            deadline.check()
         views = _identity_views(row)
         for view in views[1:] if fallback else views[:1]:
             index.setdefault(make_ref(view, content), content)
+    if deadline is not None:
+        deadline.check()
     return index
 
 
-def _archived_messages(session_db: Any, session_id: str) -> list:
-    """Every row of ``session_id`` the archive holds, compaction-archived ones included.
+def _archive_deadline_parameters(session_db: Any) -> set[str]:
+    """Explicit archive-read budget parameters the host exposes, if any."""
+    try:
+        parameters = inspect.signature(session_db.get_messages).parameters
+    except (TypeError, ValueError):
+        return set()
+    return {"timeout", "deadline"} & set(parameters)
 
-    After a compaction that rotated the session (Hermes' parent -> child split) the rows a ref names stay in the
-    parent session, so the read covers the verified compression lineage when this Hermes can (``include_ancestors``);
-    an older ``get_messages`` without that argument gives the session alone.
+
+def _archive_call(session_db: Any, session_id: str, deadline: _Deadline | None, **kwargs):
+    """One archive read, forwarding the remaining budget to hosts with an explicit timeout/deadline parameter."""
+    if deadline is not None:
+        supported = _archive_deadline_parameters(session_db)
+        if "timeout" in supported:
+            kwargs["timeout"] = max(0.0, deadline.remaining())
+        elif "deadline" in supported:
+            kwargs["deadline"] = deadline.at
+    return session_db.get_messages(session_id, **kwargs)
+
+
+def _iter_archive_pages(session_db: Any, session_id: str, deadline: _Deadline | None = None):
+    """Yield archive pages newest-first, checking the recovery deadline between database reads.
+
+    Each page is chronological within itself. With a deadline, hosts that cannot page (or otherwise bound)
+    the read are unavailable rather than allowed to block the tool; without one, older Hermes keeps the
+    former whole-read compatibility fallback.
     """
-    # Newer Hermes dedupes ``include_compacted`` reads to one row per logical message (the live, shortened one), so
-    # the superseded originals only come back with ``include_inactive``; older Hermes has no such argument.
-    for kwargs in (dict(include_inactive=True, include_compacted=True, include_ancestors=True),
-                   dict(include_compacted=True, include_ancestors=True),
-                   dict(include_compacted=True)):
+    variants = (dict(include_inactive=True, include_compacted=True, include_ancestors=True),
+                dict(include_compacted=True, include_ancestors=True),
+                dict(include_compacted=True))
+    for kwargs in variants:
         try:
-            return session_db.get_messages(session_id, **kwargs)
+            offset = 0
+            while offset < MAX_SCAN_ROWS:
+                if deadline is not None:
+                    deadline.check()
+                limit = min(ARCHIVE_PAGE_ROWS, MAX_SCAN_ROWS - offset)
+                page = _archive_call(session_db, session_id, deadline, **kwargs, limit=limit, offset=offset, latest=True)
+                if deadline is not None:
+                    deadline.check()
+                if not page:
+                    break
+                yield list(page)
+                if len(page) < limit:
+                    break
+                offset += len(page)
+            return
         except TypeError:
-            continue
-    return session_db.get_messages(session_id)
+            if deadline is not None:
+                continue
+            try:
+                yield list(_archive_call(session_db, session_id, None, **kwargs))
+                return
+            except TypeError:
+                continue
+    if deadline is not None:
+        if not _archive_deadline_parameters(session_db):
+            raise _ArchiveUnavailable(
+                "session archive recovery is unavailable on this Hermes host: it has no bounded archive read, "
+                "so the recovery deadline cannot be honored"
+            )
+    yield list(_archive_call(session_db, session_id, deadline))
+
+
+def _archived_messages(session_db: Any, session_id: str, deadline: _Deadline | None = None) -> list:
+    """The bounded newest archive rows in chronological order, compaction-archived ones included."""
+    pages = []
+    for page in _iter_archive_pages(session_db, session_id, deadline):
+        pages.insert(0, page)
+    return [row for page in pages for row in page]
 
 
 class _SessionLookup:
@@ -671,26 +920,81 @@ class _SessionLookup:
                  make_ref: Callable[[dict, str], str],
                  project: Callable[[str], str] | None = None) -> None:
         self.db = session_db
+        self.deadline: _Deadline | None = None
         self.sid = session_id
         self.maker = make_ref
         self.project = project
         self.rows: list[tuple[dict, str]] | None = None
+        self._pages: list[list] = []
+        self._page_iterator = None
+        self._pages_complete = False
         self.indexes: list[dict[str, str]] = []
         self._digests: dict[str, str] | None = None
+
+    def _page_iter(self):
+        """Yield cached archive pages, then resume the underlying paged read without duplicating pages."""
+        position = 0
+        while True:
+            if position < len(self._pages):
+                yield self._pages[position]
+            elif self._pages_complete:
+                return
+            else:
+                if self._page_iterator is None:
+                    self._page_iterator = iter(_iter_archive_pages(self.db, self.sid, self.deadline))
+                try:
+                    page = next(self._page_iterator)
+                except StopIteration:
+                    self._pages_complete = True
+                    return
+                except Exception:
+                    self._page_iterator = None
+                    self._pages = []
+                    raise
+                if len(page) > ARCHIVE_PAGE_ROWS:
+                    page = page[-MAX_SCAN_ROWS:]
+                self._pages.append(page)
+                yield page
+            position += 1
+
+    @staticmethod
+    def _tool_rows(page: list, deadline: _Deadline | None) -> list[tuple[dict, str]]:
+        rows = []
+        for row_position, row in enumerate(page):
+            if deadline is not None and row_position % 64 == 0:
+                deadline.check()
+            if isinstance(row, dict) and row.get("role") == "tool" and isinstance(row.get("content"), str):
+                rows.append((row, row["content"]))
+        return rows
+
+    def _exact_archive_text(self, ref: str) -> str | None:
+        """An exact 16-hex hit, scanning newest pages first and stopping as soon as it is proved."""
+        for fallback in (False, True):
+            for page in self._page_iter():
+                rows = self._tool_rows(page, self.deadline)
+                index = _ref_index(rows, self.maker, fallback=fallback, deadline=self.deadline)
+                content = index.get(ref)
+                if content is not None:
+                    return content
+        return None
 
     def _index(self, position: int) -> dict[str, str] | None:
         try:
             if self.rows is None:
-                messages = _archived_messages(self.db, self.sid)
-                self.rows = [
-                    (row, row["content"]) for row in messages[-MAX_SCAN_ROWS:]
-                    if isinstance(row, dict) and row.get("role") == "tool"
-                    and isinstance(row.get("content"), str)
-                ]
+                pages = list(self._page_iter())
+                messages = [row for page in reversed(pages) for row in page]
+                self.rows = []
+                for row_position, row in enumerate(messages[-MAX_SCAN_ROWS:]):
+                    if self.deadline is not None and row_position % 64 == 0:
+                        self.deadline.check()
+                    if isinstance(row, dict) and row.get("role") == "tool" and isinstance(row.get("content"), str):
+                        self.rows.append((row, row["content"]))
             while len(self.indexes) <= position and len(self.indexes) < 2:
                 self.indexes.append(
-                    _ref_index(self.rows, self.maker, fallback=bool(self.indexes)))
+                    _ref_index(self.rows, self.maker, fallback=bool(self.indexes), deadline=self.deadline))
             return self.indexes[position] if position < len(self.indexes) else None
+        except (_RecoveryTimeout, _ArchiveUnavailable):
+            raise
         except Exception:
             return None
 
@@ -707,7 +1011,9 @@ class _SessionLookup:
                 return None
             if self._digests is None:
                 self._digests = {}
-                for _, raw in self.rows:
+                for position, (_, raw) in enumerate(self.rows):
+                    if self.deadline is not None and position % 64 == 0:
+                        self.deadline.check()
                     digest = hashlib.sha256(raw.encode("utf-8", "surrogatepass")).hexdigest()
                     self._digests.setdefault(digest, raw)
             # A ref was made from one id the message carried at the time (render._UID_KEYS order); the stored copy
@@ -722,6 +1028,8 @@ class _SessionLookup:
                 return None
             raw = next(iter(found))
             return self.project(raw) if self.project is not None else raw
+        except (_RecoveryTimeout, _ArchiveUnavailable):
+            raise
         except Exception:
             return None
 
@@ -750,18 +1058,12 @@ class _SessionLookup:
                 if not found or len(found) != 1:
                     return None
                 return next(iter(found.values()))
-            index = self._index(0)
-            if index is None:
-                return None
-            content = index.get(ref)
-            if content is None:
-                index = self._index(1)
-                if index is None:
-                    return None
-                content = index.get(ref)
+            content = self._exact_archive_text(ref)
             if content is None:
                 return None
             return self.project(content) if self.project is not None else content
+        except (_RecoveryTimeout, _ArchiveUnavailable):
+            raise
         except Exception:
             return None
 
