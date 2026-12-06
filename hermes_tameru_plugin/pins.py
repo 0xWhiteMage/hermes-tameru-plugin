@@ -20,6 +20,7 @@ from .tameru.compress_context import contains_secret
 
 HEADING = "## Pinned by you (Tameru, verbatim)"
 MAX_PINS = 5
+RESTORE_CANDIDATES = 20
 PIN_CHARS = 300
 TOTAL_CHARS = 1500
 _CONTROL = re.compile(r"[\x00-\x1f\x7f\u2028\u2029\u202a-\u202e\u2066-\u2069]")   # control characters, line separators and direction overrides, written as escapes
@@ -68,16 +69,23 @@ class PinState:
             raise PolicyError("There is no pin with that number. /tameru pins lists them.")
         return self.items.pop(number - 1)
 
-    def load(self, record: Any) -> None:
-        """Restore saved pins; anything that does not clean up or does not fit is ignored."""
+    def load(self, record: Any) -> str | None:
+        """Restore saved pins, checking at most ``RESTORE_CANDIDATES`` rows; return the restoration warning, if one applies."""
         self.items = []
         if not isinstance(record, list):
-            return
-        for text in record[:MAX_PINS]:
+            return None
+        examined = 0
+        for text in record:
+            if len(self.items) >= MAX_PINS:
+                return None
+            if examined >= RESTORE_CANDIDATES:
+                return f"Only the first {RESTORE_CANDIDATES} saved pin entries were checked; later entries were not restored."
+            examined += 1
             try:
                 self.add(text)
             except PolicyError:
                 continue
+        return None
 
 
 def merge_pins(summary: str, state: PinState | None) -> str:

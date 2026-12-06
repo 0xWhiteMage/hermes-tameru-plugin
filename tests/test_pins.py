@@ -2,13 +2,14 @@
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 
 import pytest
 from engine_support import make_engine
 from test_autotune_engine import _MetaDB, bind_meta
 
 from hermes_tameru_plugin.config import TameruSettings
-from hermes_tameru_plugin.pins import HEADING, MAX_PINS, PIN_CHARS, TOTAL_CHARS, PinState, clean_pin, merge_pins
+from hermes_tameru_plugin.pins import HEADING, MAX_PINS, PIN_CHARS, RESTORE_CANDIDATES, TOTAL_CHARS, PinState, clean_pin, merge_pins
 from hermes_tameru_plugin.session_policy import PolicyError
 
 SECRET = "gh" + "p_" + "A1b2C3d4E5" * 3
@@ -66,6 +67,38 @@ def test_unpin_by_number():
     assert state.drop(1) == "one" and state.items == ["two"]
     with pytest.raises(PolicyError):
         state.drop(5)
+
+
+def test_load_ignores_invalid_entries_without_discarding_later_valid_pins():
+    state = PinState()
+    state.load(["x" * (PIN_CHARS + 1)] * MAX_PINS + ["valid"])
+    assert state.items == ["valid"]
+
+
+def test_load_recovers_a_valid_pin_within_the_candidate_cap():
+    state = PinState()
+    issue = state.load(["x" * (PIN_CHARS + 1)] * (RESTORE_CANDIDATES - 1) + ["valid"])
+    assert state.items == ["valid"] and issue is None
+
+
+def test_load_reports_candidate_cap_exhaustion_without_scanning_the_whole_record():
+    state = PinState()
+    issue = state.load(["x" * (PIN_CHARS + 1)] * RESTORE_CANDIDATES + ["valid"])
+    assert state.items == []
+    assert issue == f"Only the first {RESTORE_CANDIDATES} saved pin entries were checked; later entries were not restored."
+
+
+def test_candidate_cap_exhaustion_is_reported_when_saved_pins_are_bound():
+    from hermes_tameru_plugin.session_pins import bind_pins
+
+    class Store:
+        def read(self, sid, part):
+            return {"version": 1, "pins": ["x" * (PIN_CHARS + 1)] * RESTORE_CANDIDATES + ["valid"]}
+
+    engine = SimpleNamespace(_chat_store=Store(), _session_id="s1", _pins=PinState(), _warnings=[])
+    bind_pins(engine)
+    assert engine._pins.items == []
+    assert engine._warnings == [f"Only the first {RESTORE_CANDIDATES} saved pin entries were checked; later entries were not restored."]
 
 
 def test_unpin_rejects_a_non_int_number():
