@@ -81,6 +81,49 @@ class Chat:
         return self.messages
 
 
+@contextlib.contextmanager
+def observe_prune_archives() -> Any:
+    """Record the display paths Hermes' archive writer actually emits during a prune."""
+    try:
+        import tools.results as host_results
+    except ImportError:
+        yield []
+        return
+    original = host_results.archive_pruned_originals
+    written: list[str] = []
+
+    def spy(*args: Any, **kwargs: Any) -> Any:
+        result = original(*args, **kwargs)
+        written.extend(host_results._archive_stub_path(path) for path in result[1])
+        return result
+
+    host_results.archive_pruned_originals = spy
+    try:
+        yield written
+    finally:
+        host_results.archive_pruned_originals = original
+
+
+def assert_wrapped_before_archive_pointer(body: str, host_archives: list[str] | tuple[str, ...] = ()) -> None:
+    """The untrusted-body invariant with current Hermes' trusted archive metadata accounted for.
+
+    Hermes appends `` — full result: <path>`` after the wrapper when it archives a replacement row.
+    The strict ``wrapped_intact`` invariant still applies to everything before that host-generated
+    pointer; accepting the shape inside ``wrapped_intact`` itself would let forged instruction text
+    ride in the path prefix. A suffix is credited only when the host archive writer emitted it.
+    """
+    from hermes_tameru_plugin.hermes_compat import ARCHIVE_POINTER_RE, wrapped_intact
+
+    if wrapped_intact(body):
+        return
+    stem, sep, path = body.rpartition(" — full result: ")
+    assert sep, "the kept body must be one intact untrusted block"
+    pointer = ARCHIVE_POINTER_RE.fullmatch(sep + path)
+    assert pointer is not None, "the kept body must be one intact untrusted block"
+    assert pointer[1] in host_archives, "the archive pointer was not emitted by the host archive writer"
+    assert wrapped_intact(stem.rstrip()), "the kept body before the archive pointer must stay wrapped"
+
+
 def pytest_failure(seed: int = 1) -> str:
     """A ``terminal`` result of a failing pytest run (compresses to a low-risk extract)."""
     rng = random.Random(seed)
