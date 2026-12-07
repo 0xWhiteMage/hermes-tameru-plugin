@@ -892,6 +892,22 @@ test('with nothing selected the main action adds every line that was left out on
   assert.match(host.__inserted[0].text, /\(lines 3–6\)[^`]*\n```\nFAIL c\ndetail one\ndetail two\ndetail three\n```$/)
 })
 
+test('turning the page clears picked lines instead of quoting the wrong lines', async () => {
+  const { dom, host, calls } = await openKept({ next_offset: 12000, offset: 0 })
+  click(gapButton(dom)); click(gutter(dom, 3)); await flush()
+  assert.ok(barButton(dom, 'Add 1'))
+
+  click(doc(dom).querySelector('button[aria-label="Next page"]')); await flush()
+  resolve(calls.at(-1), keptPayload('sid', ref(0), ['second keep', 'second hidden', 'second end'], [1], {
+    offset: 12000, first_line: 9, next_offset: null,
+  })); await flush()
+
+  assert.ok(barButton(dom, 'Add'), 'a selection from another page must not survive')
+  assert.equal(gutter(dom, 11)?.getAttribute('aria-pressed'), 'false')
+  click(barButton(dom, 'Add')); await flush()
+  assert.match(host.__inserted[0].text, /\(lines 10\)[^`]*\n```\nsecond hidden\n```$/)
+})
+
 test('asking the agent to re-read inserts a short instruction, with the selected range when there is one', async () => {
   const { dom, host } = await openKept()
   click(barButton(dom, 'Re-Read')); await flush()
