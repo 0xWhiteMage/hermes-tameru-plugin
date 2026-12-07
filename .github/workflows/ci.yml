@@ -11,7 +11,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: "${{ github.workflow }}-${{ github.ref }}"
+  group: "${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}"
   cancel-in-progress: true
 
 # The Hermes Agent revision the plugin is verified against lives in the HERMES_PIN file at the repository root: it is the
