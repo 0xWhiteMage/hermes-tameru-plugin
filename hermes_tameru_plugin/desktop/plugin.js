@@ -585,6 +585,7 @@ function TameruProgress() {
       const result = await command(target, `view ${ref} ${offset}`)
       if (current(target) && viewSeq.current === seq) {
         if (result.lifecycle_id === owner.lifecycle_id && result.lifecycle_id === lifecycle.current) {
+          setPickedLines([]); setGapsOpen({}); setAdded(''); lastPick.current = null
           setOriginal({ ...result, targetSessionId: target.sessionId, targetConnectionId: target.connectionId, targetProfile: target.profile, epoch: target.epoch })
           setViewError('')
         } else {
