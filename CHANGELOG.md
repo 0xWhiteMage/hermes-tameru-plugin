@@ -11,7 +11,7 @@ All notable changes to this project are documented here. The format follows
 - **Shadow posture evaluation.** `tests/eval/shadow_select.py` replays adaptive and fixed posture candidates as isolated end-to-end branches and writes conservative per-scenario/window recommendations. It is evidence-only in this stage: production policy is unchanged and no recommendation is applied automatically.
 
 ### Changed
-- **The vendored engine tracks the current 1.10.0-line source at `6ea331c`.** Since the `v0.1.0` tag (`d37fd43`, the engine release commit) the copy has picked up the post-release pin/ANSI alignment fixes, huge-input sampling hardening and dense-log performance work. The plugin version is unchanged because this line has not been released; `/tameru stats` continues to report engine `1.10.0` plus the vendored commit.
+- **The vendored engine tracks the current 1.10.0-line source.** `VENDORED_FROM` records the exact commit. Since the `v0.1.0` tag (`d37fd43`, the engine release commit) the copy has picked up the post-release pin/ANSI alignment fixes, huge-input sampling hardening and dense-log performance work. The plugin version is unchanged because this line has not been released; `/tameru stats` continues to report engine `1.10.0` plus the vendored commit.
 
 ### Fixed
 - **Desktop shows hidden Unicode instead of letting it vanish.** Zero-width spaces, stray tag characters, unexpected joiners/selectors and C1 controls in original output are rendered as visible `⟦U+XXXX⟧` markers before display or insertion into a draft; literal marker brackets are escaped so visible text cannot be forged. Legitimate joiners/selectors inside emoji, keycaps, non-Latin words and valid Unicode tag-flag sequences remain intact.
