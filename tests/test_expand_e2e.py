@@ -6,6 +6,7 @@ way ``tool_executor`` dispatches context-engine tools (``handle_tool_call(name, 
 """
 from __future__ import annotations
 
+import inspect
 import json
 import shutil
 import sys
@@ -15,6 +16,7 @@ from pathlib import Path
 import pytest
 from engine_support import Chat, fake_summary_llm, pytest_failure, server_log, use_archive_commit
 from fixtures import hermes_payloads as hp
+from persistence_support import RealSession
 
 from hermes_tameru_plugin.recovery import EXPAND_SCHEMA, EXPAND_TOOL_NAME, READ_ORIGINAL_TOOL_NAME
 from hermes_tameru_plugin.render import is_tameru_rendered, make_ref, parse_header
@@ -43,7 +45,7 @@ def config(**settings) -> str:
 
 
 # ---- helpers ------------------------------------------------------------------------------------
-def build_agent(session_db=None, *, enabled_toolsets=None, tools=None):
+def build_agent(session_db=None, *, persistence=None, enabled_toolsets=None, tools=None):
     """An agent namespace whose context engine Hermes built from the installed plugin (not yet tool-injected)."""
     from agent import agent_init
     from hermes_cli.config import load_config
@@ -54,7 +56,11 @@ def build_agent(session_db=None, *, enabled_toolsets=None, tools=None):
         quiet_mode=True, session_id="sess-1", platform="cli", _compression_threshold_autoraised=None,
         tools=[] if tools is None else tools, valid_tool_names=set(), enabled_toolsets=enabled_toolsets,
     )
-    agent_init._build_context_engine(agent, cfg, agent_init._parse_compression_config(agent, cfg), [], 128_000, session_db)
+    persistence_kw = {"persistence": persistence} if "persistence" in inspect.signature(
+        agent_init._build_context_engine).parameters else {}
+    agent_init._build_context_engine(
+        agent, cfg, agent_init._parse_compression_config(agent, cfg), [], 128_000, session_db,
+        **persistence_kw)
     return agent
 
 
@@ -205,29 +211,27 @@ def _persist(db, session_id: str, tool_content: str) -> list[dict]:
         (f"call_{i}", f"echo filler {i}", hp.terminal_result("ok")) for i in range(2, 7)
     ]
     for call_id, command, content in calls:
-        db.append_messages_batch(session_id, [
+        db.append_rows(session_id, [
             {"role": "assistant", "content": "", "tool_calls": [{
                 "id": call_id, "type": "function",
                 "function": {"name": "terminal", "arguments": json.dumps({"command": command})}}]},
             {"role": "tool", "content": content, "tool_name": "terminal", "tool_call_id": call_id},
         ])
     db.append_message(session_id, "user", "what failed?")
-    return db.get_messages_as_conversation(session_id)
+    return db.conversation(session_id)
 
 
 def test_the_original_is_served_from_the_session_archive_after_the_store_is_gone(home, tmp_path):
-    from hermes_state import SessionDB
-
-    db = SessionDB(tmp_path / "state.db")
+    db = RealSession(tmp_path / "state.db")
     try:
-        agent = build_agent(session_db=db)
+        agent = build_agent(session_db=db.db, persistence=db.persistence)
         engine = agent.context_compressor
         original = hp.terminal_result(long_log(), exit_code=1)
         conversation = _persist(db, "sess-1", original)
 
         pruned, n = engine.prune_tool_results_only(conversation, current_tokens=60_000)   # a real commit
         assert n > 0 and pruned is not conversation
-        live = [m["content"] for m in db.get_messages("sess-1") if m["role"] == "tool"]
+        live = [m["content"] for m in db.wire_rows("sess-1") if m["role"] == "tool"]
         assert any(is_tameru_rendered(c) for c in live), "Hermes archived the original and kept the render"
         ref = parse_header(next(c for c in live if is_tameru_rendered(c)))["ref"]
 
@@ -322,20 +326,19 @@ def test_expand_returns_exact_original_lines_for_a_log_row(home):
 def test_a_failed_db_commit_commits_no_cache_state(home, tmp_path, monkeypatch):
     """Native DB persistence failure: the declined prune leaves the live store,
     memo and input untouched; the retry commits for real."""
-    from hermes_state import SessionDB
     from hermes_tameru_plugin.payload import parse_payload
 
     (home / "config.yaml").write_text(config(store_max_entries=1), encoding="utf-8")
-    db = SessionDB(tmp_path / "state.db")
+    db = RealSession(tmp_path / "state.db")
     try:
-        agent = build_agent(session_db=db)
+        agent = build_agent(session_db=db.db, persistence=db.persistence)
         engine = agent.context_compressor
         use_archive_commit(monkeypatch, engine)
         old_raw = hp.terminal_result(long_log(), exit_code=1)
         conversation = _persist(db, "sess-1", old_raw)
         pruned, n = engine.prune_tool_results_only(conversation, current_tokens=10**6)
         assert n > 0 and pruned is not conversation
-        live = [m["content"] for m in db.get_messages("sess-1") if m["role"] == "tool"]
+        live = [m["content"] for m in db.wire_rows("sess-1") if m["role"] == "tool"]
         old_ref = parse_header(next(c for c in live if is_tameru_rendered(c)))["ref"]
         old_inner = parse_payload(old_raw).inner
         assert engine._store.peek(old_ref) is not None
@@ -354,38 +357,38 @@ def test_a_failed_db_commit_commits_no_cache_state(home, tmp_path, monkeypatch):
                 {"role": "tool", "content": content, "tool_name": "terminal", "tool_call_id": call_id},
             ]
         rows.append({"role": "user", "content": "What changed?"})
-        db.append_messages_batch("sess-1", rows)
-        convo = db.get_messages_as_conversation("sess-1")
+        db.append_rows("sess-1", rows)
+        convo = db.conversation("sess-1")
         new_row = next(m for m in convo if m.get("tool_call_id") == "second-run")
         new_ref = make_ref(new_row, new_raw)
         new_inner = parse_payload(new_raw).inner
-        snapshot_db = db.get_messages("sess-1")
+        snapshot_db = db.wire_rows("sess-1")
         snapshot_in = json.dumps(convo, sort_keys=True)
         memo_before = len(engine._memo._items)
         chars_before = engine._telemetry.snapshot()["chars"]
 
         failures = []
-        real_commit = db.archive_and_compact
+        real_commit = db.commit_implementation()
 
         def reject(*a, **k):
             failures.append(1)
             raise OSError("simulated persistence failure")
 
-        db.archive_and_compact = reject
+        db.intercept_compact(reject)
         res = engine.prune_tool_results_only(convo, current_tokens=10**6)
         assert res[0] is convo and res[1] == 0
         assert failures == [1], "persistence failure must not trigger a stronger second commit attempt"
-        assert db.get_messages("sess-1") == snapshot_db
+        assert db.wire_rows("sess-1") == snapshot_db
         assert json.dumps(convo, sort_keys=True) == snapshot_in
         assert engine._store.peek(old_ref) is not None and engine._store.peek(new_ref) is None
         assert json.loads(engine.handle_tool_call(EXPAND_TOOL_NAME, {"ref": old_ref}))["content"] == old_inner
         assert len(engine._memo._items) == memo_before
         assert engine._telemetry.snapshot()["chars"] == chars_before
 
-        db.archive_and_compact = real_commit
+        db.intercept_compact(real_commit)
         res2 = engine.prune_tool_results_only(convo, current_tokens=10**6)
         assert res2[0] is not convo and res2[1] > 0
-        live2 = [m["content"] for m in db.get_messages("sess-1") if m["role"] == "tool"]
+        live2 = [m["content"] for m in db.wire_rows("sess-1") if m["role"] == "tool"]
         assert any(is_tameru_rendered(c) and new_ref in c for c in live2), "the new ref landed in the real DB"
         assert engine._store.peek(new_ref) is not None
         assert engine._store.peek(old_ref) is None, "cap=1: the committed retry evicts the warm entry"
@@ -397,17 +400,16 @@ def test_a_failed_db_commit_commits_no_cache_state(home, tmp_path, monkeypatch):
 @pytest.mark.parametrize("newer_attempt", [False, True])
 def test_full_commit_callback_uses_actual_rows_and_current_attempt(home, tmp_path, monkeypatch, newer_attempt):
     from agent.conversation_compression import _claim_compressor_attempt
-    from hermes_state import SessionDB
     from hermes_tameru_plugin.payload import parse_payload
 
     fake_summary_llm(monkeypatch)
-    db = SessionDB(tmp_path / "full-state.db")
+    db = RealSession(tmp_path / "state.db")
     try:
-        engine = build_agent(session_db=db).context_compressor
+        engine = build_agent(session_db=db.db, persistence=db.persistence).context_compressor
         _persist(db, "sess-1", hp.terminal_result(long_log(), exit_code=1))
         for seed in range(10, 17):
             call_id = f"full-{seed}"
-            db.append_messages_batch("sess-1", [
+            db.append_rows("sess-1", [
                 {"role": "assistant", "content": "", "tool_calls": [{
                     "id": call_id, "type": "function",
                     "function": {"name": "terminal", "arguments": json.dumps({"command": f"tail app-{seed}.log"})},
@@ -415,7 +417,7 @@ def test_full_commit_callback_uses_actual_rows_and_current_attempt(home, tmp_pat
                 {"role": "tool", "content": server_log(seed), "tool_name": "terminal", "tool_call_id": call_id},
             ])
         db.append_message("sess-1", "user", "Explain why the payment gateway timed out.")
-        conversation = db.get_messages_as_conversation("sess-1")
+        conversation = db.conversation("sess-1")
         originals = {
             make_ref(row, row["content"]): parse_payload(row["content"]).inner
             for row in conversation if row.get("role") == "tool"
@@ -426,7 +428,7 @@ def test_full_commit_callback_uses_actual_rows_and_current_attempt(home, tmp_pat
         assert engine.get_status()["tameru"]["store"]["entries"] == 0
         assert engine.activity_snapshot()["items"] == []
         candidate[-1] = dict(candidate[-1], content=candidate[-1]["content"] + "\nTODO: explain the timeout.")
-        db.archive_and_compact("sess-1", candidate)
+        db.compact("sess-1", candidate, watermark=db.active_watermark("sess-1"))
         if newer_attempt:
             _claim_compressor_attempt(engine)
         engine.on_session_start("sess-1", boundary_reason="compression", old_session_id="sess-1")
