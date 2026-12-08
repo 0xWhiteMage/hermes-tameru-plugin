@@ -1556,6 +1556,13 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
 
         Stays a drop-in for the parent staticmethod: same arguments, True when the row changed.
         """
+        if not isinstance(self, TameruContextEngine):
+            # Hermes' unread-row fallback calls this unbound (``cls._demote_tool_result_at`` in
+            # ``context_compressor_prune._demote_unread_at``): the result list lands in ``self`` and
+            # there is no engine instance, so the ladder cannot run. The arguments arrive in the
+            # host's own order, so forwarding them as received reproduces the stock call exactly —
+            # the row takes the stock demotion rather than crashing the whole compression pass.
+            return _base()._demote_tool_result_at(self, result, idx, call_id_to_tool, min_prune_chars, *rest, **kw)
         parent = super()._demote_tool_result_at
         if not (self._settings.enabled and self._seams.demote):
             return parent(result, idx, call_id_to_tool, min_prune_chars, *rest, **kw)
@@ -1924,6 +1931,7 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
     @staticmethod
     def _body_row(
         parent_line: str, pl: HermesPayload, ref: str, rung: str, body: str,
+        row_limit: int | None = None,
     ) -> str:
         marker = marker_artifact_re()
         kept = sum(1 for text in _LINE_BREAK_RE.split(body) if not marker.search(text))
@@ -1931,8 +1939,16 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
             kept, _line_count(pl.inner), len(body), len(pl.inner),
             omitted_categories(pl.inner, body), rung,
         )
-        return render(parent_line, stats, ref, meta_line=meta_line(pl.meta), body=body,
-                      external=has_untrusted_wrapper(pl.inner))
+        rendered = render(parent_line, stats, ref, meta_line=meta_line(pl.meta), body=body,
+                          external=has_untrusted_wrapper(pl.inner))
+        if row_limit is not None and len(rendered) > row_limit:
+            header_len = len(rendered.split("\n", 1)[0])
+            rendered = render(
+                parent_line, stats, ref, meta_line=meta_line(pl.meta), body=body,
+                external=has_untrusted_wrapper(pl.inner),
+                max_len=max(1, header_len - (len(rendered) - row_limit)),
+            )
+        return rendered
 
     def _extract_row(
         self, parent_line: str, pl: HermesPayload, ref: str, query: list[str], hint: str | None,
@@ -1953,7 +1969,7 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
         if acceptable and len(rendered) <= limit:
             return rendered
         if out.screened:
-            withheld = self._body_row(parent_line, pl, ref, "extract", _SCREENED_WITHHELD)
+            withheld = self._body_row(parent_line, pl, ref, "extract", _SCREENED_WITHHELD, row_limit=limit)
             return withheld if len(withheld) <= limit else _SCREENED_DECLINE
         room = limit - (len(rendered) - len(out.text))
         if room <= 0:
