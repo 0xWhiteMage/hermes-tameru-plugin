@@ -310,7 +310,7 @@ def test_fake_summarizer_reads_hermes_first_and_iterative_prompts():
 
     class Spy(replay.FakeSummarizer):
         def __call__(self, **kwargs):
-            records, prev_actions, _task = self._parse(kwargs["messages"][0]["content"])
+            records, prev_actions, _task = self._parse(self._source_prompt(kwargs["messages"]))
             seen.append((records, prev_actions))
             return super().__call__(**kwargs)
 
