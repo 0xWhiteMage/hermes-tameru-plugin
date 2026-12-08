@@ -5,6 +5,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **CLI and TUI original views show hidden Unicode instead of letting it vanish.** Zero-width spaces, tag characters, joiners/selectors, default-ignorable characters, terminal controls and malformed surrogates are rendered as visible `⟦U+XXXX⟧` markers, while the stored original remains byte-for-byte unchanged. Literal opening marker brackets are escaped so visible text cannot be forged. The plain read-only view deliberately shows every joiner and selector rather than trying to reproduce Unicode emoji and script shaping rules approximately.
+
 ### Added
 - **Governance and packaging baseline.** `CODEOWNERS`, issue and pull-request templates, `.editorconfig`, an `AGENTS.md` contributor bootstrap and [docs/compatibility.md](docs/compatibility.md) — the recorded contract covering the independent plugin version line, the `VENDORED_FROM` engine pin, the `HERMES_PIN` host pin, the Python floor and the pinned CI build/test tools (uv, build, the Pillow override and the Desktop-panel packages are now version-pinned or documented).
 - **Read-only disaster handoff export.** `/tameru handoff [SESSION_ID]` opens the session database read-only and writes a fresh local export (`handoff.md`, `digest.txt`, `manifest.json`) for sessions that died or grew past the model window. The handoff carries full user messages in posted order, compaction summaries, the artifact trail, tool-call pairing gaps and an adaptively bounded recent tail; the digest covers every row without loading it into chat. Credential-shaped material is redacted. The same exporter is available as `python -m hermes_tameru_plugin.handoff STATE_DB SESSION_ID --out DIR`.
