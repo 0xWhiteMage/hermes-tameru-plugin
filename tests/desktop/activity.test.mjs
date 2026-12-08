@@ -372,6 +372,18 @@ test('visibleText makes zero-width characters visible without breaking emoji or 
   assert.equal(doc(dom).querySelector('pre').textContent, 'zero⟦U+200B⟧width ⟦U+27E6⟧U+200B⟧ 👨‍👩‍👧 key1️⃣')
 })
 
+test('visibleText keeps Unicode tag flag sequences intact but shows stray tag characters', async () => {
+  const { sdk, calls } = makeSdk()
+  const { dom } = await boot(sdk, calls, snapshotPayload('sid'))
+  await viewRow(dom, 0)
+  const tagFlag = code => String.fromCodePoint(0x1f3f4, ...[...code].map(ch => ch.charCodeAt(0) + 0xe0000), 0xe007f)
+  const flags = [tagFlag('gbeng'), tagFlag('gbsct'), tagFlag('gbwls')].join(' ')
+  const invalid = String.fromCodePoint(0x1f3f4, 0xe0078, 0xe0078, 0xe007f)
+  const base = String.fromCodePoint(0x1f3f4)
+  resolve(calls.at(-1), originalPayload('sid', ref(0), `flags ${flags} stray\u{e0067} bad ${invalid}`)); await flush()
+  assert.equal(doc(dom).querySelector('pre').textContent, `flags ${flags} stray⟦U+E0067⟧ bad ${base}⟦U+E0078⟧⟦U+E0078⟧⟦U+E007F⟧`)
+})
+
 test('an old view failure cannot clear the newer loading state', async () => {
   const { sdk, calls } = makeSdk()
   const { dom } = await boot(sdk, calls, snapshotPayload('sid'))
@@ -878,6 +890,22 @@ test('with nothing selected the main action adds every line that was left out on
   const { dom, host } = await openKept()
   click(barButton(dom, 'Add')); await flush()
   assert.match(host.__inserted[0].text, /\(lines 3–6\)[^`]*\n```\nFAIL c\ndetail one\ndetail two\ndetail three\n```$/)
+})
+
+test('turning the page clears picked lines instead of quoting the wrong lines', async () => {
+  const { dom, host, calls } = await openKept({ next_offset: 12000, offset: 0 })
+  click(gapButton(dom)); click(gutter(dom, 3)); await flush()
+  assert.ok(barButton(dom, 'Add 1'))
+
+  click(doc(dom).querySelector('button[aria-label="Next page"]')); await flush()
+  resolve(calls.at(-1), keptPayload('sid', ref(0), ['second keep', 'second hidden', 'second end'], [1], {
+    offset: 12000, first_line: 9, next_offset: null,
+  })); await flush()
+
+  assert.ok(barButton(dom, 'Add'), 'a selection from another page must not survive')
+  assert.equal(gutter(dom, 11)?.getAttribute('aria-pressed'), 'false')
+  click(barButton(dom, 'Add')); await flush()
+  assert.match(host.__inserted[0].text, /\(lines 10\)[^`]*\n```\nsecond hidden\n```$/)
 })
 
 test('asking the agent to re-read inserts a short instruction, with the selected range when there is one', async () => {
