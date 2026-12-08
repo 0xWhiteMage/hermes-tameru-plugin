@@ -23,6 +23,7 @@ from replay import (
     _wire,
     _play,
     _result,
+    _error_fingerprint_source,
     _isolated_replay_pruned_archives,
     error_fingerprint,
     error_fingerprints,
@@ -1098,3 +1099,14 @@ def test_unrealistic_session_keeps_the_old_behaviour():
     sess.request(_big(8000))
     assert sess.overflow_errors == 0 and sess.failed_turns == 0 and len(sess.request_chars) == 1
     assert sess.requests_over_window == 1 and sess.max_sent_tokens > 100  # sent anyway; reported, not rejected
+
+
+def test_error_fingerprints_ignore_host_archive_pointer_suffixes():
+    """The pointer is host recovery metadata; it must not turn a retained error exemplar into a different fingerprint."""
+    line = "2025-03-14T02:16:26.476Z CRITICAL scheduler.cron JobMissedDeadline: nightly-reconcile exceeded 8s budget"
+    archived = (
+        line
+        + " — full result: /tmp/hermes/.replay-runs/0123456789abcdef0123456789abcdef/cache/pruned/one.json"
+        + " — full result: /tmp/hermes/.replay-runs/0123456789abcdef0123456789abcdef/cache/pruned/two.txt"
+    )
+    assert error_fingerprints(_error_fingerprint_source(archived)) == error_fingerprints(line)
