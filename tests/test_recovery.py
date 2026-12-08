@@ -849,7 +849,7 @@ def test_a_real_session_db_hands_back_the_original_after_compaction(session_db):
     # Pinned-host fallback: the normal recovery request still works when only the legacy reader exists.
     from hermes_tameru_plugin.engine import READ_ORIGINAL_TOOL_NAME
     engine = make_engine()
-    engine.bind_session_state(session_db=session_db, session_id="sess-1")
+    engine.bind_session_state(session_db=session_db.db, session_id="sess-1")
     engine._store.clear()
     recovered = json.loads(engine.handle_tool_call(READ_ORIGINAL_TOOL_NAME, {"ref": ref}))
     assert recovered["content"] == original
