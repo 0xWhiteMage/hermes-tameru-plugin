@@ -226,6 +226,50 @@ def test_a_keep_survives_a_restart_and_applies_again_once_the_row_is_back():
     assert result is not None and result[idx]["content"] == original
 
 
+def test_unkeep_clears_a_failed_edit_after_the_row_leaves_history():
+    engine, out, idx, ref, original = _shortened()
+    engine.edit_change("restore", ref)
+    _turn(engine)
+    missing = [m for i, m in enumerate(out) if i != idx]
+    assert engine._edits_overlay(missing) is None
+    assert engine.activity_snapshot()["edits"][ref]["state"] == "failed"
+    engine._observe_activity(missing)
+    assert not engine._activity.get(ref).live
+
+    assert engine.edit_change("unkeep", ref)["message"] == "Unpinned."
+    assert ref not in engine._edits.entries
+
+
+def test_unkeep_clears_a_stale_edit_even_after_its_activity_row_is_evicted():
+    engine, out, idx, ref, original = _shortened()
+    engine.edit_change("restore", ref)
+    _turn(engine)
+    with engine._activity.lifecycle_lock:
+        del engine._activity._rows[ref]
+
+    assert engine.edit_change("unkeep", ref)["message"] == "Unpinned."
+    assert ref not in engine._edits.entries
+
+
+def test_a_kept_row_is_not_evicted_from_activity_by_newer_rows():
+    engine, out, idx, ref, original = _shortened()
+    engine.edit_change("keep", ref)
+    _turn(engine)
+    change = engine._activity.get(ref)
+    additions = [
+        dataclasses.replace(change, ref=f"{n:016x}", current_digest="x" * 64, original_digest="x" * 64,
+                            identity=(("message_uid", f"unrelated-{n}"),))
+        for n in range(engine._activity.limit)
+    ]
+    engine._activity.defer(additions, out)
+
+    engine._observe_activity(out)
+
+    assert engine._activity.get(ref) is not None
+    overlaid = engine._edits_overlay(out)
+    assert overlaid is not None and overlaid[idx]["content"] == original
+
+
 def test_cancel_drops_what_has_not_started_but_not_what_is_running():
     engine, out, idx, ref, original = _shortened()
     engine.edit_change("restore", ref)
