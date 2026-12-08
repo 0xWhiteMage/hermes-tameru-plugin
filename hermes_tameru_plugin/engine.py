@@ -75,6 +75,7 @@ from .hermes_compat import (
     native_compaction_active,
     probe_seams,
     refused_summary,
+    persistence_session_reader,
     session_db_usable,
     summarize_tool_result,
     tool_calls_by_id,
@@ -397,6 +398,17 @@ def _line_count(text: str) -> int:
     return len(_LINE_BREAK_RE.split(text))
 
 
+def _without_host_archive_pointer(text: str) -> str:
+    """``text`` before Hermes' trusted archive metadata; only a pointer at the row's end is stripped."""
+    stripped = text.rstrip()
+    if "[tameru:" not in stripped[:400]:
+        return text
+    archive_at = stripped.rfind(" — full result: ")
+    if archive_at >= 0 and _ARCHIVE_POINTER_LINE_RE.fullmatch(stripped[archive_at:]):
+        return stripped[:archive_at]
+    return text
+
+
 def _digest(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
 
@@ -658,13 +670,15 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
                 self._activity_rotation = None
         # authoritative host commit proof: actual rows of the new session
         count = 0
-        if rotation is not None and pending is not None and db is not None:
+        if (rotation is not None and pending is not None
+                and (db is not None or getattr(self, "_persistence", None) is not None)):
             actual = None
             try:
-                if callable(getattr(db, "get_messages_as_conversation", None)):
-                    actual = db.get_messages_as_conversation(session_id)
-                elif callable(getattr(db, "get_messages", None)):
-                    rows = db.get_messages(session_id)
+                reader = self._session_reader()
+                if callable(getattr(reader, "get_messages_as_conversation", None)):
+                    actual = reader.get_messages_as_conversation(session_id)
+                elif callable(getattr(reader, "get_messages", None)):
+                    rows = reader.get_messages(session_id)
                     if isinstance(rows, list) and all(isinstance(m, dict) for m in rows):
                         actual = [
                             dict(m, _tool_call_uid=(m.get("_tool_call_uid")
@@ -720,14 +734,19 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
         content = msg.get("content")
         if msg.get("role") != "tool" or not isinstance(content, str):
             return None
-        fingerprint = _digest(content)
-        previous = self._activity.receipt(fingerprint)
+        fingerprints = dict.fromkeys((
+            _digest(content), _digest(_without_host_archive_pointer(content))))
+        previous = None
+        for fingerprint in fingerprints:
+            previous = self._activity.receipt(fingerprint)
+            if previous is not None:
+                break
         if previous is not None and same_occurrence(previous.identity, msg):
             return previous
         scope = _SCOPE.get()
         if scope is not None and scope.owner is self:
             for change in scope.changes.values():
-                if change.current_digest == fingerprint and same_occurrence(change.identity, msg):
+                if change.current_digest in fingerprints and same_occurrence(change.identity, msg):
                     return change
         return None
 
@@ -739,6 +758,11 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
         if header is None:
             return
         previous = self._known_render(before)
+        before_content = before.get("content")
+        if previous is not None and isinstance(before_content, str):
+            unarchived = _without_host_archive_pointer(before_content)
+            if unarchived != before_content and previous.current_digest == _digest(unarchived):
+                before = dict(before, content=unarchived)
         change = proposed_change(before, after, tool, original=original, previous=previous)
         if change is not None:
             scope.changes[change.ref] = change
@@ -964,16 +988,16 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
         ``/tameru`` and the Desktop bar ask before any turn has run in a fresh process; the rows Tameru shortened
         earlier are already in the stored conversation. Nothing is read when there is no usable session archive.
         """
-        db = getattr(self, "_session_db", None)
+        reader = self._session_reader()
         sid = getattr(self, "_session_id", "") or ""
-        if not sid or not session_db_usable(db):
+        if not sid or reader is None:
             return
         rows = None
         try:
-            if callable(getattr(db, "get_messages_as_conversation", None)):
-                rows = db.get_messages_as_conversation(sid)
-            elif callable(getattr(db, "get_messages", None)):
-                fetched = db.get_messages(sid)
+            if callable(getattr(reader, "get_messages_as_conversation", None)):
+                rows = reader.get_messages_as_conversation(sid)
+            elif callable(getattr(reader, "get_messages", None)):
+                fetched = reader.get_messages(sid)
                 if isinstance(fetched, list) and all(isinstance(m, dict) for m in fetched):
                     rows = [dict(m, _tool_call_uid=(m.get("_tool_call_uid") or m.get("tool_call_uid"))) for m in fetched]
         except Exception:
@@ -994,7 +1018,7 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
         if self._activity.restore_due() and self._activity.stored_read_once():
             self._restore_from_session()
         items = []
-        archive_available = session_db_usable(getattr(self, "_session_db", None))
+        archive_available = self._session_reader() is not None
         for change in self._activity.rows():
             availability = self._original_availability(change, archive_available)
             items.append({
@@ -1040,13 +1064,20 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
                                  "pause": False, "policy": policy["controls_available"],
                                  "pins": bool(self._settings.enabled and self._settings.pins)}}
 
-    def _session_original_lookup(self):
+    def _session_reader(self):
+        """The best available session-history reader: legacy SessionDB while present, then the storage handle."""
         db = getattr(self, "_session_db", None)
+        if session_db_usable(db):
+            return db
+        return persistence_session_reader(getattr(self, "_persistence", None))
+
+    def _session_original_lookup(self):
+        reader = self._session_reader()
         session_id = getattr(self, "_session_id", "") or ""
-        if not session_id or not session_db_usable(db):
+        if not session_id or reader is None:
             return None
         return session_lookup_factory(
-            db, session_id, make_ref, project=lambda raw: parse_payload(raw).inner)
+            reader, session_id, make_ref, project=lambda raw: parse_payload(raw).inner)
 
     def inspect_original(self, ref, *, offset=0, max_chars=12_000):
         if not isinstance(ref, str) or re.fullmatch(r"(?:[0-9a-f]{16}|[0-9a-f]{8})", ref) is None:
@@ -2321,7 +2352,7 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
             "seams": asdict(self._seams),
             "expand_injected": self._expand_injected,
             "store": {"entries": len(self._store), "chars": self._store.total_chars},
-            "isolated": db is not None and not session_db_usable(db),
+            "isolated": db is not None and self._session_reader() is None,
             "telemetry": self._telemetry.snapshot(),
             "policy": self.get_policy_status(),
             "warnings": list(self._warnings),
