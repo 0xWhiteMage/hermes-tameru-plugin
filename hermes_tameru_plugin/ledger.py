@@ -38,6 +38,7 @@ import hashlib
 import itertools
 import json
 import re
+import shlex
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable, NamedTuple
@@ -124,8 +125,7 @@ _LABEL_CHARS = 120
 # Credentials typed into a command line that the general secret screen has no shape for: ``-pPASS``, ``-u user:pw``,
 # ``PGPASSWORD=...``, ``*_TOKEN=...``, an ``Authorization:`` header, a ``--password`` flag.
 _INLINE_CREDENTIAL_RE = re.compile(
-    r"\b(?:mysql|mysqldump|mysqladmin|mariadb)\w*\b[^\n|;&]*?\s-p\S{4,}"      # the MySQL family: -pANYTHING is the password
-    r"|(?:^|\s)-p(?!\d{1,5}(?:\s|$))(?=\S*(?-i:[\dA-Z!-/:-@\[-`{-~]))\S{4,}"  # elsewhere -pSecret1 (a digit, capital or symbol), not -p2222, -print, -prune, -pedantic
+    r"(?:^|\s)-p(?!\d{1,5}(?:\s|$))(?=\S*(?-i:[\dA-Z!-/:-@\[-`{-~]))\S{4,}"  # elsewhere -pSecret1 (a digit, capital or symbol), not -p2222, -print, -prune, -pedantic
     r"|(?:^|\s)-u\s*[^\s:@]+:\S{3,}"
     r"|\b\w*(?:PASS(?:WORD|WD)?|SECRET|TOKEN|API_?KEY|PRIVATE_?KEY)\s*=\s*\S{3,}"      # GITHUB_TOKEN=..., not MAX_TOKENS=4096
     r"|\bauthorization\s*:"
@@ -133,6 +133,225 @@ _INLINE_CREDENTIAL_RE = re.compile(
     r"|\bbearer\s+\S{8,}",
     re.IGNORECASE,
 )
+_COMMAND_SEPARATOR_CHARS = frozenset("();|&")
+_ZIP_TOOLS = frozenset({"zip", "zipcloak"})
+_7Z_TOOLS = frozenset({"7z", "7zz", "7za", "7zr"})
+_CONTAINER_LOGIN_TOOLS = frozenset({"docker", "podman"})
+_CONTAINER_VALUE_OPTIONS = frozenset({
+    "--config", "--context", "-H", "--host", "--log-level", "--tlscacert", "--tlscert", "--tlskey",
+    "--connection", "-c", "--identity", "--authfile",
+})
+_COMMAND_PREFIX_TOOLS = frozenset({"sudo", "doas", "env", "command", "xargs", "nohup", "eval", "exec", "timeout", "nice", "stdbuf", "watch"})
+_PASSWORD_TOOL_MARKERS = ("sshpass", "7z", "zip", "openssl", "mysql", "mariadb", "docker", "podman")
+_ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+_PREFIX_VALUE_OPTIONS = {
+    "sudo": frozenset({"-u", "-g", "-h", "-p", "-C", "-T", "-R"}),
+    "doas": frozenset({"-u"}),
+    "env": frozenset({"-u", "-C", "-S"}),
+    "command": frozenset(),
+    "xargs": frozenset({"-I", "-L", "-n", "-P", "-s", "-d", "-E"}),
+    "nohup": frozenset(),
+    "eval": frozenset(),
+    "exec": frozenset(),
+    "timeout": frozenset({"-s", "--signal", "-k", "--kill-after"}),
+    "nice": frozenset({"-n", "--adjustment"}),
+    "stdbuf": frozenset({"-i", "-o", "-e"}),
+    "watch": frozenset({"-n", "--interval"}),
+}
+_PREFIX_POSITIONAL_SKIPS = {"timeout": 1}
+
+
+def _shell_tokens(text: str) -> list[str]:
+    """Shell-like tokens of ``text`` in one pass; whitespace tokens when the quoting is unfinished."""
+    lexer = shlex.shlex(text, posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    lexer.commenters = ""  # `#` inside a filename is not a password boundary; dropping the tail can hide one
+    try:
+        return list(lexer)
+    except ValueError:
+        return text.split()
+
+
+def _exe_name(token: str) -> str:
+    """The lowercase basename of a command token, without a Windows ``.exe`` suffix."""
+    token = token.strip("'\"").replace("\\", "/")
+    name = token.rsplit("/", 1)[-1].lower()
+    return name[:-4] if name.endswith(".exe") else name
+
+
+def _is_command_separator(token: str) -> bool:
+    return bool(token) and (all(char in _COMMAND_SEPARATOR_CHARS for char in token) or token in {"`", "{", "}"})
+
+
+def _is_redirection(token: str) -> bool:
+    return bool(token) and token[0] in "<>" and all(char in "<>&" for char in token)
+
+
+def _redirection_width(tokens: list[str], index: int) -> int:
+    # A numeric word is an fd only when adjacent to the operator (`2>err`); tokenization has already lost
+    # that whitespace fact, so do not guess. Treating a separated numeric password as an fd would hide it.
+    return 2 if _is_redirection(tokens[index]) else 0
+
+
+def _skip_leading_redirections(tokens: list[str], cursor: int) -> int:
+    while cursor < len(tokens):
+        width = _redirection_width(tokens, cursor)
+        if not width:
+            break
+        cursor += width
+    return cursor
+
+
+def _exec_args(args: list[str]) -> list[str]:
+    """Arguments the executable would receive, with shell redirections and their operands removed."""
+    out = []
+    index = 0
+    while index < len(args):
+        width = _redirection_width(args, index)
+        if width:
+            index += width
+        else:
+            out.append(args[index])
+            index += 1
+    return out
+
+
+def _command_indexes(tokens: list[str]) -> list[int]:
+    """Best-effort simple-command executable positions in a shell token stream."""
+    positions = []
+    expect_command = True
+    for index, token in enumerate(tokens):
+        if _is_command_separator(token):
+            expect_command = True
+            continue
+        if not expect_command:
+            continue
+        cursor = index
+        while cursor < len(tokens):
+            cursor = _skip_leading_redirections(tokens, cursor)
+            if cursor >= len(tokens):
+                break
+            current = tokens[cursor]
+            if current in {"if", "while", "until", "for", "then", "do", "else", "elif", "in", "!", "time"}:
+                cursor += 1
+                continue
+            if _ASSIGNMENT_RE.match(current):
+                cursor += 1
+                continue
+            name = _exe_name(current)
+            if name not in _COMMAND_PREFIX_TOOLS:
+                break
+            cursor += 1
+            value_options = _PREFIX_VALUE_OPTIONS[name]
+            while cursor < len(tokens) and not _is_command_separator(tokens[cursor]):
+                if tokens[cursor] in value_options:
+                    cursor += 2
+                elif tokens[cursor].startswith("-"):
+                    cursor += 1
+                else:
+                    break
+            cursor += _PREFIX_POSITIONAL_SKIPS.get(name, 0)
+        if cursor < len(tokens) and not _is_command_separator(tokens[cursor]):
+            positions.append(cursor)
+        expect_command = False
+    return positions
+
+
+def _near_args(tokens: list[str], index: int) -> list[str]:
+    """Arguments after ``tokens[index]`` until the next command; redirections stay inside this command."""
+    out = []
+    for arg in tokens[index + 1:]:
+        if _is_command_separator(arg):
+            break
+        out.append(arg)
+    return out
+
+
+def _option_with_value(args: list[str], flag: str) -> bool:
+    for index, arg in enumerate(args):
+        if arg == flag and index + 1 < len(args) and args[index + 1] and not _is_redirection(args[index + 1]):
+            return True
+        if arg.startswith(flag) and len(arg) > len(flag):
+            return True
+    return False
+
+
+def _first_container_subcommand(args: list[str]) -> str:
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        if arg in _CONTAINER_VALUE_OPTIONS:
+            index += 2
+        elif arg.startswith("--") and "=" in arg:
+            index += 1
+        elif arg.startswith("-"):
+            index += 1
+        else:
+            return arg
+    return ""
+
+
+def _tokens_hold_password_flag(tokens: list[str], depth: int = 0, scan_comments: bool = True) -> bool:
+    for index in _command_indexes(tokens):
+        name = _exe_name(tokens[index])
+        if not name:
+            continue
+        args = _exec_args(_near_args(tokens, index))
+        if name == "sshpass" and _option_with_value(args, "-p"):
+            return True
+        if name in _7Z_TOOLS and any(arg.startswith("-p") and len(arg) > 2 for arg in args):
+            return True
+        if name in _ZIP_TOOLS and _option_with_value(args, "-P"):
+            return True
+        if name in _CONTAINER_LOGIN_TOOLS and _first_container_subcommand(args) == "login" and _option_with_value(args, "-p"):
+            return True
+        if name == "openssl" and any(arg == "-pass" and following.startswith("pass:") for arg, following in zip(args, args[1:])):
+            return True
+        if (name.startswith("mysql") or name.startswith("mariadb")) and any(arg.startswith("-p") and len(arg) > 2 for arg in args):
+            return True
+    if depth < 2:
+        for token_index, token in enumerate(tokens):
+            if scan_comments and token.startswith("#"):
+                first = token[1:]
+                comment_tokens = ([first] if first else []) + tokens[token_index + 1:]
+                if _tokens_hold_password_flag(comment_tokens, depth + 1, scan_comments=False):
+                    return True
+                break  # that one suffix already contains every later comment
+            # A quoted command is opaque shell syntax to the outer command, but its text is still copied into the trail.
+            if not any(char.isspace() for char in token) or not any(marker in token.casefold() for marker in _PASSWORD_TOOL_MARKERS):
+                continue
+            if _tokens_hold_password_flag(_shell_tokens(token), depth + 1):
+                return True
+            if "\\" in token and _tokens_hold_password_flag(token.split(), depth + 1):
+                return True
+    return False
+
+
+def _explicit_password_tool(text: str) -> bool:
+    """True when an executable's own syntax puts a password on this command line.
+
+    Tokenizing once keeps quoted executables visible and quoted scripts opaque; matching basenames keeps
+    filename extensions such as ``.7z`` or ``.mysql`` from looking like tools. An unquoted Windows path is
+    also scanned as whitespace tokens because POSIX shell parsing treats its backslashes as escapes.
+    """
+    scan_text = re.sub(r"\\(?:\r\n|\n|\r)", " ", text)  # a shell line continuation joins the two sides
+    scan_text = re.sub(r"\r\n?|\n", " ; ", scan_text)  # other newlines separate shell commands, but stay inert inside quotes
+    scan_text = scan_text.replace("`", " ; ")  # so does each edge of a backtick command substitution
+    folded = scan_text.casefold()
+    if not any(marker in folded for marker in _PASSWORD_TOOL_MARKERS):
+        return False
+    if _tokens_hold_password_flag(_shell_tokens(scan_text)):
+        return True
+    backtick_prefix, separator, _ = text.partition("`")
+    if separator and _tokens_hold_password_flag(_shell_tokens(backtick_prefix + " x")):
+        # A flag immediately before a backtick may have a quoted literal value; text after the backtick
+        # belongs to a substitution and must not be mistaken for this command's argv.
+        return True
+    return ("\\" in text and _tokens_hold_password_flag(text.split())) or (
+        "\\" in scan_text and _tokens_hold_password_flag(scan_text.split())
+    )
+
+
 _STUB_HEAD_CHARS = 400
 _REFUSAL_MAX_CHARS = 4000     # a refusal notice is short; do not parse megabytes for one
 _MORE_RESERVE = 16            # room for a "- (+NN more)" line
@@ -336,9 +555,11 @@ def _args(raw: Any) -> dict:
 
 def _label(text: str, *, keep_tail: bool = False) -> str:
     """``text`` as one short backtick-free line; a probable credential becomes ``<redacted>``."""
-    text = " ".join(text.split()).replace("`", "'")
-    if contains_secret(text) or _INLINE_CREDENTIAL_RE.search(text):
+    original = text
+    text = " ".join(text.split())
+    if contains_secret(text) or _INLINE_CREDENTIAL_RE.search(text) or _explicit_password_tool(original):
         return _REDACTED
+    text = text.replace("`", "'")
     if len(text) <= _LABEL_CHARS:
         return text
     return "…" + text[-(_LABEL_CHARS - 1):] if keep_tail else text[:_LABEL_CHARS - 1] + "…"

@@ -23,6 +23,7 @@ from replay import (
     _wire,
     _play,
     _result,
+    _error_fingerprint_source,
     _isolated_replay_pruned_archives,
     error_fingerprint,
     error_fingerprints,
@@ -313,6 +314,54 @@ def test_fake_summarizer_without_any_user_turn_uses_the_sentinel():
     assert out["choices"][0]["message"]["content"].startswith(
         "## Historical Task Snapshot\nNone. This session contains no user-authored turns.\n"
     )
+
+
+def test_fake_summarizer_reads_the_user_source_message_of_a_split_prompt():
+    s = FakeSummarizer()
+    out = s(messages=[
+        {"role": "system", "content": "summary instructions without turn records"},
+        {"role": "user", "content": _fresh_prompt(["[USER]: split prompt", "[ASSISTANT]: answer"])},
+    ])
+    assert s.unparsed == 0
+    text = out["choices"][0]["message"]["content"]
+    assert text.startswith("## Historical Task Snapshot\nsplit prompt\n")
+    assert "[ASSISTANT]: answer" in text
+
+
+def test_fake_summarizer_reads_current_hermes_typed_turns():
+    pointer = "[The turns to summarize are the messages above this one, in their original roles.]"
+    s = FakeSummarizer()
+    out = s(messages=[
+        {"role": "system", "content": "summary instructions"},
+        {"role": "user", "content": "[Start of the recorded conversation to summarize.]"},
+        {"role": "user", "content": "typed user question"},
+        {"role": "assistant", "content": "typed answer", "tool_calls": [{
+            "id": "call_1", "type": "function", "function": {"name": "terminal", "arguments": "{}"},
+        }]},
+        {"role": "tool", "tool_call_id": "call_1", "content": "typed result"},
+        {"role": "user", "content": "TURNS TO SUMMARIZE:\n" + pointer},
+    ])
+    assert s.unparsed == 0
+    text = out["choices"][0]["message"]["content"]
+    assert text.startswith("## Historical Task Snapshot\ntyped user question\n")
+    assert "[TOOL RESULT call_1]: typed result" in text
+    assert "terminal({})" in text
+
+
+def test_fake_summarizer_carries_previous_actions_from_typed_iterative_input():
+    pointer = "[The turns to summarize are the messages above this one, in their original roles.]"
+    previous = "## Historical Task Snapshot\nold task\n\n## Completed Actions\n1. old action\n"
+    control = "PREVIOUS SUMMARY:\n" + previous + "\n\nNEW TURNS TO INCORPORATE:\n" + pointer
+    s = FakeSummarizer()
+    out = s(messages=[
+        {"role": "system", "content": "summary instructions"},
+        {"role": "assistant", "content": "new action"},
+        {"role": "user", "content": control},
+    ])
+    text = out["choices"][0]["message"]["content"]
+    assert s.unparsed == 0
+    assert "old action" in text and "new action" in text
+    assert text.startswith("## Historical Task Snapshot\nold task\n")
 
 
 # ---- the Hermes gate placement ----------------------------------------------------------------
@@ -1050,3 +1099,14 @@ def test_unrealistic_session_keeps_the_old_behaviour():
     sess.request(_big(8000))
     assert sess.overflow_errors == 0 and sess.failed_turns == 0 and len(sess.request_chars) == 1
     assert sess.requests_over_window == 1 and sess.max_sent_tokens > 100  # sent anyway; reported, not rejected
+
+
+def test_error_fingerprints_ignore_host_archive_pointer_suffixes():
+    """The pointer is host recovery metadata; it must not turn a retained error exemplar into a different fingerprint."""
+    line = "2025-03-14T02:16:26.476Z CRITICAL scheduler.cron JobMissedDeadline: nightly-reconcile exceeded 8s budget"
+    archived = (
+        line
+        + " — full result: /tmp/hermes/.replay-runs/0123456789abcdef0123456789abcdef/cache/pruned/one.json"
+        + " — full result: /tmp/hermes/.replay-runs/0123456789abcdef0123456789abcdef/cache/pruned/two.txt"
+    )
+    assert error_fingerprints(_error_fingerprint_source(archived)) == error_fingerprints(line)
