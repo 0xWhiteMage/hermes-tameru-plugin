@@ -109,7 +109,13 @@ many sessions can lower `store_max_chars`. See the
 - It uses private Hermes compressor seams and checks compatibility at startup.
   A missing seam causes it to defer to Hermes' built-in behavior.
 - A potentially slow recovery search uses a short-lived local Python child
-  process with a timeout.
+  process with a timeout. `expand_grep_timeout` is a cooperative end-to-end
+  budget: archive scans are checked between Hermes page reads, but current
+  Hermes exposes no deadline-aware database read, so one slow page read cannot
+  be interrupted and can delay the timeout response until it returns. Hosts
+  that add a `timeout`/`deadline` archive-read argument receive the remaining
+  budget; whole-read hosts without paging or a deadline argument report archive
+  recovery unavailable rather than attempting an unbounded read.
 - Credential-like originals are not put into Tameru's store. This does not claim
   that Hermes' own transcript or model requests contain no sensitive content.
 - Telemetry is off unless `telemetry_log` is configured.

@@ -486,7 +486,8 @@ def test_a_row_hermes_renders_keeps_its_own_line():
     engine, msgs, idx = _one("q", "terminal", {"command": "ls"}, _plain_log(),
                              settings=TameruSettings(brief_chars=10, max_risk="low", max_extract_chars=150))
     _, out = demote(engine, msgs, idx)
-    assert out[idx]["content"].endswith("1 lines output")
+    expected = summarize_tool_result("terminal", json.dumps({"command": "ls"}), _plain_log())
+    assert out[idx]["content"].endswith(expected)
 
 
 def test_the_line_count_is_only_replaced_for_an_unwrapped_payload():
