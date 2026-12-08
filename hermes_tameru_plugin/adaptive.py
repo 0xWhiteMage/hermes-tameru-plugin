@@ -402,7 +402,7 @@ class AdaptiveMixin:
                 with self._activity.lifecycle_lock:
                     if self._publish_pass_state(final_scope):
                         held.apply()
-                        count = self._activity.confirm(final_scope.changes.values(), res[0])
+                        count = self._activity.confirm(final_scope.changes.values(), res[0], protected_refs=self._edits.live_refs())
                         self._activity.refresh(res[0])
                 self._activity_registry.notify(self, count)
             committed = getattr(final_scope, "plan", None) or first
