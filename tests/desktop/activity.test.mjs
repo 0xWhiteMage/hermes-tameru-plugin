@@ -1510,6 +1510,8 @@ test('every strength name, its line and the scope are the shared words', () => {
     assert.ok(source.includes(`name: '${vocabulary.strength[key].name.en}'`), `${key} name`)
     assert.ok(source.includes(`line: '${vocabulary.strength[key].line.en}'`), `${key} line`)
   }
+  assert.ok(source.includes(`'${vocabulary.strength.custom.en}'`))
+  assert.ok(source.includes(`'${vocabulary.strength.customize.en}'`))
   assert.ok(source.includes(`'${vocabulary.strength.scopeChat.en}'`))
 })
 
@@ -1590,4 +1592,137 @@ test('the Keep control is the shared lock, outline until kept and filled after; 
   assert.equal(filled(rowButton(dom, 1, 'Release').querySelector('svg')), 1)
   assert.equal(rowButton(dom, 0, 'Keep').querySelector('svg').getAttribute('viewBox'), '0 0 16 16')
   assert.equal(rowButton(dom, 0, 'Restore').querySelector('svg').getAttribute('viewBox'), '0 0 16 16')
+})
+
+test('Customize opens inline with This chat scope, persists custom bias, and supports preset transitions and keyboard access', async () => {
+  const { sdk, calls } = makeSdk()
+  const { dom } = await boot(sdk, calls, snapshotPayload('sid', {
+    progress: progressFixture({ tuner: { enabled: true, posture: 'balanced', bias: 0.5, paused: false, adjustments: [] } }),
+  }))
+  const { window } = dom
+  assert.equal(strengthShown(dom), 'Custom')
+
+  // Keyboard ArrowDown opens the menu; when Custom is active, Customize is expanded and placed before presets.
+  act(() => strengthButton(dom).dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true })))
+  await flush()
+  const menu = doc(dom).querySelector('[role="menu"]')
+  assert.ok(menu)
+  assert.match(menu.textContent, /This chat\./)
+  assert.ok(menu.firstElementChild.classList.contains('tameru-custom'), 'Customize sits before presets when Custom is active')
+  const customHead = menu.querySelector('.tameru-customhead')
+  assert.equal(customHead.getAttribute('aria-expanded'), 'true')
+
+  // Validation rejects out-of-range values and disables Apply.
+  const numInput = menu.querySelector('input[aria-label="Custom bias value"]')
+  const applyBtn = () => [...menu.querySelectorAll('.tameru-customactions button')].find(b => b.textContent === 'Apply')
+  typeInto(numInput, '1.5'); await flush()
+  assert.equal(applyBtn().disabled, true)
+  assert.match(menu.querySelector('.tameru-customerr').textContent, /-1 to 1/)
+
+  // Enter in the numeric input applies a valid custom bias.
+  typeInto(numInput, '-0.4'); await flush()
+  assert.equal(applyBtn().disabled, false)
+  pressEnter(numInput); await flush()
+  assert.equal(calls.at(-1).payload.arg, "--json bias -0.4 --lifecycle 'life-1'")
+  resolve(calls.at(-1), snapshotPayload('sid', {
+    progress: progressFixture({ tuner: { enabled: true, posture: 'custom', bias: -0.4, paused: false, adjustments: [] } }),
+  }))
+  await flush()
+  assert.equal(strengthShown(dom), 'Custom')
+
+  // Choosing a preset from Custom transitions cleanly out of Custom.
+  click(strengthItems(dom).find(item => item.querySelector('b').textContent === 'Less'))
+  await flush()
+  assert.equal(calls.at(-1).payload.arg, "--json bias detail --lifecycle 'life-1'")
+  assert.equal(doc(dom).querySelector('[role="menu"]'), null)
+  resolve(calls.at(-1), snapshotPayload('sid', {
+    progress: progressFixture({ tuner: { enabled: true, posture: 'keeping more detail', bias: 1, paused: false, adjustments: [] } }),
+  }))
+  await flush()
+  assert.equal(strengthShown(dom), 'Less')
+
+  // Reopening on a preset places presets first with Customize collapsed; Escape closes and returns focus.
+  click(strengthButton(dom)); await flush()
+  const reopened = doc(dom).querySelector('[role="menu"]')
+  assert.ok(!reopened.firstElementChild.classList.contains('tameru-custom'))
+  assert.equal(reopened.querySelector('.tameru-customhead').getAttribute('aria-expanded'), 'false')
+  click(reopened.querySelector('.tameru-customhead')); await flush()
+  assert.equal(reopened.querySelector('.tameru-customhead').getAttribute('aria-expanded'), 'true')
+  act(() => reopened.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })))
+  await flush()
+  assert.equal(doc(dom).querySelector('[role="menu"]'), null)
+  assert.equal(doc(dom).activeElement, strengthButton(dom))
+})
+
+test('Customize Reset returns to Normal and applying custom bias from Off resumes first', async () => {
+  const { sdk, calls } = makeSdk()
+  const { dom } = await boot(sdk, calls, snapshotPayload('sid', {
+    progress: progressFixture({ tuner: { enabled: true, posture: 'balanced', bias: 0, paused: true, adjustments: [] } }),
+  }))
+  assert.equal(strengthShown(dom), 'Off')
+
+  click(strengthButton(dom)); await flush()
+  click(doc(dom).querySelector('.tameru-customhead')); await flush()
+  const numInput = doc(dom).querySelector('input[aria-label="Custom bias value"]')
+  typeInto(numInput, '0.25'); await flush()
+  const applyBtn = [...doc(dom).querySelectorAll('.tameru-customactions button')].find(b => b.textContent === 'Apply')
+  click(applyBtn); await flush()
+  assert.equal(calls.at(-1).payload.arg, "--json resume --lifecycle 'life-1'")
+  resolve(calls.at(-1), snapshotPayload('sid', {
+    progress: progressFixture({ tuner: { enabled: true, posture: 'balanced', bias: 0, paused: false, adjustments: [] } }),
+  }))
+  await flush()
+  assert.equal(calls.at(-1).payload.arg, "--json bias 0.25 --lifecycle 'life-1'")
+  resolve(calls.at(-1), snapshotPayload('sid', {
+    progress: progressFixture({ tuner: { enabled: true, posture: 'custom', bias: 0.25, paused: false, adjustments: [] } }),
+  }))
+  await flush()
+  assert.equal(strengthShown(dom), 'Custom')
+
+  const resetBtn = [...doc(dom).querySelectorAll('.tameru-customactions button')].find(b => b.textContent === 'Reset')
+  click(resetBtn); await flush()
+  assert.equal(calls.at(-1).payload.arg, "--json bias balanced --lifecycle 'life-1'")
+})
+
+test('picking Less from Off with saved custom bias 0.5 writes bias detail and shows Less', async () => {
+  const { sdk, calls } = makeSdk()
+  const { dom } = await boot(sdk, calls, snapshotPayload('sid', {
+    progress: progressFixture({ tuner: { enabled: true, posture: 'custom', bias: 0.5, paused: true, adjustments: [] } }),
+  }))
+  assert.equal(strengthShown(dom), 'Off')
+
+  click(strengthButton(dom)); await flush()
+  click(strengthItems(dom).find(item => item.querySelector('b').textContent === 'Less'))
+  await flush()
+  assert.equal(calls.at(-1).payload.arg, "--json resume --lifecycle 'life-1'")
+  resolve(calls.at(-1), snapshotPayload('sid', {
+    progress: progressFixture({ tuner: { enabled: true, posture: 'custom', bias: 0.5, paused: false, adjustments: [] } }),
+  }))
+  await flush()
+  assert.equal(calls.at(-1).payload.arg, "--json bias detail --lifecycle 'life-1'")
+  resolve(calls.at(-1), snapshotPayload('sid', {
+    progress: progressFixture({ tuner: { enabled: true, posture: 'keeping more detail', bias: 1, paused: false, adjustments: [] } }),
+  }))
+  await flush()
+  assert.equal(strengthShown(dom), 'Less')
+})
+
+test('ArrowDown opens the Strength menu with focus inside, and Escape from activeElement closes it and returns focus', async () => {
+  const { sdk, calls } = makeSdk()
+  const { dom } = await boot(sdk, calls, snapshotPayload('sid', {
+    progress: progressFixture({ tuner: { enabled: true, posture: 'balanced', bias: 0, paused: false, adjustments: [] } }),
+  }))
+  const { window } = dom
+  act(() => {
+    strengthButton(dom).focus()
+    strengthButton(dom).dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+  })
+  await flush()
+  const menu = doc(dom).querySelector('[role="menu"]')
+  assert.ok(menu)
+  assert.ok(menu.contains(doc(dom).activeElement), 'focus moves inside the menu when opened by keyboard')
+  act(() => doc(dom).activeElement.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })))
+  await flush()
+  assert.equal(doc(dom).querySelector('[role="menu"]'), null)
+  assert.equal(doc(dom).activeElement, strengthButton(dom))
 })
