@@ -354,15 +354,45 @@ def test_a_forged_header_and_a_mismatched_store_entry_are_not_claimed():
 
 
 def test_display_text_escapes_controls_but_keeps_the_stored_original():
-    raw = "line1\nline2\tTAB\x07BELL\u202aEMBED\u202c日本語\ud800"
+    raw = "line1\nline2\tTAB\x07BELL\u2028LINE\u2029PARA\u202aEMBED\u202c日本語\ud800"
     shown = display_text(raw)
-    assert "\\u0007" in shown and "\\u202a" in shown and "\\ud800" in shown
+    assert "⟦U+0007⟧" in shown and "⟦U+2028⟧" in shown and "⟦U+2029⟧" in shown
+    assert "⟦U+202A⟧" in shown and "⟦U+D800⟧" in shown
     assert "line1\nline2\tTAB" in shown and "日本語" in shown
 
     engine = _bound_engine("s1")
     ref = make_ref({"tool_call_id": "c"}, raw)
     assert engine._store.put(ref, raw)
     assert engine.inspect_original(ref)["content"] == raw
+
+
+def test_display_text_shows_hidden_unicode_and_cannot_be_forged():
+    raw = "zero\u200bwidth\U000e0067 ⟦U+200B⟧ key\u200d butt\u0301on"
+    shown = display_text(raw)
+    assert shown == "zero⟦U+200B⟧width⟦U+E0067⟧ ⟦U+27E6⟧U+200B⟧ key⟦U+200D⟧ butt\u0301on"
+
+
+def test_plain_view_marks_hidden_text_while_json_keeps_the_original():
+    engine = _bound_engine("s1")
+    raw = "zero\u200bwidth\U000e0067"
+    ref = make_ref({"tool_call_id": "c"}, raw)
+    assert engine._store.put(ref, raw)
+
+    plain = engine._activity_registry.command(f"view {ref}", session_id="s1")
+    assert "zero⟦U+200B⟧width⟦U+E0067⟧" in plain
+    view = json.loads(engine._activity_registry.command(f"--json view {ref}", session_id="s1"))
+    assert view["content"] == raw
+
+
+def test_display_text_shows_every_joiner_and_selector_in_plain_views():
+    family = "\U0001f468\u200d\U0001f469\u200d\U0001f467"
+    keycap = "1\ufe0f\u20e3"
+    persian = "\u0645\u06cc\u200c\u062e"
+    assert display_text(family) == "\U0001f468⟦U+200D⟧\U0001f469⟦U+200D⟧\U0001f467"
+    assert display_text(keycap) == "1⟦U+FE0F⟧\u20e3"
+    assert display_text(persian) == "\u0645\u06cc⟦U+200C⟧\u062e"
+    assert display_text("1\ufe0fx") == "1⟦U+FE0F⟧x"
+    assert display_text("x\U000e0100") == "x⟦U+E0100⟧"
 
 
 def test_session_end_and_reset_drop_the_binding_and_activity():
@@ -937,6 +967,44 @@ def test_policy_display_matches_lines():
         assert line in out
     for line in display["budget"] + display["check"]:
         assert line in out
+
+
+def test_archive_pointer_demotion_updates_the_staged_activity_change():
+    """A host archive pointer must not make retention lose the row's next rung."""
+    from hermes_tameru_plugin.engine import _Pass, _SCOPE
+    from hermes_tameru_plugin.render import retarget_rung
+
+    engine = make_engine()
+    ref = "0123456789abcdef"
+    stats = RenderStats(
+        kept_lines=2, total_lines=8, kept_chars=20, total_chars=80,
+        omitted=(("log", 6),), rung="extract",
+    )
+    parent = "[terminal] ran `pytest -q` -> exit 1, 8 lines output"
+    raw = {"role": "tool", "tool_call_id": "call-1", "content": "raw output"}
+    extract = build_header(parent, stats, ref) + "\nkept body"
+    first_row = dict(raw, content=extract)
+    first = proposed_change(raw, first_row, "terminal", original="raw output", previous=None)
+    assert first is not None
+
+    pointer = " — full result: /tmp/hermes/cache/pruned/s1_row.json"
+    archived = extract + pointer
+    cut = retarget_rung(archived, "header")
+    assert cut is not None
+    if pointer not in cut:
+        cut += pointer
+    before = dict(raw, content=archived)
+    after = dict(raw, content=cut)
+
+    scope = _Pass(budget=1_000, owner=engine)
+    scope.changes[ref] = first
+    token = _SCOPE.set(scope)
+    try:
+        engine._note_activity(before, after, "terminal")
+    finally:
+        _SCOPE.reset(token)
+    assert scope.changes[ref].rung == "header"
+    assert scope.changes[ref].current_digest == digest(cut)
 
 
 def test_digest_rejects_non_str_text():

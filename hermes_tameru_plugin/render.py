@@ -259,13 +259,13 @@ def guard_untrusted_body(parent_line: str, body: str, *, external: bool = False)
 
 def render(
     parent_line: str, stats: RenderStats, ref: str, *, meta_line: str = "", body: str = "",
-    external: bool = False,
+    external: bool = False, max_len: int = HEADER_MAX_LEN,
 ) -> str:
     """Header, then the optional meta line and body, each on its own line.
 
     The body of a web, browser or MCP result stays inside Hermes' untrusted-data block (``guard_untrusted_body``).
     """
-    out = build_header(parent_line, stats, ref)
+    out = build_header(parent_line, stats, ref, max_len=max_len)
     body = guard_untrusted_body(parent_line, body, external=external)
     if meta_line:
         out += "\n" + meta_line
