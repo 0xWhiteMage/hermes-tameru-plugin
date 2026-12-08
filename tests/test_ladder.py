@@ -1,6 +1,7 @@
 """The seam-A ladder: which rung a demoted tool result lands on, and what takes Hermes' own line."""
 from __future__ import annotations
 
+import copy
 import json
 import random
 
@@ -88,6 +89,49 @@ def test_host_entrypoint_bounds_a_screened_replacement_to_the_host_limit(monkeyp
     assert len(row) <= 240
     assert "[§] (flagged block withheld)" in row
     assert "x" * 100 not in row
+
+
+def test_host_entrypoint_screened_withholding_boundary_is_exact(monkeypatch):
+    """The smallest fitting host budget commits; one character below it declines safely."""
+    from hermes_tameru_plugin import engine as engine_module
+
+    def fake_compress(*args, **kwargs):
+        return SimpleNamespace(
+            compressed_text="x" * 1000, fail_open=True,
+            compression_risk="high", screened=True,
+        )
+
+    monkeypatch.setattr(engine_module, "compress_context", fake_compress)
+
+    def attempt(limit: int):
+        settings = TameruSettings(
+            small_window_threshold_tokens=0, policy_mode="legacy", max_extract_chars=limit,
+        )
+        engine, msgs, idx = _one(
+            TASK_NAMING_THE_TEST, "terminal", {"command": "pytest -q"}, pytest_failure(),
+            settings=settings,
+        )
+        changed, out = demote(engine, msgs, idx)
+        return changed, out[idx]["content"], msgs[idx]["content"]
+
+    changed, probe, _original = attempt(240)
+    assert changed and _rung(probe) == "extract"
+    low, high = 1, 240
+    while low < high:
+        middle = (low + high) // 2
+        if attempt(middle)[0]:
+            high = middle
+        else:
+            low = middle + 1
+    smallest = low
+
+    changed, row, _original = attempt(smallest)
+    assert changed and len(row) <= smallest
+    assert "[§] (flagged block withheld)" in row
+    assert "x" * 100 not in row
+
+    changed, row, original = attempt(smallest - 1)
+    assert not changed and row == original
 
 
 def test_host_entrypoint_declines_when_even_screened_withholding_cannot_fit(monkeypatch):
@@ -208,8 +252,8 @@ def test_refused_call_keeps_the_refusal_line():
     changed, out = demote(engine, msgs, idx)
     assert changed and classify_render(out[idx]["content"]) is None
     assert len(engine._store) == 0
-    if REAL_HERMES:   # the stub's summarizer has no refusal wording
-        assert "BLOCKED, not run" in out[idx]["content"]
+    if REAL_HERMES:   # the stub's summarizer has no refusal wording; compare with whatever this host generation renders
+        assert out[idx]["content"] == summarize_tool_result("terminal", json.dumps({"command": "rm -rf build"}), content)
 
 
 def test_persisted_output_becomes_a_header_that_keeps_the_spill_path():
@@ -487,7 +531,7 @@ def test_a_row_hermes_renders_keeps_its_own_line():
                              settings=TameruSettings(brief_chars=10, max_risk="low", max_extract_chars=150))
     _, out = demote(engine, msgs, idx)
     expected = summarize_tool_result("terminal", json.dumps({"command": "ls"}), _plain_log())
-    assert out[idx]["content"].endswith(expected)
+    assert out[idx]["content"] == expected, "the kept parent line is the installed Hermes renderer's output for the same input, byte for byte"
 
 
 def test_the_line_count_is_only_replaced_for_an_unwrapped_payload():
@@ -525,3 +569,34 @@ def test_a_short_result_with_a_needle_keeps_its_answer():
     assert changed and classify_render(row) == "v1" and _rung(row) in ("extract", "brief")
     assert all(gold in row for gold in case["gold"])
     assert len(row) < len(case["ctx"])
+
+
+@pytest.mark.real_hermes
+def test_the_unbound_unread_fallback_takes_the_stock_demotion_without_crashing():
+    """Hermes' ``_demote_unread_at`` classmethod falls back to ``cls._demote_tool_result_at(result, ...)`` —
+    unbound, with the result list in the self position — when an unread row cannot shrink (a multimodal
+    payload). The plugin's override must forward that call to the host's staticmethod exactly as received
+    rather than crash the compression pass on the rows that most need it."""
+    cc = pytest.importorskip("agent.context_compressor")
+    if not hasattr(cc.ContextCompressor, "_demote_unread_at"):
+        pytest.skip("this host generation has no unread-excerpt fallback")
+    big = "x" * 5000
+    content = [{"type": "text", "text": big}]
+
+    def scenario_msgs():
+        return [
+            {"role": "assistant", "content": "", "tool_calls": [
+                {"id": "tc1", "type": "function", "function": {"name": "terminal", "arguments": "{}"}}]},
+            {"role": "tool", "tool_call_id": "tc1", "content": copy.deepcopy(content)},
+        ]
+
+    calls = {"tc1": ("terminal", "{}")}
+    stock_msgs = scenario_msgs()
+    stock_out = cc.ContextCompressor._demote_unread_at(stock_msgs, 1, calls, 100, None)
+
+    engine = make_engine()
+    plugin_msgs = scenario_msgs()
+    plugin_out = type(engine)._demote_unread_at(plugin_msgs, 1, calls, 100, None)
+
+    assert plugin_out == stock_out
+    assert plugin_msgs == stock_msgs
