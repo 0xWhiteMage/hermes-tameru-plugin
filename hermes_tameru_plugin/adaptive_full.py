@@ -18,7 +18,7 @@ from .render import parse_header
 _FULL_HOOKS = {
     "_begin_compress_attempt": {"current_tokens", "force"},
     "_finalize_compressed": {
-        "compressed", "messages", "n_messages", "spare_pending_images", "pruned_count",
+        "compressed", "messages", "n_messages", "spare_pending_images",
     },
     "_spared_pending_tool_round": {"messages"},
     "_drop_blank_echoes": {"messages"},
@@ -106,10 +106,15 @@ def _finalize_local(engine, scope, messages, candidate, count, current_tokens, h
         canonical = engine._drop_blank_echoes(messages)
         # Native media/replay cleanup may edit nested values. No caller-owned
         # containers may become its working copy.
-        result = engine._finalize_compressed(
+        # ``pruned_count`` fed only the host's effect telemetry; newer generations folded
+        # that accounting inside the finalizer and dropped the parameter.
+        finalize_args = [
             deepcopy(candidate), canonical, len(canonical),
-            bool(engine._spared_pending_tool_round(messages)), count,
-        )
+            bool(engine._spared_pending_tool_round(messages)),
+        ]
+        if "pruned_count" in inspect.signature(engine._finalize_compressed).parameters:
+            finalize_args.append(count)
+        result = engine._finalize_compressed(*finalize_args)
         if not engine._pass_is_current(scope):
             return messages
         telemetry["method"] = "tameru_local"
