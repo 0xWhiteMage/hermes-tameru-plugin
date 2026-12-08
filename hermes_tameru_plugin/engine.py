@@ -355,6 +355,7 @@ class _Transactions:
 
 
 _SCOPE: ContextVar[_Pass | None] = ContextVar("tameru_pass", default=None)
+_PROTECTED_SKILLS_OMITTED = object()
 
 
 def _view(scope: _Pass, result: list[dict]) -> list[dict]:
@@ -780,7 +781,7 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
                 else:
                     confirmed = self._accept_prepared(prepared, messages)
             self._restore_activity(messages)
-            count = confirmed + self._activity.observe(messages)
+            count = confirmed + self._activity.observe(messages, protected_refs=self._edits.live_refs())
         self._activity_registry.notify(self, count)
 
     _RESTORE_TOOL_RE = re.compile(r"\[([A-Za-z0-9_.:-]{1,64})\]")
@@ -824,7 +825,14 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
             return 0
         if consume or changes:
             self._activity.restore_done()           # an ask-time read that found nothing leaves the turn-time one
-        return self._activity.confirm(changes[-self._activity.limit:], messages) if changes else 0
+        if not changes:
+            return 0
+        confirmed = self._activity.confirm(changes, messages, protected_refs=self._edits.live_refs())
+        lifecycle_id = self._activity.lifecycle_id
+        for change in changes:
+            if self._activity.get(change.ref) is not None:
+                self._activity.record_original_check(change.ref, True, lifecycle_id=lifecycle_id)
+        return confirmed
 
     @staticmethod
     def _prepared_matches(prepared: _Prepared, messages: list[dict]) -> bool:
@@ -848,7 +856,7 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
         if not self._publish_pass_state(prepared.scope):
             return 0
         prepared.held.apply()
-        count = self._activity.confirm(prepared.scope.changes.values(), messages, allow_missing=True)
+        count = self._activity.confirm(prepared.scope.changes.values(), messages, allow_missing=True, protected_refs=self._edits.live_refs())
         self._transactions.pending = None
         return count
 
@@ -973,19 +981,22 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
         if isinstance(rows, list) and all(isinstance(m, dict) for m in rows):
             self._restore_activity(rows, consume=False)
 
+    def _original_availability(self, change, archive_available: bool) -> str:
+        found = self._store.peek(change.ref)
+        if found is not None and activity_digest(found.text) == change.original_digest:
+            return "memory"
+        availability = self._activity.original_check(change.ref)
+        if availability is None:
+            availability = "unchecked" if archive_available else "unavailable"
+        return availability
+
     def _activity_snapshot_locked(self):
         if self._activity.restore_due() and self._activity.stored_read_once():
             self._restore_from_session()
         items = []
         archive_available = session_db_usable(getattr(self, "_session_db", None))
         for change in self._activity.rows():
-            found = self._store.peek(change.ref)
-            if found is not None and activity_digest(found.text) == change.original_digest:
-                availability = "memory"
-            else:
-                availability = self._activity.original_check(change.ref)
-                if availability is None:
-                    availability = "unchecked" if archive_available else "unavailable"
+            availability = self._original_availability(change, archive_available)
             items.append({
                 "ref": change.ref, "tool": change.tool,
                 "operation": ACTIVITY_LABELS.get(change.rung, "Context changed"),
@@ -1079,7 +1090,7 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
                 # Per line of this page: 1 = Tameru kept it, 0 = left out. Blank lines count as kept (nothing to recover).
                 result["first_line"] = text.count("\n", 0, offset) + 1
                 result["kept_flags"] = [1 if not line.strip() or line_key(line) in change.kept else 0
-                                        for line in page.split("\n")][:5000]
+                                        for line in page.split("\n")]
                 result["tool"] = change.tool
             return result
 
@@ -1250,7 +1261,7 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
                         held.apply()
                         if final_scope.degrade:
                             self._telemetry.count("escalation")
-                        count = self._activity.confirm(final_scope.changes.values(), res[0])
+                        count = self._activity.confirm(final_scope.changes.values(), res[0], protected_refs=self._edits.live_refs())
                         self._activity.refresh(res[0])
                     else:
                         count = 0
@@ -1503,6 +1514,43 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
         return boundary
 
     # ---- seam A: the ladder -------------------------------------------------------------------
+    def _demote_unread_at(self, result, idx, call_id_to_tool, min_prune_chars, protected_skills=_PROTECTED_SKILLS_OMITTED, *rest, **kw):
+        """Hermes main's unread-row wrapper, adapted to the instance seam below.
+
+        Upstream calls ``cls._demote_tool_result_at`` when its head/tail excerpt cannot shrink a row;
+        that is valid for Hermes' static seam but unbinds this plugin's instance override. Keep the
+        excerpt path exactly upstream's, and route only that fallback through ``self``.
+        """
+        parent = getattr(super(), "_demote_unread_at", None)
+        seam_rest = (protected_skills, *rest) if protected_skills is not _PROTECTED_SKILLS_OMITTED else rest
+        probe_skills = protected_skills if protected_skills is not _PROTECTED_SKILLS_OMITTED else None
+        if parent is None:
+            return self._demote_tool_result_at(result, idx, call_id_to_tool, min_prune_chars, *seam_rest, **kw)
+        try:
+            from agent.context_compressor import _is_demotable_text, _is_protected_skill_row
+            from agent.context_compressor_prune import unread_excerpt_stub
+            from agent.message_metadata import is_unread_excerpt
+
+            msg = result[idx]
+            if is_unread_excerpt(msg):
+                return False
+            content = msg.get("content", "")
+            tool_name, tool_args = call_id_to_tool.get(msg.get("tool_call_id", ""), ("unknown", ""))
+            excerpt_fits = (
+                msg.get("role") == "tool"
+                and _is_demotable_text(content, min_prune_chars)
+                and not _is_protected_skill_row(tool_name, tool_args, probe_skills)
+                and len(unread_excerpt_stub(tool_name, tool_args, content)) < len(content)
+            )
+        except Exception:
+            self._telemetry.count("error", where="demote_unread")
+            return False
+        if excerpt_fits:
+            return parent(result, idx, call_id_to_tool, min_prune_chars, *seam_rest, **kw)
+        if self._settings.enabled and self._seams.demote:
+            return self._demote_tool_result_at(result, idx, call_id_to_tool, min_prune_chars, *seam_rest, **kw)
+        return super()._demote_tool_result_at(result, idx, call_id_to_tool, min_prune_chars, *seam_rest, **kw)
+
     def _demote_tool_result_at(self, result, idx, call_id_to_tool, min_prune_chars, *rest, **kw):
         """Replace the tool result at ``idx`` (Hermes' pass 2 and pass 4 call this, via ``self``).
 
