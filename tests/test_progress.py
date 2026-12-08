@@ -283,6 +283,17 @@ def test_the_timeline_names_who_acted_and_the_gauge_and_savings_carry_percentage
     assert progress["savings"]["estimate"] is True
 
 
+def test_the_progress_count_excludes_originals_whose_availability_is_unchecked():
+    from test_recovery_actions import _engine_with_one_shortened_output
+    engine, ref, *_ = _engine_with_one_shortened_output()
+    assert engine.activity_snapshot()["progress"]["savings"]["originals"] == 1
+
+    engine._store.clear()
+    snap = engine.activity_snapshot()
+    assert snap["items"][0]["ref"] == ref and snap["items"][0]["original"] == "unchecked"
+    assert snap["progress"]["savings"]["originals"] == 0
+
+
 def test_the_status_footer_counts_held_back_secrets_and_refused_commands_without_content():
     from test_recovery_actions import _engine_with_one_shortened_output
     from hermes_tameru_plugin import recovery
