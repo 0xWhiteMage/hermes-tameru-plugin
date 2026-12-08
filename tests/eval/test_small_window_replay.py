@@ -144,6 +144,10 @@ def test_hermes_as_shipped_compacts_on_a_small_window(scenario):
     """If Hermes never compacted on 32K the rows below would measure nothing."""
     m = metrics(scenario, "stock_defaults")
     assert m["context_length"] == WINDOW
+    # stock_defaults has no proactive prune, so repeated compaction is itself the
+    # context-pressure signal. A fixed max_attempted_window_ratio floor was dropped:
+    # upstream Hermes d922b62d moved the measured ratio through 0.8 (implementation
+    # drift, not flake; figures in the PR body).
     assert m["compactions"] >= 2
 
 
