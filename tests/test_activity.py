@@ -969,6 +969,44 @@ def test_policy_display_matches_lines():
         assert line in out
 
 
+def test_archive_pointer_demotion_updates_the_staged_activity_change():
+    """A host archive pointer must not make retention lose the row's next rung."""
+    from hermes_tameru_plugin.engine import _Pass, _SCOPE
+    from hermes_tameru_plugin.render import retarget_rung
+
+    engine = make_engine()
+    ref = "0123456789abcdef"
+    stats = RenderStats(
+        kept_lines=2, total_lines=8, kept_chars=20, total_chars=80,
+        omitted=(("log", 6),), rung="extract",
+    )
+    parent = "[terminal] ran `pytest -q` -> exit 1, 8 lines output"
+    raw = {"role": "tool", "tool_call_id": "call-1", "content": "raw output"}
+    extract = build_header(parent, stats, ref) + "\nkept body"
+    first_row = dict(raw, content=extract)
+    first = proposed_change(raw, first_row, "terminal", original="raw output", previous=None)
+    assert first is not None
+
+    pointer = " — full result: /tmp/hermes/cache/pruned/s1_row.json"
+    archived = extract + pointer
+    cut = retarget_rung(archived, "header")
+    assert cut is not None
+    if pointer not in cut:
+        cut += pointer
+    before = dict(raw, content=archived)
+    after = dict(raw, content=cut)
+
+    scope = _Pass(budget=1_000, owner=engine)
+    scope.changes[ref] = first
+    token = _SCOPE.set(scope)
+    try:
+        engine._note_activity(before, after, "terminal")
+    finally:
+        _SCOPE.reset(token)
+    assert scope.changes[ref].rung == "header"
+    assert scope.changes[ref].current_digest == digest(cut)
+
+
 def test_digest_rejects_non_str_text():
     """digest() hashed ``text.encode`` directly — an int crashed with
     AttributeError; wrong types now raise TypeError at the entry."""
