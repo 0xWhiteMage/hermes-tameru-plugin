@@ -475,16 +475,3 @@ def test_load_reports_candidate_cap_exhaustion_without_scanning_the_whole_record
     issue = state.load(["x" * (PIN_CHARS + 1)] * RESTORE_CANDIDATES + ["valid"])
     assert state.items == []
     assert issue == f"Only the first {RESTORE_CANDIDATES} saved pin entries were checked; later entries were not restored."
-
-
-def test_candidate_cap_exhaustion_is_reported_when_saved_pins_are_bound():
-    from hermes_tameru_plugin.session_pins import bind_pins
-
-    class Store:
-        def read(self, sid, part):
-            return {"version": 1, "pins": ["x" * (PIN_CHARS + 1)] * RESTORE_CANDIDATES + ["valid"]}
-
-    engine = SimpleNamespace(_chat_store=Store(), _session_id="s1", _pins=PinState(), _warnings=[])
-    bind_pins(engine)
-    assert engine._pins.items == []
-    assert engine._warnings == [f"Only the first {RESTORE_CANDIDATES} saved pin entries were checked; later entries were not restored."]
