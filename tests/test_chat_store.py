@@ -91,6 +91,19 @@ def test_a_state_that_raises_never_raises_through_the_store():
     assert store.write("s1", "pins", {}) is False and store.read("s1", "pins") is None
 
 
+def test_a_retention_index_failure_does_not_miscount_a_durable_write_as_failed():
+    class IndexBroken(FakeState):
+        def set(self, key, value):
+            if key == "chats":
+                raise RuntimeError("index unavailable")
+            super().set(key, value)
+
+    state = IndexBroken()
+    store, _ = _store(state)
+    assert store.write("s1", "pins", {"version": 1, "pins": ["kept"]}) is True
+    assert store.read("s1", "pins") == {"version": 1, "pins": ["kept"]}
+
+
 def test_an_unchanged_write_is_not_written_again():
     state = FakeState()
     store, _ = _store(state)
