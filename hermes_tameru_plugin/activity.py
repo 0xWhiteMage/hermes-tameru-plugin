@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import json
 import shlex
@@ -349,6 +350,15 @@ class ActivityState:
         return self.confirm(changes, messages, allow_missing=True, protected_refs=protected_refs)
 
 
+def _split_args(raw: str) -> list[str]:
+    """``/tameru`` arguments. POSIX shlex eats backslashes, which mangles Windows paths
+    (``--db C:\\state.db``); there keep them literal and drop one layer of surrounding quotes."""
+    if os.name == "nt":
+        return [t[1:-1] if len(t) > 1 and t[0] == t[-1] and t[0] in "\"'" else t
+                for t in shlex.split(raw, posix=False)]
+    return shlex.split(raw)
+
+
 class SessionRegistry:
     """Shared by this profile's registered engines; ambiguity refuses lookup."""
     command_namespace = 'tameru.activity'
@@ -528,7 +538,7 @@ class SessionRegistry:
         try:
             if not isinstance(raw_args, str) or len(raw_args) > 2048:
                 raise ValueError("Invalid command arguments.")
-            parts = shlex.split(raw_args)
+            parts = _split_args(raw_args)
             if parts[:1] == ["--json"]:
                 parts = parts[1:]
             engine = self.resolve(sid)
