@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 import re
 import shutil
@@ -15,6 +16,7 @@ from engine_support import Chat, demote, make_engine, pytest_failure_with_passes
 from hermes_tameru_plugin.activity import (
     ActivityState,
     SessionRegistry,
+    _split_args,
     display_text,
     digest,
     proposed_change,
@@ -459,6 +461,15 @@ def test_registration_wires_the_command_to_each_bound_clone():
     registered = []
     plugin.register(type("Ctx", (), {"register_context_engine": staticmethod(registered.append)})())
     assert len(registered) == 1
+
+
+def test_command_args_keep_windows_paths_and_quotes_literal(monkeypatch):
+    monkeypatch.setattr(os, "name", "nt")
+    assert _split_args(r'handoff old-session --db C:\Users\x\state.db --out C:\out') == [
+        "handoff", "old-session", "--db", r"C:\Users\x\state.db", "--out", r"C:\out"]
+    assert _split_args(r'handoff old-session --db "C:\My Dir\state.db"') == [
+        "handoff", "old-session", "--db", r"C:\My Dir\state.db"]
+    assert _split_args("pin say hi") == ["pin", "say", "hi"]
 
 
 @contextmanager
