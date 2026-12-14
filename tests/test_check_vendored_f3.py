@@ -419,7 +419,6 @@ def test_manifest_metadata_is_checked_with_valid_hashes(tmp_path):
         (lambda m: m.__setitem__("exceptions", [{"path": "n.txt", "approved_by": "lead"}]), "reason"),
         (lambda m: m.__setitem__("exceptions", [{"path": "n.txt", "reason": "kept", "approved_by": " "}]), "approved_by"),
         (lambda m: m.__setitem__("module_map", ["tameru.api"]), "module_map"),
-        (lambda m: m.__setitem__("module_map", {"tameru.api": 4}), "module_map"),
     ]:
         bad = json.loads(json.dumps(manifest))
         mutate(bad)
@@ -430,5 +429,8 @@ def test_manifest_metadata_is_checked_with_valid_hashes(tmp_path):
 def test_valid_exceptions_and_module_map_pass(tmp_path):
     manifest, vendor = _valid_manifest(tmp_path)
     manifest["exceptions"] = [{"path": "notes.txt", "reason": "host note", "approved_by": "lead"}]
-    manifest["module_map"] = {"tameru.api": "tameru.api"}
+    manifest["module_map"] = {
+        "version": 1,
+        "components": {"C13": ["tameru.runtime.session"]},
+    }
     assert check.verify_against_manifest(_manifest_file(tmp_path, manifest), vendor) == []

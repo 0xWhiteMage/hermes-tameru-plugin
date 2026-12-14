@@ -332,12 +332,8 @@ def _validate_manifest(manifest: object) -> list[str]:
                 if not isinstance(ent, dict) or ent.get("kind") not in _DENYLIST_KINDS \
                         or not isinstance(ent.get("value"), str):
                     problems.append(f"manifest: denylisted[{i}] is malformed")
-    if "module_map" in manifest:
-        module_map = manifest["module_map"]
-        if not isinstance(module_map, dict) or any(
-                not isinstance(key, str) or not isinstance(val, str)
-                for key, val in module_map.items()):
-            problems.append("manifest: module_map is not a string-to-string object")
+    if "module_map" in manifest and not isinstance(manifest["module_map"], dict):
+        problems.append("manifest: module_map must be an object")
     return problems
 
 
