@@ -28,11 +28,17 @@ def _git(repo: Path, *args: str) -> str:
                           capture_output=True, text=True, env=env).stdout.strip()
 
 
-def _engine_repo(tmp_path: Path, files: dict[str, str]) -> tuple[Path, str]:
-    """A git repository whose ``src/tameru`` holds ``files``; returns (repo, commit)."""
+def _engine_repo(tmp_path: Path, files: dict[str, str],
+                 root_files: dict[str, str] | None = None) -> tuple[Path, str]:
+    """A git repository whose ``src/tameru`` holds ``files`` (plus any
+    repo-root ``root_files`` like ``LICENSE``/``NOTICE``); returns (repo, commit)."""
     repo = tmp_path / "engine"
     for rel, text in files.items():
         path = repo / "src" / "tameru" / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8", newline="")
+    for rel, text in (root_files or {}).items():
+        path = repo / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8", newline="")
     _git(repo, "init", "-q")
@@ -159,7 +165,110 @@ def test_unknown_commit_is_a_readable_error(tmp_path):
     assert "is not in" in check.compare(repo, "0" * 40, tmp_path / "tameru")[0]
 
 
-# ------------------------------------------------------------------ manifest mode
+def test_license_and_notice_match_engine_root(tmp_path):
+    repo, commit = _engine_repo(tmp_path, NESTED_ENGINE,
+                                {"LICENSE": "MIT License\n", "NOTICE": "note\n"})
+    files = dict(_engine_owned(NESTED_ENGINE))
+    files["LICENSE"] = "MIT License\n"
+    files["NOTICE"] = "note\n"
+    vendor = _vendor_dir(tmp_path, files)
+    assert check.compare(repo, commit, vendor) == []
+
+
+def test_tampered_license_is_reported_as_drift(tmp_path):
+    repo, commit = _engine_repo(tmp_path, NESTED_ENGINE, {"LICENSE": "MIT License\n"})
+    files = dict(_engine_owned(NESTED_ENGINE))
+    files["LICENSE"] = "FORGED LICENSE\n"
+    vendor = _vendor_dir(tmp_path, files)
+    problems = check.compare(repo, commit, vendor)
+    assert f"differs from the engine at {commit[:12]}: LICENSE" in problems
+
+
+def test_vendor_license_without_engine_license_is_an_extra(tmp_path):
+    repo, commit = _engine_repo(tmp_path, NESTED_ENGINE)
+    files = dict(_engine_owned(NESTED_ENGINE))
+    files["LICENSE"] = "MIT License\n"
+    vendor = _vendor_dir(tmp_path, files)
+    problems = check.compare(repo, commit, vendor)
+    assert f"not in the engine at {commit[:12]}: LICENSE" in problems
+
+
+def test_legacy_tree_without_repo_files_passes(tmp_path):
+    repo, commit = _engine_repo(tmp_path, NESTED_ENGINE,
+                                {"LICENSE": "MIT License\n", "NOTICE": "note\n"})
+    vendor = _vendor_dir(tmp_path, _engine_owned(NESTED_ENGINE))
+    assert check.compare(repo, commit, vendor) == []
+
+
+def test_upstream_git_symlink_is_rejected(tmp_path):
+    """A ``120000`` entry under ``src/tameru`` is a symlink whose blob holds the
+    target text — it must be refused, not compared as package data."""
+    repo, _commit = _engine_repo(tmp_path, NESTED_ENGINE)
+    blob_text = repo / "blob-target.txt"
+    blob_text.write_text("runtime/session.py\n", encoding="utf-8")
+    blob = _git(repo, "hash-object", "-w", "blob-target.txt")
+    _git(repo, "update-index", "--add", "--cacheinfo",
+         f"120000,{blob},src/tameru/schemas/current.json")
+    _git(repo, "-c", "core.autocrlf=false", "commit", "-q", "-m", "symlink")
+    commit = _git(repo, "rev-parse", "HEAD")
+    files = dict(_engine_owned(NESTED_ENGINE))
+    files["schemas/current.json"] = '{"link": true}\n'  # regular-file placeholder
+    vendor = _vendor_dir(tmp_path, files)
+    problems = check.compare(repo, commit, vendor)
+    assert "symlink: schemas/current.json" in problems
+
+
+def test_non_ascii_engine_path_is_seen(tmp_path):
+    engine_files = dict(NESTED_ENGINE)
+    engine_files["schemas/café.json"] = '{"unicode": true}\n'
+    repo, commit = _engine_repo(tmp_path, engine_files)
+    files = _engine_owned(engine_files)
+    del files["schemas/café.json"]
+    vendor = _vendor_dir(tmp_path, files)
+    assert "missing from the plugin: schemas/café.json" \
+        in check.compare(repo, commit, vendor)
+    files["schemas/café.json"] = '{"unicode": true}\n'
+    vendor2 = _vendor_dir(tmp_path / "second", files, name="tameru")
+    assert check.compare(repo, commit, vendor2) == []
+
+
+# ------------------------------------------------------------------ CLI / vendored_from
+
+
+def test_vendor_dir_controls_vendored_from_in_engine_mode(tmp_path, capsys):
+    """``--vendor-dir`` must also pick the ``VENDORED_FROM`` commit: an
+    alternate vendor tree pinned to a second commit with distinguishable
+    engine content verifies against THAT commit."""
+    repo = tmp_path / "engine"
+    for rel, text in {"__init__.py": "# pkg\n", "__main__.py": "# cli\n",
+                      "foo.py": "VALUE = 1\n"}.items():
+        path = repo / "src" / "tameru" / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8", newline="")
+    _git(repo, "init", "-q")
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "core.autocrlf=false", "commit", "-q", "-m", "one")
+    commit1 = _git(repo, "rev-parse", "HEAD")
+    (repo / "src" / "tameru" / "foo.py").write_text("VALUE = 2\n", encoding="utf-8", newline="")
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "core.autocrlf=false", "commit", "-q", "-m", "two")
+    commit2 = _git(repo, "rev-parse", "HEAD")
+
+    vendor_b = _vendor_dir(tmp_path, {
+        "__init__.py": f'VENDORED_FROM = "{commit2}"\n',
+        "foo.py": "VALUE = 2\n",
+    }, name="vendor_b")
+    assert check.vendored_from(vendor_b) == commit2
+    assert check.main([str(repo), "--vendor-dir", str(vendor_b)]) == 0
+    assert "matches" in capsys.readouterr().out
+
+    # pinned to commit1 the same tree must fail: the foo.py content is the
+    # commit-2 value, proving the CLI followed the alternate VENDORED_FROM.
+    vendor_a = _vendor_dir(tmp_path, {
+        "__init__.py": f'VENDORED_FROM = "{commit1}"\n',
+        "foo.py": "VALUE = 2\n",
+    }, name="vendor_a")
+    assert check.main([str(repo), "--vendor-dir", str(vendor_a)]) == 1
 
 
 def _lf(data: bytes) -> bytes:
@@ -282,3 +391,44 @@ def test_bad_schema_and_short_commit_are_rejected(tmp_path):
     manifest2 = _manifest(_nested_manifest_entries(), commit="abc123")
     problems2 = check.verify_against_manifest(_manifest_file(tmp_path, manifest2), vendor)
     assert any("commit" in p for p in problems2)
+
+
+# ------------------------------------------------- upstream manifest schema parity
+
+
+def _valid_manifest(tmp_path: Path) -> tuple[dict, Path]:
+    """A well-formed ``tameru.vendor-manifest/1`` plus its matching vendor dir."""
+    vendor = _vendor_dir(tmp_path, _nested_payloads())
+    (vendor / "__init__.py").write_text("# host init\n", encoding="utf-8")
+    (vendor / "VENDORED.json").write_text("{}", encoding="utf-8")
+    return _manifest(_nested_manifest_entries()), vendor
+
+
+def test_manifest_metadata_is_checked_with_valid_hashes(tmp_path):
+    """Every bad-metadata case is rejected even though ``files`` hashes and
+    ``manifest_digest`` still match — the rejection is structural."""
+    manifest, vendor = _valid_manifest(tmp_path)
+    assert check.verify_against_manifest(_manifest_file(tmp_path, manifest), vendor) == []
+
+    for mutate, needle in [
+        (lambda m: m["engine"].pop("export_profile"), "export_profile"),
+        (lambda m: m["engine"].__setitem__("export_profile", "full-copy"), "export_profile"),
+        (lambda m: m["engine"].pop("version"), "engine.version"),
+        (lambda m: m["engine"].pop("provenance_label"), "provenance_label"),
+        (lambda m: m["engine"].__setitem__("repository", "  "), "engine.repository"),
+        (lambda m: m.__setitem__("exceptions", [{"path": "n.txt", "approved_by": "lead"}]), "reason"),
+        (lambda m: m.__setitem__("exceptions", [{"path": "n.txt", "reason": "kept", "approved_by": " "}]), "approved_by"),
+        (lambda m: m.__setitem__("module_map", ["tameru.api"]), "module_map"),
+        (lambda m: m.__setitem__("module_map", {"tameru.api": 4}), "module_map"),
+    ]:
+        bad = json.loads(json.dumps(manifest))
+        mutate(bad)
+        problems = check.verify_against_manifest(_manifest_file(tmp_path, bad), vendor)
+        assert any(needle in p for p in problems), (needle, problems)
+
+
+def test_valid_exceptions_and_module_map_pass(tmp_path):
+    manifest, vendor = _valid_manifest(tmp_path)
+    manifest["exceptions"] = [{"path": "notes.txt", "reason": "host note", "approved_by": "lead"}]
+    manifest["module_map"] = {"tameru.api": "tameru.api"}
+    assert check.verify_against_manifest(_manifest_file(tmp_path, manifest), vendor) == []

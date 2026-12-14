@@ -42,12 +42,19 @@ _PATH_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
 _DENYLIST_KINDS = ("version", "provenance_label", "commit")
+EXPORT_PROFILES = ("host-embedded", "full")
+_ENGINE_FIELDS = (
+    "repository", "commit", "version", "protocol_version",
+    "export_profile", "provenance_label", "manifest_digest",
+)
+_REPO_FILES = ("LICENSE", "NOTICE")
 
 
-def vendored_from() -> str:
-    match = re.search(r'^VENDORED_FROM\s*=\s*"([0-9a-f]{40})"', (PLUGIN / "__init__.py").read_text(encoding="utf-8"), re.MULTILINE)
+def vendored_from(vendor_dir: Path = PLUGIN) -> str:
+    init = Path(vendor_dir) / "__init__.py"
+    match = re.search(r'^VENDORED_FROM\s*=\s*"([0-9a-f]{40})"', init.read_text(encoding="utf-8"), re.MULTILINE)
     if not match:
-        raise SystemExit("hermes_tameru_plugin/tameru/__init__.py has no VENDORED_FROM commit")
+        raise SystemExit(f"{init} has no VENDORED_FROM commit")
     return match.group(1)
 
 
@@ -75,10 +82,24 @@ def _engine_inventory(engine: Path, commit: str) -> tuple[dict[str, str], list[s
     out: dict[str, str] = {}
     problems: list[str] = []
     folded: dict[str, str] = {}
-    listing = git(engine, "ls-tree", "-r", "--name-only", commit, "src/tameru").decode("utf-8").splitlines()
-    for line in listing:
-        rel = _under_tameru(line)
+    # ``-z``: NUL-terminated records with NO quoting, so non-ASCII paths
+    # (``schemas/café.json``) arrive as raw UTF-8 bytes instead of being
+    # silently dropped or octal-escaped. Each record is
+    # ``<mode> <type> <oid>\t<path>``.
+    raw = git(engine, "ls-tree", "-rz", commit, "src/tameru")
+    for record in raw.split(b"\x00"):
+        if not record:
+            continue
+        meta, _, path_bytes = record.partition(b"\t")
+        mode = meta.split(b" ", 1)[0]
+        path = path_bytes.decode("utf-8", "surrogateescape")
+        rel = _under_tameru(path)
         if rel is None:
+            continue
+        if mode == b"120000":
+            # an upstream git symlink: its blob holds the target text, not
+            # package data — refuse rather than compare the placeholder.
+            problems.append(f"symlink: {rel}")
             continue
         parts = rel.split("/")
         if any(part.startswith(".") or part in _SKIP_DIRS for part in parts):
@@ -92,7 +113,7 @@ def _engine_inventory(engine: Path, commit: str) -> tuple[dict[str, str], list[s
             problems.append(f"case-collision: {rel}")
             continue
         folded[key] = rel
-        out[rel] = line
+        out[rel] = path
     return dict(sorted(out.items())), problems
 
 
@@ -153,6 +174,12 @@ def compare(engine_repo: Path, commit: str, vendor_dir: Path = PLUGIN) -> list[s
     upstream, problems = _engine_inventory(engine_repo, commit)
     ours, vendor_problems = _iter_vendor_files(vendor_dir)
     problems += vendor_problems
+    # ``LICENSE``/``NOTICE`` live at the engine repo ROOT, outside
+    # ``src/tameru``: manifest-backed exports carry them, so a vendored copy is
+    # compared byte-for-byte against ``git show <commit>:LICENSE``/``NOTICE``.
+    # Only checked when the vendor tree has one — legacy source-only vendor
+    # trees without them keep passing.
+    repo_files = {name: ours.pop(name) for name in _REPO_FILES if name in ours}
     # ``.json`` data files take part exactly when the engine tree ships them: a
     # ``.py``-only engine tree (or a test fixture of one) compares ``.py`` only.
     has_data = any(rel.endswith(".json") for rel in upstream)
@@ -165,6 +192,14 @@ def compare(engine_repo: Path, commit: str, vendor_dir: Path = PLUGIN) -> list[s
         if expected != _lf(ours_cmp[rel].read_bytes()):
             problems.append(f"differs from the engine at {commit[:12]}: {rel}")
     problems += [f"not in the engine at {commit[:12]}: {rel}" for rel in sorted(ours_names - upstream_names)]
+    for name, path in repo_files.items():
+        try:
+            expected = _lf(git(engine_repo, "show", f"{commit}:{name}"))
+        except subprocess.CalledProcessError:
+            problems.append(f"not in the engine at {commit[:12]}: {name}")
+            continue
+        if expected != _lf(path.read_bytes()):
+            problems.append(f"differs from the engine at {commit[:12]}: {name}")
     return problems
 
 
@@ -227,15 +262,24 @@ def _validate_manifest(manifest: object) -> list[str]:
     if not isinstance(engine, dict):
         problems.append("manifest: missing engine object")
         engine = {}
+    # every engine field the upstream schema requires must be a non-empty
+    # string; ``provenance_label`` may legitimately be "" (the upstream
+    # default for an unlabeled export), so it only has to be a string.
+    for key in _ENGINE_FIELDS:
+        value = engine.get(key)
+        if not isinstance(value, str):
+            problems.append(f"manifest: engine.{key} missing or not a string")
+        elif key != "provenance_label" and not value.strip():
+            problems.append(f"manifest: engine.{key} is empty")
     commit = engine.get("commit")
     if not isinstance(commit, str) or not _COMMIT_RE.match(commit):
         problems.append("manifest: engine.commit is not a 40-char hex sha")
     digest = engine.get("manifest_digest")
     if not isinstance(digest, str) or not _SHA256_RE.match(digest):
         problems.append("manifest: engine.manifest_digest is not a sha256")
-    for key in ("version", "provenance_label"):
-        if key in engine and not isinstance(engine[key], str):
-            problems.append(f"manifest: engine.{key} is not a string")
+    profile = engine.get("export_profile")
+    if isinstance(profile, str) and profile not in EXPORT_PROFILES:
+        problems.append(f"manifest: unknown export_profile {profile!r}")
     files = manifest.get("files")
     if not isinstance(files, list):
         problems.append("manifest: missing files array")
@@ -269,13 +313,16 @@ def _validate_manifest(manifest: object) -> list[str]:
                     and entry["size"] >= 0):
                 problems.append(f"manifest: {rel}: missing/invalid size")
     exceptions = manifest.get("exceptions")
-    if exceptions is not None:
-        if not isinstance(exceptions, list):
-            problems.append("manifest: exceptions is not an array")
-        else:
-            for i, exc in enumerate(exceptions):
-                if not isinstance(exc, dict) or not _path_ok(exc.get("path")):
-                    problems.append(f"manifest: exceptions[{i}] has an unsafe path")
+    if exceptions is not None and not isinstance(exceptions, list):
+        problems.append("manifest: exceptions is not an array")
+        exceptions = []
+    for i, exc in enumerate(exceptions or []):
+        if not isinstance(exc, dict) or not _path_ok(exc.get("path")):
+            problems.append(f"manifest: exceptions[{i}] has an unsafe or missing path")
+            continue
+        for field in ("reason", "approved_by"):
+            if not (isinstance(exc.get(field), str) and exc[field].strip()):
+                problems.append(f"manifest: exceptions[{i}] missing non-empty {field!r}")
     denylisted = manifest.get("denylisted")
     if denylisted is not None:
         if not isinstance(denylisted, list):
@@ -285,6 +332,12 @@ def _validate_manifest(manifest: object) -> list[str]:
                 if not isinstance(ent, dict) or ent.get("kind") not in _DENYLIST_KINDS \
                         or not isinstance(ent.get("value"), str):
                     problems.append(f"manifest: denylisted[{i}] is malformed")
+    if "module_map" in manifest:
+        module_map = manifest["module_map"]
+        if not isinstance(module_map, dict) or any(
+                not isinstance(key, str) or not isinstance(val, str)
+                for key, val in module_map.items()):
+            problems.append("manifest: module_map is not a string-to-string object")
     return problems
 
 
@@ -393,7 +446,7 @@ def main(argv: list[str]) -> int:
         if not where or not (Path(where) / ".git").exists():
             print("usage: check_vendored.py PATH_TO_ENGINE_CLONE (or set TAMERU_ENGINE_REPO)", file=sys.stderr)
             return 2
-        commit = vendored_from()
+        commit = vendored_from(vendor_dir)
         problems = compare(Path(where), commit, vendor_dir)
         label = f"the engine repository at {commit}"
     if problems:
