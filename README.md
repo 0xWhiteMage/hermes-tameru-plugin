@@ -71,7 +71,7 @@ context:
 | **Adaptive compaction** | The prune trigger follows the model's window and tunes itself from live signals, within bounds — on by default |
 | **Artifact Trail** | Every summary names files touched, commands and their last exit code, and one line per distinct error |
 | **Session handoff export** | `/tameru handoff [SESSION_ID]` reads `state.db` read-only and writes a compact handoff plus bounded digest for disaster recovery |
-| **Commands** | `/tameru help`, `stats`, `reset`, `view N`, `keep N`, `restore N`, `pin`, `handoff`, `purge` |
+| **Commands** | `/tameru help`, `stats`, `reset`, `view N`, `keep N`, `restore N`, `pin`, `handoff` |
 
 The engine runs locally — no LLM call, no GPU. It fails open: if it is slow, crashes or misbehaves, nothing in your chat changes.
 
