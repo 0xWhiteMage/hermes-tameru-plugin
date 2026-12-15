@@ -52,6 +52,7 @@ def test_dense_search_matches_text_is_the_compressible_payload():
     assert pl.meta["total_count"] == 100 and "matches_text" not in pl.meta
     compressed = compress_context(pl.inner, ["handler_42"])
     assert len(compressed.compressed_text) < len(pl.inner) // 2
+    assert "src/m42.py  (1 match)" in compressed.compressed_text
     assert "handler_42" in compressed.compressed_text
 
 
