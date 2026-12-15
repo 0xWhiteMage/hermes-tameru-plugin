@@ -9,6 +9,7 @@ import math
 import re
 import xml.etree.ElementTree as ET
 from dataclasses import asdict, dataclass
+from itertools import islice
 from typing import Callable, Mapping
 
 from .agent_formats import (
@@ -23,12 +24,92 @@ from .agent_formats import (
     rejects_table,
 )
 from .contract_gates import GENERIC_WORDS, distinctive_query_terms
+from .error_lines import _outcome_is_error_line
 from .gap_kind import call_gap_marker
 from .regex_cache import cached_compile
 from .coverage_reports import select_lcov
 from .junit_reports import select_junit
-from .structured_reports import _json_literal_array_shape, _json_nonfinite_array_shape, _json_numeric_array_shape, _unique_object, select_report
-from .unicode_profile import _sample_nonblank_lines, graphemes, matching_shadow, search_units
+from .structured_reports import (
+    _iter_json_records,
+    _json_hex_array_shape,
+    _json_literal_array_shape,
+    _json_nonfinite_array_shape,
+    _json_numeric_array_shape,
+    _unique_object,
+    select_report,
+)
+from .unicode_profile import graphemes, matching_shadow, search_units
+
+
+def _include_error_context(
+    lines: list[str],
+    selected: list[bool],
+    error_flags: "list[bool] | None" = None,
+) -> list[bool]:
+    """Add the worthy row immediately preceding each selected failure line."""
+    # compress_context owns the shared injection/secret/noise screen; the lazy
+    # import avoids a module cycle because it already imports these adapters.
+    from .compress_context import (
+        _is_progress_bar,
+        _LETTERS_RE,
+        _log_fingerprint,
+        _OUTCOME_BAR_RE,
+        _outcome_worthy,
+        _PROGRESS_BAR_RE,
+        _PROGRESS_WORD_RE,
+    )
+
+    def progress_noise(line: str) -> bool:
+        if not _is_progress_bar(line):
+            return False
+        if _PROGRESS_WORD_RE.search(line):
+            return True
+        letters_outside = False
+        position = 0
+        matched = False
+        for match in _PROGRESS_BAR_RE.finditer(line):
+            matched = True
+            if match.group(1) is not None:
+                return True
+            if not letters_outside and _LETTERS_RE.search(line, position, match.start()):
+                letters_outside = True
+            position = match.end()
+        if not matched:
+            return True
+        if not letters_outside:
+            letters_outside = _LETTERS_RE.search(line, position) is not None
+        return not letters_outside
+
+    fingerprint_counts: dict[str, int] = {}
+    exact_counts: dict[str, int] = {}
+    for line in lines:
+        fingerprint = _log_fingerprint(line) or line
+        fingerprint_counts[fingerprint] = fingerprint_counts.get(fingerprint, 0) + 1
+        exact_counts[line] = exact_counts.get(line, 0) + 1
+    flags = list(selected)
+    errors = (
+        error_flags
+        if error_flags is not None
+        else [_outcome_is_error_line(line) for line in lines]
+    )
+    for index, (hit, line) in enumerate(zip(selected, lines)):
+        if index and hit and errors[index]:
+            previous = lines[index - 1]
+            fingerprint = _log_fingerprint(previous) or previous
+            # Template frequency is meaningful only on a large enough sample;
+            # in a small extract two rows that differ only by an identifier
+            # otherwise collapse into a false majority on recompression.
+            frequency_count = (
+                fingerprint_counts[fingerprint] if len(lines) >= 10 else exact_counts[previous]
+            )
+            if (
+                frequency_count * 2 <= len(lines)
+                and not progress_noise(previous)
+                and not _OUTCOME_BAR_RE.match(previous)
+                and _outcome_worthy(previous, allow_short=True)
+            ):
+                flags[index - 1] = True
+    return flags
 
 
 @dataclass(frozen=True)
@@ -239,21 +320,56 @@ def _jsonl_candidate_line(line: str, parsed: bool) -> bool:
         return True
     if rest[0] in '{["\'' or rest.startswith(("true", "false", "null")):
         return True
-    if _json_nonfinite_array_shape(rest) or _json_literal_array_shape(rest):
+    if (_json_nonfinite_array_shape(rest) or _json_literal_array_shape(rest)
+            or _json_hex_array_shape(rest)):
         return True
     return _json_numeric_array_shape(rest)
 
 
+_NONPHYSICAL_JSON_SEPARATORS = "\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029"
+_NONPHYSICAL_JSON_SEPARATOR_RE = re.compile(f"[{_NONPHYSICAL_JSON_SEPARATORS}]")
+
+
+def _ndjson_record_evidence(line: str) -> bool:
+    # JSON text sequences (RFC 7464, `jq --seq`) frame each value with a leading
+    # ASCII record separator. The separator is framing, not content — control
+    # characters can never appear unescaped inside JSON — so validate the value
+    # behind it rather than rejecting the stream.
+    if line.startswith("\x1e"):
+        line = line[1:]
+    try:
+        return json.loads(line) is not None
+    except json.JSONDecodeError as exc:
+        # A nonphysical separator between JSON values is malformed framing,
+        # not grounds for sending an otherwise recognizable stream to text.
+        if (exc.msg != "Extra data" or not line.lstrip(" \t").startswith(("{", "["))
+                or line[exc.pos] not in _NONPHYSICAL_JSON_SEPARATORS):
+            return False
+        suffix = line[exc.pos + 1:].lstrip()
+        if not suffix.startswith(("{", "[")):
+            return False
+        try:
+            _, end = json.JSONDecoder().raw_decode(suffix)
+        except json.JSONDecodeError:
+            # A malformed suffix can still look like JSON rather than a tag.
+            return _jsonl_candidate_line(
+                _NONPHYSICAL_JSON_SEPARATOR_RE.split(suffix, maxsplit=1)[0], False
+            )
+        except (ValueError, RecursionError):
+            return False
+        trailing = suffix[end:].lstrip(" \t")
+        return not trailing or trailing[0] in _NONPHYSICAL_JSON_SEPARATORS
+    except (ValueError, RecursionError):
+        return False
+
+
 def _looks_ndjson(text: str) -> bool:
-    lines = _sample_nonblank_lines(text, 32)
+    lines = list(islice(_iter_json_records(text), 32))
     if len(lines) < 2:
         return False
-    sampled = lines[:32]
-    parsed_flags = [_json_loads(line) is not None for line in sampled]
-    candidates = sum(_jsonl_candidate_line(line, parsed) for line, parsed in zip(sampled, parsed_flags))
-    parsed = sum(parsed_flags)
-    sample = min(len(lines), 32)
-    return candidates >= max(2, sample // 2) and parsed >= 1
+    record_flags = [_ndjson_record_evidence(line) for line in lines]
+    candidates = sum(_jsonl_candidate_line(line, parsed) for line, parsed in zip(lines, record_flags))
+    return candidates >= max(2, len(lines) // 2) and any(record_flags)
 
 
 def _line_separator(text: str) -> str:
@@ -456,10 +572,9 @@ def yaml_requires_original(text: str) -> bool:
 def _adapt_ndjson(
     text: str, selectors: tuple[str, ...], limits: FormatLimits, gap_marker: Callable[[int, int], str] | None = None
 ) -> FormatResult:
-    lines = [line for line in text.splitlines() if line.strip()]
+    lines = list(_iter_json_records(text))
     if len(lines) > limits.max_records:
         return _decline(text, "ndjson", "record limit exceeded", total_records=len(lines))
-    kept: list[str] = []
     flags: list[bool] = []
 
     def checked_object(pairs):
@@ -472,7 +587,9 @@ def _adapt_ndjson(
         try:
             if len(line) > limits.max_record_chars:
                 raise ValueError("record size limit exceeded")
-            if json.loads(line, object_pairs_hook=checked_object, parse_constant=reject_constant) is None:
+            # A leading record separator is RFC 7464 framing, not content.
+            parseable = line[1:] if line.startswith("\x1e") else line
+            if json.loads(parseable, object_pairs_hook=checked_object, parse_constant=reject_constant) is None:
                 raise ValueError("null record is not selectable")
         except (ValueError, RecursionError):
             return _decline(
@@ -482,17 +599,22 @@ def _adapt_ndjson(
                 total_records=len(lines),
                 structurally_valid=False,
             )
-        hit = _contains_selector(line, selectors)
-        flags.append(hit)
-        if hit:
-            kept.append(line)
+        flags.append(_contains_selector(line, selectors))
+    flags = _include_error_context(lines, flags)
+    kept = [line for line, hit in zip(lines, flags) if hit]
     if not kept or len(kept) == len(lines):
         return _decline(text, "ndjson", "no selective record match", total_records=len(lines))
     out_lines = kept if gap_marker is None else _with_gaps(lines, flags, "\n", gap_marker, len(text))
+    separator = _line_separator(text)
+    # RFC 7464 frames every record with a trailing LF — including the last —
+    # so `jq --seq` does not read a final top-level number as truncated.
+    rendered = separator.join(out_lines)
+    if any(line.startswith("\x1e") for line in lines):
+        rendered += separator
     return FormatResult(
         format="ndjson",
         applied=True,
-        text=_line_separator(text).join(out_lines),
+        text=rendered,
         total_records=len(lines),
         kept_records=len(kept),
         reason="exact matching NDJSON records",
@@ -521,6 +643,16 @@ def _adapt_delimited(
     flags = [
         _contains_selector("\t".join(row or []), selectors) for row in parsed[1:]
     ]
+    # Field boundaries are the value terminators: a CSV column `failures=false`
+    # is a complete inert field even though a comma follows it in the raw row,
+    # so error classification runs per parsed field, not on the raw line. A
+    # comma inside a parsed field is literal cell text (`"failures=false,
+    # retrying"`), never a column boundary.
+    error_flags = [
+        any(_outcome_is_error_line(field, literal_commas=True) for field in (row or ()))
+        for row in parsed[1:]
+    ]
+    flags = _include_error_context(records[1:], flags, error_flags=error_flags)
     kept = [record for record, hit in zip(records[1:], flags) if hit]
     total = max(0, len(records) - 1)
     if not kept or len(kept) == total:
@@ -688,12 +820,13 @@ def _select_table_outliers(
                 for index in matches:
                     query_flags[index] = True
 
-    kept_indices = [
-        index for index in range(total) if outlier_flags[index] or query_flags[index]
-    ]
+    row_lines = [delimiter.join(row or []) for row in data_rows]
+    base_flags = [outlier_flags[index] or query_flags[index] for index in range(total)]
+    selected_flags = _include_error_context(row_lines, base_flags)
+    kept_indices = [index for index in range(total) if selected_flags[index]]
     if not kept_indices:
         return [], "no outliers"
-    if len(kept_indices) * 5 > total:
+    if sum(base_flags) * 5 > total:
         return [], "too many outliers"
     return kept_indices, ""
 
@@ -1145,6 +1278,7 @@ def _adapt_xml(
         except (ET.ParseError, RecursionError):
             return _decline(text, "xml", "child spans multiple lines", structurally_valid=True)
     flags = [_contains_selector(child, selectors) for child in children]
+    flags = _include_error_context(children, flags)
     kept = [child for child, hit in zip(children, flags) if hit]
     if not kept or len(kept) == len(children):
         return _decline(text, "xml", "no selective child match", total_records=len(children))
@@ -1195,16 +1329,29 @@ def _split_sql_statements(text: str) -> list[str] | None:
         if quote:
             char = text[index]
             if char == quote:
+                if quote not in {"]", "］", "》"}:
+                    backslashes = 0
+                    probe = index - 1
+                    while probe >= 0 and text[probe] == "\\":
+                        backslashes += 1
+                        probe -= 1
+                    if backslashes % 2:
+                        # SQL dialects disagree on backslash escapes. An odd
+                        # run before a quote closes the literal under the
+                        # standard-conforming reading but not under MySQL's
+                        # default reading, so the boundary is unknowable.
+                        return None
                 if index + 1 < len(text) and text[index + 1] == quote:
                     index += 2
                     continue
                 quote = ""
-            elif char == "\\" and quote not in {"]", "］"} and index + 1 < len(text):
-                index += 2
-                continue
             index += 1
             continue
         if text.startswith("--", index):
+            if index + 2 >= len(text) or text[index + 2] not in " \t\r\n\v\f":
+                # SQL treats every ``--`` as a comment, while MySQL requires
+                # whitespace after it (``1--1`` is subtraction of a negative).
+                return None
             line_comment = True
             index += 2
             continue
@@ -1215,6 +1362,11 @@ def _split_sql_statements(text: str) -> list[str] | None:
             index += 2
             continue
         char = text[index]
+        if char == "#":
+            # ``#`` starts a MySQL comment but also starts SQL Server
+            # temporary-table identifiers. The boundary grammar is therefore
+            # dialect-dependent; retain the original rather than guessing.
+            return None
         if char in "gGdD" and _SQL_CLIENT_LINE_RE.match(text, index):
             before = index
             while before and text[before - 1] in " \t":
@@ -1242,6 +1394,10 @@ def _split_sql_statements(text: str) -> list[str] | None:
         if char == "$":
             match = _SQL_DOLLAR_TAG_RE.match(text, index)
             if match:
+                if index and text[index - 1] not in " \t\r\n(,":
+                    # PostgreSQL treats a tag immediately after an identifier
+                    # as identifier text, not as a dollar-quote opener.
+                    return None
                 tag = match.group(0)
                 close = text.find(tag, match.end())
                 if close < 0:
@@ -1365,6 +1521,7 @@ def _adapt_html(
     if limited is not None:
         return limited
     flags = [_contains_selector(child, selectors) for child in children]
+    flags = _include_error_context(children, flags)
     kept = [child for child, hit in zip(children, flags) if hit]
     if not kept or len(kept) == len(children):
         return _decline(text, "html", "no selective child match", total_records=len(children))
