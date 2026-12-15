@@ -9,6 +9,8 @@ from __future__ import annotations
 import time
 from typing import Any
 
+from .hermes_compat import session_db_usable
+
 SCHEMA = 3
 PANEL_BUILD = 6      # the Desktop panel (desktop/plugin.js) carries the same number; a mismatch means one side is stale
 _TIMELINE = 20
@@ -66,6 +68,7 @@ def build_snapshot(engine) -> dict[str, Any]:
     elif _number(reported) is not None and reported > 0:
         used, basis = reported, "reported"
     rows = engine._activity.rows()
+    archive_available = session_db_usable(getattr(engine, "_session_db", None))
     # Tokens freed: what this process's cleanups recorded, but never less than what the shortened rows themselves account for
     # (a chat resumed after a restart has its rows back from history and no cleanup of this process to count).
     rows_freed = sum(max(0, -(-row.before_chars // 4) - -(-row.after_chars // 4)) for row in rows if row.live)
@@ -88,7 +91,8 @@ def build_snapshot(engine) -> dict[str, Any]:
             "saved_pct": (round(100 * freed / limit) if freed and _number(limit) else None),
             "estimate": True,
             "shortened": sum(1 for row in rows if row.live),
-            "originals": sum(1 for row in rows if row.live and engine._activity.original_check(row.ref) != "unavailable"),
+            "originals": sum(1 for row in rows if row.live
+                             and engine._original_availability(row, archive_available) in ("memory", "archive")),
         },
         "usage": engine.usage_snapshot() if callable(getattr(engine, "usage_snapshot", None)) else None,
         "diagnosis": _diagnosis(engine, policy, policy.paused),

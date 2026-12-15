@@ -1,3 +1,10 @@
+# Plugin source and the vendored engine copy are LF everywhere: the engine exports
+# its source with eol=lf and the parity check compares content, so no file may pick
+# up platform line endings on checkout.
+*.py  text eol=lf
+*.js  text eol=lf
+*.mjs text eol=lf
+
 # Frozen validation captures include byte hashes; retain their original newlines.
 /docs/replay-*/*.json -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
 # Shell scripts must keep LF line endings on every checkout, or bash cannot run them.

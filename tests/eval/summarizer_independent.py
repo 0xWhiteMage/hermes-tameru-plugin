@@ -86,7 +86,7 @@ class IndependentSummarizer(replay.FakeSummarizer):
         return kind.title().replace("Tool Result", "Result") + ": " + _distill_result(body)
 
     def __call__(self, **kwargs: Any) -> dict:
-        prompt = kwargs["messages"][0]["content"]
+        prompt = self._source_prompt(kwargs["messages"])
         self.calls += 1
         self.prompt_chars += len(prompt)
         self.input_chars += sum(len(replay._wire(message)) + 1 for message in kwargs["messages"])

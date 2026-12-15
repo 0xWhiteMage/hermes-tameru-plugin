@@ -77,7 +77,7 @@ The engine runs locally — no LLM call, no GPU. It fails open: if it is slow, c
 
 **Why the Hermes plugin restarted at 0.1.0.** The Hermes integration now has its own release numbering, independent of the Tameru Engine. `1.11.0` was the last release on the previous numbering scheme. `0.1.0` starts the plugin’s independent version line. The engine is still bundled and retains its own version, which you can see alongside the plugin version in `/tameru stats`. See the [changelog](CHANGELOG.md) for release history.
 
-**What 0.1.0 carries forward.** From the final engine-aligned release: `policy_mode: plan` (opt-in, replay-only evidence), hard wall-clock bounds around engine calls, the shared Tameru bar, engine 1.10.0 and per-chat records in Hermes' public plugin state. The `v0.1.0` tag vendors the engine release commit `d37fd43`; `main` currently vendors later 1.10.0-line fixes at `6ea331c` (see [Unreleased](CHANGELOG.md#unreleased)).
+**What 0.1.0 carries forward.** From the final engine-aligned release: `policy_mode: plan` (opt-in, replay-only evidence), hard wall-clock bounds around engine calls, the shared Tameru bar, engine 1.10.0 and per-chat records in Hermes' public plugin state. The `v0.1.0` tag vendors the engine release commit `d37fd43`; `main` vendors later 1.10.0-line fixes — `VENDORED_FROM` in `hermes_tameru_plugin/tameru/__init__.py` names the exact commit (see [Unreleased](CHANGELOG.md#unreleased)).
 
 ## How it works
 
@@ -142,6 +142,7 @@ Measured behaviour and the full knob list: [CHANGELOG.md](CHANGELOG.md) · [docs
 |---|---|
 | Every setting and its default | [the settings table](#settings) |
 | Version history + replay numbers | [CHANGELOG.md](CHANGELOG.md) |
+| Which Hermes / engine / Python / tools this works with | [docs/compatibility.md](docs/compatibility.md) |
 | What the shared plugin bar looks like | [engine PLUGIN-UI spec](https://github.com/0xWhiteMage/tameru-compaction-system/blob/v1.10.0/docs/PLUGIN-UI.md) |
 | The engine itself | [tameru-compaction-system](https://github.com/0xWhiteMage/tameru-compaction-system) |
 | The DeepSeek Harness sibling | [dsh-tameru-plugin](https://github.com/0xWhiteMage/dsh-tameru-plugin) |

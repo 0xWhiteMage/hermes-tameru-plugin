@@ -107,7 +107,9 @@ def test_a_fresh_process_shows_the_earlier_changes_before_any_turn():
     engine.bind_session_state(session_db=_Stored(live, [archive_row]), session_id="s1")
     snapshot = engine.activity_snapshot()              # what /tameru and the Desktop bar ask, with no turn run yet
     assert len(snapshot["items"]) == 1 and snapshot["items"][0]["recovered_after_restart"] is True
+    assert snapshot["items"][0]["original"] == "archive"
     assert snapshot["progress"]["savings"]["shortened"] == 1
+    assert snapshot["progress"]["savings"]["originals"] == 1
     assert "1 outputs shortened" in __import__("hermes_tameru_plugin.progress", fromlist=["x"]).render_text(snapshot["progress"])
 
 

@@ -1,0 +1,51 @@
+name: Proposal or scoped work item
+description: A change that needs scope agreed first — new commands, settings, host seams, packaging or compatibility changes.
+labels: ["proposal"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For defects use **Bug report**. Agreeing scope here first saves rework later.
+        Keep credentials, private context and unredacted user data out of everything you paste.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or opportunity
+      description: Observed and expected behaviour; a safe reproduction if there is one.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: Scope and non-goals
+      description: The proposed change, the alternatives you considered, and what it deliberately does not do.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: risks
+    attributes:
+      label: Compatibility and security risks
+      description: What could break for existing users or host versions; anything touching files, network, processes, environment variables or credentials.
+      render: text
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria
+      description: The observable outcomes and tests that show it is done, and any required measurements.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: rollback
+    attributes:
+      label: Migration and rollback
+      description: How to undo the change if it goes wrong, or N/A.
+      render: text
+  - type: textarea
+    id: unknowns
+    attributes:
+      label: Outstanding decisions and evidence links
+      description: What still needs a maintainer decision or further evidence; link any related issues, PRs or reports.
+      render: text

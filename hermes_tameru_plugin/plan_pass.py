@@ -429,7 +429,7 @@ def warm_prune(engine, parent, messages, current_tokens, *args, **kwargs):
             with engine._activity.lifecycle_lock:
                 if engine._publish_pass_state(final_scope):
                     held.apply()
-                    count = engine._activity.confirm(final_scope.changes.values(), res[0])
+                    count = engine._activity.confirm(final_scope.changes.values(), res[0], protected_refs=engine._edits.live_refs())
                     engine._activity.refresh(res[0])
             engine._activity_registry.notify(engine, count)
         engine._plan_warm_pending.append(getattr(engine, "_responses", 0))
@@ -513,7 +513,7 @@ def replace_compaction(engine, prune_parent, messages, current_tokens, *args, **
             with engine._activity.lifecycle_lock:
                 if engine._publish_pass_state(final_scope):
                     held.apply()
-                    count = engine._activity.confirm(final_scope.changes.values(), res[0])
+                    count = engine._activity.confirm(final_scope.changes.values(), res[0], protected_refs=engine._edits.live_refs())
                     engine._activity.refresh(res[0])
             engine._activity_registry.notify(engine, count)
         engine._telemetry.count("plan_replace_commit")

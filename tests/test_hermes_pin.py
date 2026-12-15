@@ -47,7 +47,7 @@ def test_index_and_display_reject_wrong_types():
         build_index("x")
     with pytest.raises(TypeError, match="value must be str"):
         display_text(None)
-    assert display_text("a\x07b") == "a\\u0007b"
+    assert display_text("a\x07b") == "a⟦U+0007⟧b"
 
 
 def test_ledger_seam_rejects_wrong_types():

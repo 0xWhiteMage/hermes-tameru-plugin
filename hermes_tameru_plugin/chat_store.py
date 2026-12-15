@@ -107,7 +107,10 @@ class ChatStore:
 
     def _set(self, key: str, value: dict[str, Any]) -> None:
         self._state.set(key, value)
-        self._touch_index(key, value["day"])
+        try:
+            self._touch_index(key, value["day"])
+        except Exception:
+            pass        # retention metadata is best effort; it must not misreport a durable record write as failed
 
     # ---- retention -------------------------------------------------------------------------------------
     def _index(self) -> dict[str, int]:

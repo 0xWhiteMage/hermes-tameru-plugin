@@ -804,3 +804,61 @@ def test_a_failed_import_is_remembered_briefly_and_retried_later(monkeypatch):
     assert compat._module(name) is None
     assert calls == [name, name], "retried once the memory expired"
     compat._MISSING.clear()
+
+
+# ---- adaptive_full finalize signature branch ---------------------------------------------------
+def _finalize_probe_engine(fin):
+    import contextlib
+
+    class Engine:
+        def __init__(self):
+            self._activity = SimpleNamespace(lifecycle_lock=contextlib.nullcontext())
+            self._finalize_compressed = fin.__get__(self, Engine)
+
+        def _pass_is_current(self, scope):
+            return True
+
+        def _begin_compress_attempt(self, current_tokens, force):
+            return {}
+
+        def _drop_blank_echoes(self, messages):
+            return messages
+
+        def _spared_pending_tool_round(self, messages):
+            return range(0)
+
+    return Engine()
+
+
+def _run_finalize_local(monkeypatch, fin):
+    from hermes_tameru_plugin import adaptive_full
+
+    monkeypatch.setattr(adaptive_full, "check_attempt", lambda engine: True)
+    monkeypatch.setattr(adaptive_full, "message_budget_tokens", lambda messages: 0)
+    engine = _finalize_probe_engine(fin)
+    scope = SimpleNamespace(full_local=False, policy_after_tokens=None)
+    held = SimpleNamespace(apply=lambda: None)
+    messages = [{"role": "user", "content": "x"}]
+    adaptive_full._finalize_local(engine, scope, messages, list(messages), 7, 1000, held)
+
+
+def test_finalize_local_passes_count_when_the_host_finalizer_accepts_it(monkeypatch):
+    seen = {}
+
+    def fin(self, compressed, messages, n_messages, spare_pending_images, pruned_count=0):
+        seen["pruned_count"] = pruned_count
+        return compressed
+
+    _run_finalize_local(monkeypatch, fin)
+    assert seen == {"pruned_count": 7}
+
+
+def test_finalize_local_omits_count_when_the_host_finalizer_drops_it(monkeypatch):
+    seen = {}
+
+    def fin(self, compressed, messages, n_messages, spare_pending_images):
+        seen["called"] = True
+        return compressed
+
+    _run_finalize_local(monkeypatch, fin)
+    assert seen == {"called": True}  # no TypeError: the count was not passed positionally
