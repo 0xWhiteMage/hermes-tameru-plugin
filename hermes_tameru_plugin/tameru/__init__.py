@@ -10,4 +10,4 @@ imports that do not resolve inside a nested package.
 from .compress_context import compress_context  # noqa: F401
 
 # Upstream commit this directory was synced from (scripts/sync_to_harness.py).
-VENDORED_FROM = "79addb9ee37a4431914dcd49abef7f95db933b6b"  # Tameru 1.10.0 source
+VENDORED_FROM = "b5e90ece9f37df8866210b59d7645f412b0d7748"  # Tameru 1.10.0 source
