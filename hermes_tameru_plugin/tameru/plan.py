@@ -14,9 +14,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from types import SimpleNamespace
-from typing import Any
 
-from .decide import EVPolicy, ForcedAlternative, Policy, decide, ev_terms
+from .decide import ForcedAlternative, Policy, decide, ev_terms
 
 EVENTS = ("trigger", "cache_cold", "prefix_rewritten", "step")
 """Moments a plan may be asked for. The first three are cache-broken: the suffix is rewritten anyway."""
@@ -92,7 +91,7 @@ class CacheState:
 
 @dataclass(frozen=True)
 class PlanInput:
-    """Everything a plan needs; the caller computes trigger formulas, stock actions and candidates."""
+    """The caller supplies trigger formulas, stock actions and candidates with unique item IDs."""
 
     event: str                            # one of EVENTS
     host_mode: str                        # one of HOST_MODES
@@ -119,6 +118,8 @@ class PlanInput:
             value = getattr(self, name)
             if value is not None and not (value >= 0):
                 raise ValueError(f"{name} must be nonnegative or None")
+        if len({item.id for item in self.items}) != len(self.items):
+            raise ValueError("plan item IDs must be unique")
 
 
 @dataclass(frozen=True)
@@ -262,6 +263,8 @@ def plan(inp: PlanInput) -> Plan:
         # must leave H + margin_steps of runway after committing; prune mode has no warm act.
         if inp.host_mode != "compact" or inp.growth_tokens_per_step <= 0:
             return _stand_down(inp, "no_runway")
+        if not any(item.stock_action == "demote" and not item.protected for item in inp.items):
+            return _stand_down(inp, "not_trigger_step")
         planned = _plan_compact(inp)
         after = _projected_tokens_after(inp, planned)
         runway = (inp.trigger_tokens - after) / inp.growth_tokens_per_step
@@ -320,7 +323,7 @@ def _plan_prune(inp: PlanInput) -> Plan:
         if V is not None:
             V_total += V
             L_total += L or 0.0
-        if verdict == "ok" and c.compressed_chars <= item.stock_kept_chars:
+        if verdict == "ok" and c.compressed_chars <= stub_chars:
             chars_after += c.compressed_chars
             actions.append(PlanAction(item.id, inp.event, "extract", "ok", p_hat, V, L, alt))
             continue
