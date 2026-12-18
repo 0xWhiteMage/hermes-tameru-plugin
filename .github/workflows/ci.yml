@@ -187,7 +187,7 @@ jobs:
           PY
 
   all:
-    needs: [unit, real-hermes, hermes-main-nightly, vendored, desktop-panel, lint, build]
+    needs: [unit, real-hermes, hermes-main-current, vendored, desktop-panel, lint, build]
     if: always()
     runs-on: ubuntu-latest
     steps:
