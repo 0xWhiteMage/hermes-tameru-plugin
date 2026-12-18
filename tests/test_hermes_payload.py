@@ -203,6 +203,8 @@ def terminal(command: str, inner: str = "output") -> tuple:
     (terminal("journalctl --list-boots"), None),
     (terminal("journalctl --list-bo"), None),
     (terminal("journalctl --list-catalog"), None),
+    (terminal("journalctl --list-invocations"), None),
+    (terminal("journalctl --list-invo"), None),
     (terminal("journalctl --disk-usage"), None),
     (terminal("journalctl --field=_SYSTEMD_UNIT"), None),
     (terminal("journalctl --vacuum-size=1G"), None),

@@ -355,7 +355,7 @@ _JOURNAL_ACTION_OPTIONS = frozenset({
     "--help", "--version", "--fields", "--field", "--disk-usage", "--vacuum-size",
     "--vacuum-files", "--vacuum-time", "--verify", "--sync", "--relinquish-var",
     "--smart-relinquish-var", "--flush", "--rotate", "--header", "--list-boots",
-    "--list-catalog", "--dump-catalog", "--update-catalog", "--setup-keys",
+    "--list-catalog", "--list-invocations", "--dump-catalog", "--update-catalog", "--setup-keys",
 })
 
 
