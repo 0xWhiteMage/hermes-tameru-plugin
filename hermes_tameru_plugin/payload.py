@@ -394,7 +394,10 @@ def _journalctl_log_invocation(args: list[str]) -> bool:
     for arg in args:
         if arg == "--output" or arg.startswith("--output="):
             return False
-        if arg.split("=", 1)[0] in _JOURNAL_ACTION_OPTIONS:
+        # journalctl accepts unambiguous long-option abbreviations (``--hea`` is ``--header``).
+        # Treating ambiguous or invalid prefixes as actions too is the conservative direction here.
+        action_name = arg.split("=", 1)[0]
+        if len(action_name) > 2 and any(option.startswith(action_name) for option in _JOURNAL_ACTION_OPTIONS):
             return False
         # Short options can be clustered (``-fo cat`` is ``-f -o cat``), but a letter after a
         # value-taking option is that option's value (``-udocker`` is unit ``docker``).
