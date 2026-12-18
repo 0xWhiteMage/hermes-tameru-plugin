@@ -38,6 +38,13 @@ _NUMBER_FLAG_RE = re.compile(r"-[A-Za-z]*n[A-Za-z]*|--number")
 _TEST_PROGRAMS = frozenset({"pytest", "py.test", "jest", "vitest"})
 _CONTAINER_PROGRAMS = frozenset({"docker", "docker-compose", "podman", "kubectl", "oc"})
 _PIPE_LINE_FILTERS = frozenset({"cat", "head", "tail", "tee"})
+_BYTE_COUNT_SHORT_RE = re.compile(r"-[A-Za-z]*c[A-Za-z0-9+_-]*")
+
+
+def _long_prefix(arg: str, option: str) -> bool:
+    """Whether ``arg`` names ``option`` exactly or by GNU long-option abbreviation."""
+    name = arg.split("=", 1)[0]
+    return len(name) > 2 and option.startswith(name)
 
 
 @dataclass(frozen=True)
@@ -432,9 +439,12 @@ def _line_filter_reads_stdin(program: str, args: list[str]) -> bool:
     for arg in args:
         if skip_value:
             skip_value = False
-        elif arg in ("--verbose", "--zero-terminated") or re.fullmatch(r"-[A-Za-z]*[vz][A-Za-z]*", arg):
+        elif (re.fullmatch(r"-[A-Za-z]*[vz][A-Za-z]*", arg)
+              or any(_long_prefix(arg, option) for option in ("--verbose", "--zero-terminated"))):
             return False
-        elif arg in ("-n", "-c", "--lines", "--bytes"):
+        elif _BYTE_COUNT_SHORT_RE.fullmatch(arg) or _long_prefix(arg, "--bytes"):
+            return False
+        elif arg in ("-n", "--lines"):
             skip_value = True
         elif arg == "-" or arg.startswith("-"):
             continue

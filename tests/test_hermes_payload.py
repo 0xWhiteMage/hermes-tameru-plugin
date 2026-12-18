@@ -231,6 +231,12 @@ def terminal(command: str, inner: str = "output") -> tuple:
     (terminal("docker logs web | sed s/error/err/"), None),
     (terminal("journalctl -u nginx | head -v"), None),
     (terminal("journalctl -u nginx | tail --zero-terminated"), None),
+    (terminal("journalctl -u nginx | head -c 100"), None),
+    (terminal("journalctl -u nginx | head -c100"), None),
+    (terminal("journalctl -u nginx | tail --bytes=100"), None),
+    (terminal("journalctl -u nginx | head --byt=100"), None),
+    (terminal("journalctl -u nginx | head --zero"), None),
+    (terminal("journalctl -u nginx | tail --verb"), None),
     # no hint
     # control operators inside quotes are text, not shell syntax
     (terminal("echo 'x;git diff --stat'"), None),
