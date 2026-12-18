@@ -37,6 +37,7 @@ _GREP_FLAG_RE = re.compile(r"-[A-Za-z]*[nrR][A-Za-z]*|--(?:line-number|recursive
 _NUMBER_FLAG_RE = re.compile(r"-[A-Za-z]*n[A-Za-z]*|--number")
 _TEST_PROGRAMS = frozenset({"pytest", "py.test", "jest", "vitest"})
 _CONTAINER_PROGRAMS = frozenset({"docker", "docker-compose", "podman", "kubectl", "oc"})
+_PIPE_LINE_FILTERS = frozenset({"cat", "head", "tail", "tee"})
 
 
 @dataclass(frozen=True)
@@ -419,6 +420,29 @@ def _program_hint(program: str, args: list[str], inner: str) -> str | None:
     return None
 
 
+def _line_filter_reads_stdin(program: str, args: list[str]) -> bool:
+    """Whether a final pipeline stage passes stdin through without rewriting its lines."""
+    if program not in _PIPE_LINE_FILTERS:
+        return False
+    if program == "cat":
+        return not args or args == ["-"]
+    if program == "tee":
+        return True
+    skip_value = False
+    for arg in args:
+        if skip_value:
+            skip_value = False
+        elif arg in ("--verbose", "--zero-terminated") or re.fullmatch(r"-[A-Za-z]*[vz][A-Za-z]*", arg):
+            return False
+        elif arg in ("-n", "-c", "--lines", "--bytes"):
+            skip_value = True
+        elif arg == "-" or arg.startswith("-"):
+            continue
+        else:
+            return False
+    return not skip_value
+
+
 def content_hint(tool_name: str, args: dict, inner: str) -> str | None:
     """The engine's ``content_hint`` for a tool result: what kind of text ``inner`` is, else None.
 
@@ -426,6 +450,8 @@ def content_hint(tool_name: str, args: dict, inner: str) -> str | None:
     line-number gutter; ``search_files`` and ``rg`` / ``grep -n|-r`` give ``grep``; ``git diff|show``
     and ``diff -u`` give ``diff``; test runners give ``test``; ``docker|kubectl logs``,
     ``journalctl`` and ``tail`` of a ``*.log`` give ``log``; ``web_extract`` gives ``text``.
+    In a pipeline, a producer hint passes only through line-preserving ``cat``/``head``/``tail``/
+    ``tee`` stages; a final transformer leaves content detection generic.
     """
     if tool_name == "read_file":
         return "numbered_code" if _has_gutter(inner) else None
@@ -442,4 +468,6 @@ def content_hint(tool_name: str, args: dict, inner: str) -> str | None:
         hint = _program_hint(program, program_args, inner)
         if hint:
             return hint
+        if not _line_filter_reads_stdin(program, program_args):
+            return None
     return None

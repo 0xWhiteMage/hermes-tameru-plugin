@@ -225,6 +225,12 @@ def terminal(command: str, inner: str = "output") -> tuple:
     (terminal("git diff | grep -n handler"), "grep"),
     (terminal("git diff |\\\n grep -n handler"), "grep"),
     (terminal("tail -n 50 app.log | cat"), "log"),
+    (terminal("journalctl -u nginx | tee debug.log"), "log"),
+    # transformers rewrite the output, so the producer's hint cannot pass through them
+    (terminal("kubectl logs pod-1 | jq ."), None),
+    (terminal("docker logs web | sed s/error/err/"), None),
+    (terminal("journalctl -u nginx | head -v"), None),
+    (terminal("journalctl -u nginx | tail --zero-terminated"), None),
     # no hint
     # control operators inside quotes are text, not shell syntax
     (terminal("echo 'x;git diff --stat'"), None),
