@@ -422,8 +422,11 @@ def _first_command(args: list[str], value_options: frozenset[str], boolean_optio
             skip = True
         elif any(len(option) == 2 and arg.startswith(option) and len(arg) > 2 for option in value_options):
             continue
-        elif arg in boolean_options or arg.startswith("--") and "=" in arg:
+        elif arg in boolean_options:
             continue
+        elif arg.startswith("--") and "=" in arg:
+            if arg.split("=", 1)[0] not in value_options | boolean_options:
+                return None
         elif arg.startswith("-"):
             return None
         else:
