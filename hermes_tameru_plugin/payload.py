@@ -351,6 +351,12 @@ def _package_test_invocation(args: list[str]) -> bool:
 
 _JOURNAL_VALUE_SHORT_OPTIONS = frozenset("MSUctupgDF")
 _JOURNAL_OPTIONAL_VALUE_SHORT_OPTIONS = frozenset("bn")
+_JOURNAL_ACTION_OPTIONS = frozenset({
+    "--help", "--version", "--fields", "--field", "--disk-usage", "--vacuum-size",
+    "--vacuum-files", "--vacuum-time", "--verify", "--sync", "--relinquish-var",
+    "--smart-relinquish-var", "--flush", "--rotate", "--header", "--list-boots",
+    "--list-catalog", "--dump-catalog", "--update-catalog", "--setup-keys",
+})
 
 
 def _short_cluster_has_output_option(cluster: str) -> bool:
@@ -368,14 +374,33 @@ def _short_cluster_has_output_option(cluster: str) -> bool:
     return False
 
 
+def _short_cluster_has_action_option(cluster: str) -> bool:
+    """Whether a clustered short-option token invokes a journalctl command instead of a log query."""
+    index = 0
+    while index < len(cluster):
+        option = cluster[index]
+        if option in "hN" or option == "F":
+            return True
+        if option in _JOURNAL_VALUE_SHORT_OPTIONS:
+            return False
+        if option in _JOURNAL_OPTIONAL_VALUE_SHORT_OPTIONS and index + 1 < len(cluster):
+            return False
+        index += 1
+    return False
+
+
 def _journalctl_log_invocation(args: list[str]) -> bool:
-    """Whether journalctl was asked for its ordinary text output, not a structured/export format."""
+    """Whether journalctl was asked for ordinary log entries, not structured output or a command."""
     for arg in args:
         if arg == "--output" or arg.startswith("--output="):
             return False
+        if arg.split("=", 1)[0] in _JOURNAL_ACTION_OPTIONS:
+            return False
         # Short options can be clustered (``-fo cat`` is ``-f -o cat``), but a letter after a
         # value-taking option is that option's value (``-udocker`` is unit ``docker``).
-        if arg.startswith("-") and not arg.startswith("--") and _short_cluster_has_output_option(arg[1:]):
+        if arg.startswith("-") and not arg.startswith("--") and (
+            _short_cluster_has_output_option(arg[1:]) or _short_cluster_has_action_option(arg[1:])
+        ):
             return False
     return True
 
