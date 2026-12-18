@@ -21,6 +21,7 @@ gets a plain ``[… N hunks omitted …]`` style marker.
 """
 from __future__ import annotations
 
+import bisect
 import csv
 import re
 import statistics
@@ -28,9 +29,11 @@ from dataclasses import asdict, dataclass
 from typing import Callable, Iterator
 
 from ._fingerprint_patterns import _DIGITS_RE
+from .content_cache import _engine_version, content_memo
 from .contract_gates import query_has_distinctive_selectors
 from .gap_kind import call_gap_marker
 from .regex_cache import cached_compile
+from .supersession import _scan_cached
 from .unicode_profile import matching_shadow
 
 GapMarker = Callable[[int, int], str]
@@ -414,8 +417,15 @@ def detect_unified_diff(text: str) -> bool:
 _GREP_MATCH_RE = re.compile(r"^((?:[A-Za-z]:[\\/])?[^\s:][^:]*):(\d+):(.*)$")
 _GREP_CTX_RE = re.compile(r"^((?:[A-Za-z]:[\\/])?[^\s:][^:]*?)-(\d+)-(.*)$")
 _GREP_CTX_SPLIT_RE = re.compile(r"-(\d{1,10})(?=-)")
+_GREP_ROTATION_TAIL_RE = re.compile(r"(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01]):\d+:")
 _GREP_PATH_MAX = 512  # longer "paths" are text, and are not looked up
 _GREP_CTX_SPLITS = 64  # `-digits-` candidates tried per line
+# Line-number distance within which a same-group match evidences a grep
+# context window around it (rotation/context ambiguity resolution).
+_GREP_CTX_EVIDENCE_WINDOW = 10
+_GROUPED_GREP_ROW_RE = re.compile(r"^\s+L?(\d+)([:-])\s?(.*)$")
+_GROUPED_GREP_COUNT_RE = re.compile(r"\s+\((\d+) match(?:es)?\)$")
+_GROUPED_GREP_MIN_ROWS = 5
 
 
 def _pathish(path: str) -> bool:
@@ -459,6 +469,26 @@ def _grep_parse_lines(lines: list[str]) -> list[tuple[str, str, int, str] | None
     if not lengths:
         return parsed
     longest = max(lengths)
+    group_of: list[int] = []
+    group = 0
+    for line in lines:
+        group_of.append(group)
+        if line == "--":
+            group += 1
+    # Index the provisional match rows once: line numbers by (group, path)
+    # for O(log n) proximity checks and counts by path, so each ambiguous
+    # row does not rescan the whole parse list.
+    match_lines: dict[tuple[int, str], list[int]] = {}
+    match_counts: dict[str, int] = {}
+    match_counts_by_group: dict[tuple[int, str], int] = {}
+    for k, p in enumerate(parsed):
+        if p is not None and p[0] == "m":
+            match_lines.setdefault((group_of[k], p[1]), []).append(p[2])
+            match_counts[p[1]] = match_counts.get(p[1], 0) + 1
+            group_key = (group_of[k], p[1])
+            match_counts_by_group[group_key] = match_counts_by_group.get(group_key, 0) + 1
+    for positions in match_lines.values():
+        positions.sort()
     for index, line in enumerate(lines):
         if "-" not in line[: longest + 1]:
             continue
@@ -466,22 +496,147 @@ def _grep_parse_lines(lines: list[str]) -> list[tuple[str, str, int, str] | None
             if tried == _GREP_CTX_SPLITS:
                 break
             if m.start() in lengths and line[: m.start()] in known:
-                parsed[index] = ("c", line[: m.start()], int(m.group(1)), line[m.end() + 1 :])
+                tail = line[m.end() + 1 :]
+                # ``path-YYYY-MM-DD:N:`` is a match row for the dated rotation
+                # of ``path``, not context line YYYY of ``path``. A real ISO
+                # date in context text is followed by whitespace, not ``:N:``.
+                # The two readings are genuinely ambiguous when the context
+                # body opens with a timestamp, so independent evidence decides:
+                # a match of the base file adjacent inside the same `--` group
+                # means a real context window; sibling rows of the rotated path
+                # inside that same group mean the file was really searched —
+                # rotated matches in a different `--` group are a separate
+                # search and cannot veto the local context reading. With
+                # neither, the row is left unparsed rather than given a source
+                # location it may not have — the adapter then preserves the
+                # input verbatim.
+                if len(m.group(1)) == 4 and _GREP_ROTATION_TAIL_RE.match(tail):
+                    base = line[: m.start()]
+                    ctx_lineno = int(m.group(1))
+                    rotated = parsed[index][1] if parsed[index] is not None else None
+                    positions = match_lines.get((group_of[index], base), [])
+                    at = bisect.bisect_left(
+                        positions, ctx_lineno - _GREP_CTX_EVIDENCE_WINDOW
+                    )
+                    adjacent = (
+                        at < len(positions)
+                        and positions[at] <= ctx_lineno + _GREP_CTX_EVIDENCE_WINDOW
+                    )
+                    supported = (
+                        rotated is not None and match_counts.get(rotated, 0) > 1
+                    )
+                    same_group_supported = (
+                        rotated is not None
+                        and match_counts_by_group.get((group_of[index], rotated), 0) > 1
+                    )
+                    if adjacent and same_group_supported:
+                        # Both readings carry independent evidence inside this
+                        # `--` group — a base-file match near the year AND
+                        # sibling rows of the rotated path — so the row is
+                        # genuinely ambiguous. Keep the rotated-file match
+                        # rather than refile it as base-file context at a
+                        # bogus line.
+                        break
+                    if not adjacent:
+                        if supported:
+                            break
+                        parsed[index] = None
+                        break
+                parsed[index] = ("c", line[: m.start()], int(m.group(1)), tail)
                 break
     return parsed
 
 
+def _grouped_grep_heading(line: str) -> tuple[str, int | None] | None:
+    """The path and declared match count of a grouped-grep heading, when path-shaped."""
+    # Cap before the suffix regex: a long whitespace/count tail is not a path
+    # heading, and must not be scanned repeatedly or converted as a huge int.
+    if len(line) > _GREP_PATH_MAX + 32:
+        return None
+    counted = _GROUPED_GREP_COUNT_RE.search(line)
+    path = line[: counted.start()] if counted else line
+    windows_drive = re.match(r"^[A-Za-z]:[\\/]", path) is not None
+    if len(path) > _GREP_PATH_MAX or ":" in (path[2:] if windows_drive else path) or not _pathish(path):
+        return None
+    return path, int(counted.group(1)) if counted else None
+
+
+def _grouped_grep_parsed(text: str) -> list[tuple[str, str, tuple[str, str, int, str]]] | None:
+    """Canonical ``path:N:text`` lines, original rows, and direct parses for path-grouped
+    grep output. The heading already names each row's file, so the parse is exact — the
+    flat-input heuristic in ``_grep_parse_lines`` must not re-read it: a ``-digits-``
+    inside the file name (rotations, backups) would be mistaken for a context delimiter
+    and the row would be filed under a different file.
+
+    Hosts and marker-free adapter output may group matches as a path heading followed by
+    indented ``N: text`` (or canonical ``L<N>:``/``L<N>-``) rows. Accept only the whole
+    shape: every line is a heading or row, every heading has rows, and there are enough
+    rows that ordinary indented prose is not mistaken for search output.
+    """
+    lines = text.splitlines()
+    if len(lines) < _GROUPED_GREP_MIN_ROWS + 1:
+        return None
+    grouped: list[tuple[str, int | None, list[re.Match[str]]]] = []
+    current_rows: list[re.Match[str]] | None = None
+    row_style = None
+    for line in lines:
+        if not line.strip():
+            return None
+        row = _GROUPED_GREP_ROW_RE.match(line)
+        if row is not None and current_rows is not None:
+            style = row.group(0).lstrip().startswith("L")
+            if row_style is None:
+                row_style = style
+            elif row_style != style:
+                return None
+            current_rows.append(row)
+            continue
+        if line[:1].isspace() or line.endswith(":"):
+            return None
+        heading = _grouped_grep_heading(line)
+        if heading is None or (current_rows is not None and not current_rows):
+            return None
+        grouped.append((heading[0], heading[1], []))
+        current_rows = grouped[-1][2]
+    total_rows = sum(len(rows) for _, _, rows in grouped)
+    if total_rows < _GROUPED_GREP_MIN_ROWS or any(not rows for _, _, rows in grouped):
+        return None
+
+    out: list[tuple[str, str, tuple[str, str, int, str]]] = []
+    for path, count, rows in grouped:
+        match_rows = sum(1 for row in rows if row.group(2) == ":")
+        if count is not None and count != match_rows:
+            return None
+        for row in rows:
+            sep = ":" if row.group(2) == ":" else "-"
+            kind = "m" if sep == ":" else "c"
+            lineno = int(row.group(1))
+            body = row.group(3)
+            out.append((f"{path}{sep}{row.group(1)}{sep}{body}", row.group(0), (kind, path, lineno, body)))
+    return out
+
+
+def _grouped_grep_rows(text: str) -> list[tuple[str, str]] | None:
+    """Canonical rows and original rows for path-grouped grep output, without parses."""
+    parsed = _grouped_grep_parsed(text)
+    return [(line, raw) for line, raw, _ in parsed] if parsed is not None else None
+
+
 def detect_grep_lines(text: str) -> bool:
-    """≥70% of the non-blank lines are ``path:N:text`` matches or
-    ``path-N-text`` context lines (``--`` separators are neutral)."""
+    """≥70% of the non-blank lines are grep rows, or the whole text is path-grouped grep output."""
     if not isinstance(text, str):
         raise TypeError(f"text must be str, got {type(text).__name__}")
     if not text:
         return False
-    rows = [raw for raw in text.split("\n") if raw.strip()]
+    grouped_parsed = _grouped_grep_parsed(text)
+    rows = [line for line, _, _ in grouped_parsed] if grouped_parsed is not None else [raw for raw in text.split("\n") if raw.strip()]
     total = len(rows)
     ok = real = 0
-    for raw, parsed in zip(rows, _grep_parse_lines(rows)):
+    if grouped_parsed is not None:
+        parsed_input = [parse for _, _, parse in grouped_parsed]
+    else:
+        parsed_input = _grep_parse_lines(rows)
+    for raw, parsed in zip(rows, parsed_input):
         if raw == "--":
             ok += 1
         elif parsed is not None:
@@ -835,6 +990,17 @@ _GREP_DEFINITION_RE = re.compile(
     r"^\s*(?:export\s+)?(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:class|def|function|func|fn|interface|struct|enum|trait|type|impl|module|const|let|var)\b"
 )
 _GREP_ASSIGNMENT_RE = re.compile(r"^\s*[A-Za-z_][\w.]*\s*(?::[^=]+)?=\s*")
+_GREP_LINE_REF_CAP = 128
+_GREP_PATH_LINE_REF_RE = re.compile(
+    r"(?:(?<=^)|(?<=\s)|(?<=[(\"'`\[]))(?P<ref>[^\s'\"`]+?):"
+    r"(?P<start>\d{1,10})(?:\s*(?:-|–|—)\s*(?P<end>\d{1,10}))?(?::\d{1,10})?(?!\w)"
+)
+_GREP_WORD_LINE_REF_RE = re.compile(
+    r"(?i)\blines?\s+(\d{1,10})(?:\s*(?:-|–|—|to)\s*(\d{1,10}))?(?!\w)"
+)
+_GREP_TOKEN_LINE_REF_RE = re.compile(
+    r"(?:^|\s)L(\d{1,10})(?:\s*(?:-|–|—|to)\s*(\d{1,10}))?(?=\s|$|[,;!?\)\]])"
+)
 
 
 def adapt_grep_lines(
@@ -843,10 +1009,14 @@ def adapt_grep_lines(
     *,
     gap_marker: GapMarker | None = None,
     per_file_cap: int = 8,
+    protected_lines: tuple[str, ...] = (),
 ) -> AdapterResult | None:
     """Regroup grep/rg output by file: ``path  (N matches)`` then
     ``  L<line>: <text>`` for the kept matches. Matches that mention the query
-    are kept; a file with none keeps its first ``per_file_cap``. One marker per
+    are kept; a file with none keeps its first ``per_file_cap`` in ordinary
+    grep rows. In input already grouped by path, a file with no hit is omitted
+    once another file hits: its orientation sample cannot justify hiding the
+    hit's source path. One marker per
     run of omitted matches. With no query the regroup is lossless whenever it
     is shorter than the input (otherwise the per-file cap applies).
 
@@ -854,6 +1024,8 @@ def adapt_grep_lines(
     more than ``2 * per_file_cap`` matches), keep per file definition lines,
     lines hitting the remaining query words, and the first occurrence of each
     distinct match text (capped at ``per_file_cap`` new distinct lines).
+    ``protected_lines`` are caller-supplied rows whose match or context bodies
+    must survive selection (the engine uses them for protected error exemplars).
     """
     if not isinstance(text, str):
         raise TypeError(f"text must be str, got {type(text).__name__}")
@@ -864,8 +1036,19 @@ def adapt_grep_lines(
     per_file: dict[str, list[_GrepRec]] = {}
     other: list[str] = []
     group = 0
-    rows = [raw for raw in text.split("\n") if raw.strip()]
-    for raw, parsed in zip(rows, _grep_parse_lines(rows)):
+    grouped_parsed = _grouped_grep_parsed(text)
+    grouped = [(line, raw) for line, raw, _ in grouped_parsed] if grouped_parsed is not None else None
+    rows = [line for line, _, _ in grouped_parsed] if grouped_parsed is not None else [raw for raw in text.split("\n") if raw.strip()]
+    original_rows = [raw for _, raw, _ in grouped_parsed] if grouped_parsed is not None else rows
+    grouped_path = None
+    grouped_lineno = 0
+    if grouped_parsed is not None:
+        parsed_rows = [parse for _, _, parse in grouped_parsed]
+    else:
+        parsed_rows = _grep_parse_lines(rows)
+    for index, parsed in enumerate(parsed_rows):
+        raw = rows[index]
+        original_raw = original_rows[index]
         if raw == "--":
             group += 1
             continue
@@ -873,12 +1056,85 @@ def adapt_grep_lines(
             other.append(raw)
             continue
         kind, path, lineno, body = parsed
-        per_file.setdefault(path, []).append(_GrepRec(kind, lineno, body, raw, group))
+        rec_group = group
+        if grouped is not None:
+            # Canonical grouped output has no `--` separators. Adjacent source
+            # lines are the only context-window evidence left; a gap (or a new
+            # heading) starts a new window so context cannot cross it.
+            if path != grouped_path or lineno <= grouped_lineno or lineno > grouped_lineno + 1:
+                group += 1
+            grouped_path = path
+            grouped_lineno = lineno
+            rec_group = group
+        per_file.setdefault(path, []).append(_GrepRec(kind, lineno, body, original_raw, rec_group))
     if not per_file:
         return None
     if other:
         return AdapterResult("grep", text, reason="unparsed lines; unchanged")
     matcher = _matcher_for(query)
+    line_refs: dict[str, list[tuple[int, int]]] = {}
+
+    def add_line_ref(path: str, start: str, end: str | None) -> None:
+        first = int(start)
+        last = int(end) if end is not None else first
+        if first <= last:
+            line_refs.setdefault(path, []).append((first, last))
+
+    def path_alias_matches(reference: str, path: str) -> bool:
+        ref = reference.strip("'\"`(),;[]<>").casefold()
+        candidate = path.casefold()
+        return bool(ref) and (
+            ref == candidate
+            or candidate.endswith("/" + ref)
+            or candidate.endswith("\\" + ref)
+            or ref.endswith("/" + candidate)
+            or ref.endswith("\\" + candidate)
+        )
+
+    def line_ref_paths(reference: str) -> list[str]:
+        # Exact path equality settles the reference before any alias guess:
+        # `src/auth.py` is `src/auth.py` even when `nested/src/auth.py` is
+        # also present. Suffix/normalized aliases count only when they
+        # identify a single file — several candidates are ambiguous, not a
+        # reason to hand the line request to the wrong file.
+        ref = reference.strip("'\"`(),;[]<>")
+        exact = [path for path in per_file if path == ref]
+        if exact:
+            return exact
+        aliased = [path for path in per_file if path_alias_matches(reference, path)]
+        return aliased if len(aliased) == 1 else []
+
+    query_text = query or ""
+    reference_query_text = re.sub(r"([,;])", r"\1 ", query_text)
+    for direct_count, match in enumerate(_GREP_PATH_LINE_REF_RE.finditer(reference_query_text)):
+        if direct_count >= _GREP_LINE_REF_CAP:
+            break
+        reference = match.group("ref")
+        matched_paths = line_ref_paths(reference)
+        if matched_paths:
+            add_line_ref(matched_paths[0], match.group("start"), match.group("end"))
+
+    unbound_refs: list[tuple[int, int]] = []
+    for pattern in (_GREP_WORD_LINE_REF_RE, _GREP_TOKEN_LINE_REF_RE):
+        for match in pattern.finditer(query_text):
+            first = int(match.group(1))
+            last = int(match.group(2)) if match.group(2) is not None else first
+            if first <= last and len(unbound_refs) < _GREP_LINE_REF_CAP:
+                unbound_refs.append((first, last))
+    if unbound_refs:
+        path_hits = [path for path in per_file if matcher.hit(path)]
+        if len(path_hits) > 1:
+            return AdapterResult("grep", text, reason="ambiguous line reference; unchanged")
+        if len(path_hits) == 1:
+            line_refs.setdefault(path_hits[0], []).extend(unbound_refs)
+
+    def line_ref_hit(path: str, lineno: int) -> bool:
+        return any(start <= lineno <= end for start, end in line_refs.get(path, ()))
+
+    # v1.x: protection is row-exact — the engine supplies whole input rows, so membership
+    # is keyed on the original row, not the body. Body-keyed protection kept every duplicate
+    # of a repeated error message instead of the single exemplar.
+    protected_originals = frozenset(protected_lines)
     total_matches = sum(1 for recs in per_file.values() for r in recs if r.kind == "m")
 
     saturated = False
@@ -905,6 +1161,9 @@ def adapt_grep_lines(
             seen_texts: set[str] = set()
             for path, recs in per_file.items():
                 selected: set[int] = set()
+                for i, r in enumerate(recs):
+                    if line_ref_hit(path, r.lineno):
+                        selected.add(i)
                 for i, r in enumerate(recs):
                     if (
                         r.kind == "m"
@@ -939,8 +1198,12 @@ def adapt_grep_lines(
                 saturated_keep[path] = selected
 
     any_hit = [False]
+    query_hit_anywhere = not matcher.empty and any(
+        matcher.hit(path) or any(r.kind == "m" and matcher.hit(r.text) for r in recs)
+        for path, recs in per_file.items()
+    )
 
-    def render(keep_all: bool) -> tuple[str, int]:
+    def render(keep_all: bool, compact_cross: bool = False) -> tuple[str, int]:
         out: list[str] = []
         kept_total = 0
         # v1.4.1: with a caller marker (a host's long elision marker, ~100
@@ -948,18 +1211,51 @@ def adapt_grep_lines(
         # but share ONE marker per consecutive run of such files, instead of
         # one marker each. The default ``[… N matches omitted …]`` is unchanged.
         cross: list[_GrepRec] = []
+        cross_groups: list[tuple[str, int, list[str]]] = []
+        cross_show_marker = False
 
         def line_of(r: _GrepRec) -> str:
             return f"  L{r.lineno}{':' if r.kind == 'm' else '-'} {r.text}"
 
+        cross_emitted = False
+        compact_matches = 0
+        compact_chars = 0
+
         def flush_cross() -> None:
-            nonlocal cross
+            nonlocal cross, cross_groups, cross_show_marker, cross_emitted
+            nonlocal compact_matches, compact_chars, kept_total
             n_match = sum(1 for r in cross if r.kind == "m")
             if n_match:
                 omitted = len("\n".join(r.raw for r in cross))
-                out.append("  " + _marker(gap_marker, omitted, len(text), "", "matches"))
+                if compact_cross:
+                    compact_matches += n_match
+                    compact_chars += omitted
+                else:
+                    default = f"[… {_plural(n_match, 'match')} omitted …]" if cross_show_marker else ""
+                    marker = "  " + _marker(gap_marker, omitted, len(text), default, "matches")
+                    # The inlining decision belongs to the whole consecutive
+                    # run: one shared marker vs every group's heading plus
+                    # rows verbatim. Per-file checks would inline a tiny
+                    # group even when its siblings make verbatim emission far
+                    # costlier than the single shared marker.
+                    verbatim = "\n".join(
+                        line
+                        for p, n_m, glines in cross_groups
+                        for line in (f"{p}  ({_plural(n_m, 'match')})", *glines)
+                    )
+                    if cross_groups and _inlines(gap_marker, marker, verbatim):
+                        for p, n_m, glines in cross_groups:
+                            out.append(f"{p}  ({_plural(n_m, 'match')})")
+                            out.extend(glines)
+                            kept_total += n_m
+                    else:
+                        out.append(marker)
+                        cross_emitted = True
             cross = []
+            cross_groups = []
+            cross_show_marker = False
 
+        compact_insert_at: int | None = None
         for path, recs in per_file.items():
             matches = [i for i, r in enumerate(recs) if r.kind == "m"]
             keep = [True] * len(recs)
@@ -970,9 +1266,21 @@ def adapt_grep_lines(
                     for i in saturated_keep.get(path, ()):
                         keep[i] = True
                 else:
-                    hits = [i for i in matches if matcher.hit(recs[i].text)] if not matcher.empty else []
+                    path_hit = not matcher.empty and matcher.hit(path)
+                    hits = [
+                        i
+                        for i, r in enumerate(recs)
+                        if (r.kind == "m" and matcher.hit(r.text))
+                        or line_ref_hit(path, r.lineno)
+                    ] if not matcher.empty else []
                     any_hit[0] = any_hit[0] or bool(hits)
-                    for i in hits or matches[:per_file_cap]:
+                    orient = matches[:per_file_cap] if grouped is None or not query_hit_anywhere or path_hit else []
+                    for i in hits or orient:
+                        keep[i] = True
+                    if path_hit and orient:
+                        any_hit[0] = True
+                for i, r in enumerate(recs):
+                    if r.raw in protected_originals:
                         keep[i] = True
                 # Context lines survive next to a kept match (same `--` group).
                 near = False
@@ -996,6 +1304,18 @@ def adapt_grep_lines(
                         near = keep[i]
                     elif near:
                         keep[i] = True
+            file_hit = not matcher.empty and any(
+                r.kind == "m" and matcher.hit(r.text) for r in recs
+            )
+            if grouped is not None and query_hit_anywhere and not any(keep) and not file_hit:
+                if compact_cross and compact_insert_at is None:
+                    compact_insert_at = len(out)
+                cross.extend(recs)
+                cross_groups.append(
+                    (path, len(matches), [line_of(r) for r in recs])
+                )
+                cross_show_marker = True
+                continue
             if gap_marker is not None and not any(keep):
                 out.append(f"{path}  ({_plural(len(matches), 'match')})")
                 cross.extend(recs)
@@ -1033,8 +1353,21 @@ def adapt_grep_lines(
                     run.append(r)
             flush()
         flush_cross()
+        if compact_cross and compact_matches:
+            default = f"[… {_plural(compact_matches, 'match')} omitted …]"
+            marker = _marker(gap_marker, compact_chars, len(text), default, "matches")
+            if compact_insert_at is None or compact_insert_at >= len(out):
+                out.append(marker)
+            else:
+                out.insert(compact_insert_at, marker)
         out.extend(other)
-        return "\n".join(out), kept_total
+        rendered = "\n".join(out)
+        if not compact_cross and cross_emitted and len(rendered) >= len(text):
+            # Per-run markers consumed the grouping savings: one compact
+            # summary keeps the hit groups (and their source paths) inside
+            # the adapter's shorter-than-input contract instead.
+            return render(keep_all, compact_cross=True)
+        return rendered, kept_total
 
     if matcher.empty:
         lossless, kept = render(True)
@@ -2597,9 +2930,7 @@ def _classify_openssl_sclient(lines: list[str]) -> tuple[list[bool], list[int], 
             in_certificate = False
             continue
 
-        if in_certificate:
-            keep[i] = False
-        elif _SCLIENT_PKEY_RE.match(line):
+        if in_certificate or _SCLIENT_PKEY_RE.match(line):
             keep[i] = False
 
     return keep, [0] * n, [0] * n
@@ -3078,7 +3409,7 @@ def _classify_apt_upgradable(lines: list[str]) -> tuple[list[bool], list[int], l
 
 
 
-def detect_test_runner(text: str) -> str | None:
+def detect_test_runner_uncached(text: str) -> str | None:
     """``"cargo"``, ``"go"``, ``"jest"``, ``"pytest"``, ``"gradle"``, ``"rspec"``,
     ``"phpunit"``, ``"dotnet"``, ``"lint"``, ``"slowlog"``, ``"env_dump"``,
     ``"terraform_plan"``, ``"bundle_assets"``, ``"ansible"``, ``"pip_install"``, ``"rust_build"``, ``"git_status"``, ``"package_install"``, ``"ps_aux"``, ``"docker_ps"``, ``"requirements"``, ``"npm_audit"``, ``"playwright"``, ``"top"``, ``"cmake"``, ``"npm_tree"``, ``"curl_verbose"``, ``"rollout_wait"``, ``"systemd_blame"``, ``"zero_rows"``, ``"ping"``, ``"progress"``, ``"traceroute"``, ``"openssl_sclient"``, ``"ps_table"``, ``"ps_error"``, ``"msi_log"``, ``"netstat"``, ``"ipconfig"``, ``"indexed_list"``, ``"nmap"``, ``"pg_settings"``, ``"macos_log"``, ``"vmstat"``, ``"apt_upgradable"`` or ``"kubectl"`` for recognised output.
@@ -3088,85 +3419,7 @@ def detect_test_runner(text: str) -> str | None:
     line with many ``N passed`` fragments made the old whole-text regex cubic).
     """
     if _RUNNER_HINT_RE.search(text) is None:
-        if _detect_lint(text):
-            return "lint"
-        if _detect_slowlog(text):
-            return "slowlog"
-        if _detect_env_dump(text):
-            return "env_dump"
-        if _detect_terraform_plan(text):
-            return "terraform_plan"
-        if _detect_bundle_assets(text):
-            return "bundle_assets"
-        if _detect_ansible(text):
-            return "ansible"
-        if _detect_pip_install(text):
-            return "pip_install"
-        if _detect_rust_build(text):
-            return "rust_build"
-        if _detect_git_status(text):
-            return "git_status"
-        if _detect_package_install(text):
-            return "package_install"
-        if _detect_ps_aux(text):
-            return "ps_aux"
-        if _detect_docker_ps(text):
-            return "docker_ps"
-        if _detect_requirements(text):
-            return "requirements"
-        if _detect_npm_audit(text):
-            return "npm_audit"
-        if _detect_playwright(text):
-            return "playwright"
-        if _detect_top(text):
-            return "top"
-        if _detect_cmake(text):
-            return "cmake"
-        if _detect_npm_tree(text):
-            return "npm_tree"
-        if _detect_curl_verbose(text):
-            return "curl_verbose"
-        if _detect_rollout_wait(text):
-            return "rollout_wait"
-        if _detect_systemd_blame(text):
-            return "systemd_blame"
-        if _detect_zero_rows(text):
-            return "zero_rows"
-        if _detect_ping(text):
-            return "ping"
-        if _detect_progress(text):
-            return "progress"
-        if _detect_traceroute(text):
-            return "traceroute"
-        if _detect_openssl_sclient(text):
-            return "openssl_sclient"
-        if _detect_ps_table(text):
-            return "ps_table"
-        if _detect_ps_error(text):
-            return "ps_error"
-        if _detect_msi_log(text):
-            return "msi_log"
-        if _detect_netstat(text):
-            return "netstat"
-        if _detect_ipconfig(text):
-            return "ipconfig"
-        if _detect_indexed_list(text):
-            return "indexed_list"
-        if _detect_nmap(text):
-            return "nmap"
-        if _detect_pg_settings(text):
-            return "pg_settings"
-        if _detect_macos_log(text):
-            return "macos_log"
-        if _detect_vmstat(text):
-            return "vmstat"
-        if _detect_apt_upgradable(text):
-            return "apt_upgradable"
-        if _detect_git_log(text):
-            return "git_log"
-        if _detect_docker_build(text):
-            return "docker_build"
-        return "status_table" if _detect_status_table(text) else None
+        return _detect_non_runner_format(text)
     running = cargo_result = jest_suites = jest_tests = go = pytest_open = pytest_sum = False
     cargo_test = False
     gradle_task = gradle_end = rspec = phpunit = dotnet = pytest_q = pytest_prog = False
@@ -3274,87 +3527,7 @@ def detect_test_runner(text: str) -> str | None:
                     return "kubectl_pods"
             else:
                 break
-    if _detect_lint(text):
-        return "lint"
-    if _detect_slowlog(text):
-        return "slowlog"
-    if _detect_env_dump(text):
-        return "env_dump"
-    if _detect_terraform_plan(text):
-        return "terraform_plan"
-    if _detect_bundle_assets(text):
-        return "bundle_assets"
-    if _detect_ansible(text):
-        return "ansible"
-    if _detect_pip_install(text):
-        return "pip_install"
-    if _detect_rust_build(text):
-        return "rust_build"
-    if _detect_git_status(text):
-        return "git_status"
-    if _detect_package_install(text):
-        return "package_install"
-    if _detect_ps_aux(text):
-        return "ps_aux"
-    if _detect_docker_ps(text):
-        return "docker_ps"
-    if _detect_requirements(text):
-        return "requirements"
-    if _detect_npm_audit(text):
-        return "npm_audit"
-    if _detect_playwright(text):
-        return "playwright"
-    if _detect_top(text):
-        return "top"
-    if _detect_cmake(text):
-        return "cmake"
-    if _detect_npm_tree(text):
-        return "npm_tree"
-    if _detect_curl_verbose(text):
-        return "curl_verbose"
-    if _detect_rollout_wait(text):
-        return "rollout_wait"
-    if _detect_systemd_blame(text):
-        return "systemd_blame"
-    if _detect_zero_rows(text):
-        return "zero_rows"
-    if _detect_ping(text):
-        return "ping"
-    if _detect_progress(text):
-        return "progress"
-    if _detect_traceroute(text):
-        return "traceroute"
-    if _detect_openssl_sclient(text):
-        return "openssl_sclient"
-    if _detect_ps_table(text):
-        return "ps_table"
-    if _detect_ps_error(text):
-        return "ps_error"
-    if _detect_msi_log(text):
-        return "msi_log"
-    if _detect_netstat(text):
-        return "netstat"
-    if _detect_ipconfig(text):
-        return "ipconfig"
-    if _detect_indexed_list(text):
-        return "indexed_list"
-    if _detect_nmap(text):
-        return "nmap"
-    if _detect_pg_settings(text):
-        return "pg_settings"
-    if _detect_macos_log(text):
-        return "macos_log"
-    if _detect_vmstat(text):
-        return "vmstat"
-    if _detect_apt_upgradable(text):
-        return "apt_upgradable"
-    if _detect_git_log(text):
-        return "git_log"
-    if _detect_docker_build(text):
-        return "docker_build"
-    if _detect_status_table(text):
-        return "status_table"
-    return None
+    return _detect_non_runner_format(text)
 
 def _classify_kubectl_pods(lines):
     n = len(lines)
@@ -3621,9 +3794,7 @@ def _classify_jest(lines: list[str]) -> tuple[list[bool], list[int], list[int]]:
             keep[i] = True
         elif re.match(r"^\s*● Console\b", ln):
             in_block = False
-        elif re.match(r"^\s*› ", ln):
-            keep[i] = True
-        elif in_block:
+        elif re.match(r"^\s*› ", ln) or in_block:
             keep[i] = True
         elif _JEST_TICK_RE.match(ln):
             tests[i] = 1
@@ -4012,9 +4183,7 @@ def _classify_kubectl(lines):
             first = toks[0] if toks else ""
             status = toks[1] if len(toks) > 1 else ""
             if status in ("True", "False", "Unknown"):
-                if first == "Ready" or status != "False":
-                    keep[i] = True
-                elif is_diagnostic_line(lines[i]) and status != "False":
+                if first == "Ready" or status != "False" or is_diagnostic_line(lines[i]) and status != "False":
                     keep[i] = True
                 else:
                     keep[i] = False
@@ -4371,9 +4540,59 @@ def _classify_git_log(lines):
     return keep, [0] * n, [0] * n
 
 
+_NON_RUNNERS = (
+    ("lint", _detect_lint, _classify_lint),
+    ("slowlog", _detect_slowlog, _classify_slowlog),
+    ("env_dump", _detect_env_dump, _classify_env_dump),
+    ("terraform_plan", _detect_terraform_plan, _classify_terraform_plan),
+    ("bundle_assets", _detect_bundle_assets, _classify_bundle_assets),
+    ("ansible", _detect_ansible, _classify_ansible),
+    ("pip_install", _detect_pip_install, _classify_pip_install),
+    ("rust_build", _detect_rust_build, _classify_rust_build),
+    ("git_status", _detect_git_status, _classify_git_status),
+    ("package_install", _detect_package_install, _classify_package_install),
+    ("ps_aux", _detect_ps_aux, _classify_ps_aux),
+    ("docker_ps", _detect_docker_ps, _classify_docker_ps),
+    ("requirements", _detect_requirements, _classify_requirements),
+    ("npm_audit", _detect_npm_audit, _classify_npm_audit),
+    ("playwright", _detect_playwright, _classify_playwright),
+    ("top", _detect_top, _classify_top),
+    ("cmake", _detect_cmake, _classify_cmake),
+    ("npm_tree", _detect_npm_tree, _classify_npm_tree),
+    ("curl_verbose", _detect_curl_verbose, _classify_curl_verbose),
+    ("rollout_wait", _detect_rollout_wait, _classify_rollout_wait),
+    ("systemd_blame", _detect_systemd_blame, _classify_systemd_blame),
+    ("zero_rows", _detect_zero_rows, _classify_zero_rows),
+    ("ping", _detect_ping, _classify_ping),
+    ("progress", _detect_progress, _classify_progress),
+    ("traceroute", _detect_traceroute, _classify_traceroute),
+    ("openssl_sclient", _detect_openssl_sclient, _classify_openssl_sclient),
+    ("ps_table", _detect_ps_table, _classify_ps_table),
+    ("ps_error", _detect_ps_error, _classify_ps_error),
+    ("msi_log", _detect_msi_log, _classify_msi_log),
+    ("netstat", _detect_netstat, _classify_netstat),
+    ("ipconfig", _detect_ipconfig, _classify_ipconfig),
+    ("indexed_list", _detect_indexed_list, _classify_indexed_list),
+    ("nmap", _detect_nmap, _classify_nmap),
+    ("pg_settings", _detect_pg_settings, _classify_pg_settings),
+    ("macos_log", _detect_macos_log, _classify_macos_log),
+    ("vmstat", _detect_vmstat, _classify_vmstat),
+    ("apt_upgradable", _detect_apt_upgradable, _classify_apt_upgradable),
+    ("git_log", _detect_git_log, _classify_git_log),
+    ("docker_build", _detect_docker_build, _classify_docker_build),
+    ("status_table", _detect_status_table, _classify_status_table),
+)
+
+
+def _detect_non_runner_format(text: str) -> str | None:
+    for name, detect, _classify in _NON_RUNNERS:
+        if detect(text):
+            return name
+    return None
+
+
 _RUNNERS = {
     "pytest": _classify_pytest,
-    "git_log": _classify_git_log,
     "jest": _classify_jest,
     "go": _classify_go,
     "cargo": _classify_cargo,
@@ -4385,46 +4604,8 @@ _RUNNERS = {
     "kubectl": _classify_kubectl,
     "kubectl_events": _classify_kubectl_events,
     "kubectl_pods": _classify_kubectl_pods,
-    "status_table": _classify_status_table,
-    "docker_build": _classify_docker_build,
-    "lint": _classify_lint,
-    "slowlog": _classify_slowlog,
-    "env_dump": _classify_env_dump,
-    "terraform_plan": _classify_terraform_plan,
-    "bundle_assets": _classify_bundle_assets,
-    "ansible": _classify_ansible,
-    "pip_install": _classify_pip_install,
-    "rust_build": _classify_rust_build,
-    "git_status": _classify_git_status,
-    "package_install": _classify_package_install,
-    "ps_aux": _classify_ps_aux,
-    "docker_ps": _classify_docker_ps,
-    "requirements": _classify_requirements,
-    "npm_audit": _classify_npm_audit,
-    "playwright": _classify_playwright,
-    "top": _classify_top,
-    "cmake": _classify_cmake,
-    "npm_tree": _classify_npm_tree,
-    "curl_verbose": _classify_curl_verbose,
-    "rollout_wait": _classify_rollout_wait,
-    "systemd_blame": _classify_systemd_blame,
-    "zero_rows": _classify_zero_rows,
-    "ping": _classify_ping,
-    "progress": _classify_progress,
-    "traceroute": _classify_traceroute,
-    "openssl_sclient": _classify_openssl_sclient,
-    "ps_table": _classify_ps_table,
-    "ps_error": _classify_ps_error,
-    "msi_log": _classify_msi_log,
-    "netstat": _classify_netstat,
-    "ipconfig": _classify_ipconfig,
-    "indexed_list": _classify_indexed_list,
-    "nmap": _classify_nmap,
-    "pg_settings": _classify_pg_settings,
-    "macos_log": _classify_macos_log,
-    "vmstat": _classify_vmstat,
-    "apt_upgradable": _classify_apt_upgradable,
 }
+_RUNNERS.update({name: classify for name, _detect, classify in _NON_RUNNERS})
 
 
 def _strip_object_name_terms(query: str, lines: list[str]) -> str:
@@ -4464,6 +4645,15 @@ def _shorten_pytest_banner(line: str) -> str:
     if m:
         return m.group(1) * 3
     return line
+
+
+@content_memo("detect-test-runner", version=lambda: _engine_version(), cache_strings=True)
+def _detect_test_runner_memo(text: str) -> str | None:
+    return detect_test_runner_uncached(text)
+
+
+def detect_test_runner(text: str) -> str | None:
+    return _scan_cached("test-runner", text, lambda: _detect_test_runner_memo(text))
 
 
 def preprocess_test_output(
@@ -4541,7 +4731,7 @@ def preprocess_test_output(
         tests,
         suites,
         gap_marker,
-        total_chars if total_chars else len(text),
+        total_chars or len(text),
         captured=captured,
         other_label=(
             "unchanged diff lines"
@@ -4584,6 +4774,7 @@ def apply_agent_adapters(
     hint: str | None = None,
     gap_marker: GapMarker | None = None,
     weak_query: bool = False,
+    protected_lines: tuple[str, ...] = (),
 ) -> tuple[str, dict[str, object] | None]:
     """Run the diff / grep adapter that ``hint`` names or detection finds.
 
@@ -4608,7 +4799,7 @@ def apply_agent_adapters(
     if hint in (None, "diff") and detect_unified_diff(text):
         result = adapt_unified_diff(text, query, gap_marker=gap_marker)
     elif hint in (None, "grep"):
-        result = adapt_grep_lines(text, query, gap_marker=gap_marker)
+        result = adapt_grep_lines(text, query, gap_marker=gap_marker, protected_lines=protected_lines)
     if result is None or len(result.text) >= len(text):
         return text, None
     if result.kept_records < result.total_records:

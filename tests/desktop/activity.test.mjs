@@ -372,6 +372,18 @@ test('visibleText makes zero-width characters visible without breaking emoji or 
   assert.equal(doc(dom).querySelector('pre').textContent, 'zero⟦U+200B⟧width ⟦U+27E6⟧U+200B⟧ 👨‍👩‍👧 key1️⃣')
 })
 
+test('visibleText keeps Unicode tag flag sequences intact but shows stray tag characters', async () => {
+  const { sdk, calls } = makeSdk()
+  const { dom } = await boot(sdk, calls, snapshotPayload('sid'))
+  await viewRow(dom, 0)
+  const tagFlag = code => String.fromCodePoint(0x1f3f4, ...[...code].map(ch => ch.charCodeAt(0) + 0xe0000), 0xe007f)
+  const flags = [tagFlag('gbeng'), tagFlag('gbsct'), tagFlag('gbwls')].join(' ')
+  const invalid = String.fromCodePoint(0x1f3f4, 0xe0078, 0xe0078, 0xe007f)
+  const base = String.fromCodePoint(0x1f3f4)
+  resolve(calls.at(-1), originalPayload('sid', ref(0), `flags ${flags} stray\u{e0067} bad ${invalid}`)); await flush()
+  assert.equal(doc(dom).querySelector('pre').textContent, `flags ${flags} stray⟦U+E0067⟧ bad ${base}⟦U+E0078⟧⟦U+E0078⟧⟦U+E007F⟧`)
+})
+
 test('an old view failure cannot clear the newer loading state', async () => {
   const { sdk, calls } = makeSdk()
   const { dom } = await boot(sdk, calls, snapshotPayload('sid'))

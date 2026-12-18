@@ -617,6 +617,64 @@ def test_inline_credentials_in_a_command_are_redacted(trail, command):
     assert "Hunter2" not in text and "abcdef0123456789" not in text
 
 
+@pytest.mark.parametrize(("command", "secret"), [
+    ("sshpass -p abc ssh host", "abc"),          # separated, and shorter than the general heuristic's floor
+    ("sshpass -pabc ssh host", "abc"),           # attached lowercase: no digit, capital or symbol
+    ("mysql -pabc appdb", "abc"),                # MySQL's attached -p is the password however short
+    ("7z a -pletmein out.7z src", "letmein"),    # 7z's own -p is always the password
+    ("zip -P letmein out.zip src", "letmein"),   # zip's uppercase -P is its password flag
+    ("'zip' -P letmein out.zip src", "letmein"), # a quoted executable is still the zip command
+    ('"zip" -P letmein out.zip src', "letmein"),
+    (r"C:\tools\zip.exe -P letmein out.zip src", "letmein"),  # an unquoted Windows path
+    ("docker login -u user -p abc registry.example", "abc"),  # docker login's -p is a password, unlike docker run -p
+    ("podman login -p abc registry.example", "abc"),
+    ("openssl enc -pass pass:letmein", "letmein"),
+    ("zip out#x.zip -P letmein src", "letmein"),       # a hash inside a filename does not end the command
+    ("zip in.zip < input -P letmein src", "letmein"),   # redirection does not end the command either
+    ("zip a b c d e f g h i j k l -P letmein", "letmein"),  # no arbitrary argument-count boundary
+    ("echo hi; zip -P letmein out.zip src", "letmein"),
+    ("echo hi\nzip -P letmein out.zip src", "letmein"),   # a newline starts the next simple command
+    ("sudo -u root zip -P letmein out.zip src", "letmein"),
+    ("env MODE=1 zip -P letmein out.zip src", "letmein"),
+    ("echo 'zip -P letmein out.zip src'", "letmein"),      # a quoted command still copies its text into the trail
+    ('printf "%s" "7z a -pletmein o.7z"', "letmein"),
+    ("if zip -P letmein out.zip src; then echo ok; fi", "letmein"),
+    ("zip \\\n  -P letmein out.zip src", "letmein"),          # a shell line continuation does not divide flag from tool
+    ("zip out.zip src # -P letmein", "letmein"),       # even inside a comment, the literal secret would be exported
+    ("echo hi # zip -P letmein", "letmein"),
+    ("eval zip -P letmein out.zip src", "letmein"),
+    ("timeout 5 zip -P letmein out.zip src", "letmein"),
+    ("zip -P < input letmein out.zip src", "letmein"),     # redirection words are not part of argv
+    ("docker < input login -p abc registry.example", "abc"),
+    ("podman --connection ssh://host login -p abc registry.example", "abc"),
+    ("zip -P `letmein` out.zip src", "letmein"),           # quoted or substitution spelling: the literal text is exported
+    ("zip -P 12345 > out", "12345"),                      # a separated numeric value is not an fd redirection
+])
+def test_tool_password_flags_are_redacted_even_when_the_password_is_simple(trail, command, secret):
+    text = trail(("terminal", {"command": command}, run("")))
+    assert secret not in text and "- `<redacted>` ->" in text
+
+
+def test_comment_heavy_text_does_not_rescan_overlapping_suffixes(trail):
+    import time
+    command = "echo " + " ".join(["# zip"] * 700) + " " + "a=1 " * 700
+    started = time.perf_counter()
+    text = trail(("terminal", {"command": command}, run("")))
+    elapsed = time.perf_counter() - started
+    assert "<redacted>" not in text and elapsed < 1.0, f"labelling comment-heavy text took {elapsed:.3f}s"
+
+
+def test_a_long_quoted_inline_script_does_not_stall_labelling(trail):
+    import time
+    script = ";".join(["a=1"] * 12_500)   # about 50 KB in the completed command, separators inside the quotes
+    command = f'python -c "{script}"'
+    started = time.perf_counter()
+    text = trail(("terminal", {"command": command}, run("")))
+    elapsed = time.perf_counter() - started
+    assert "python -c" in text and "<redacted>" not in text
+    assert elapsed < 1.0, f"labelling one quoted script took {elapsed:.3f}s"
+
+
 LOG_ERROR = "2025-03-14T02:13:03.278Z ERROR ledger.writer LedgerWriteError: duplicate key entry_id=3c72b50d (disk full)"
 
 
@@ -716,13 +774,19 @@ def test_failing_entries_are_the_last_to_be_left_out_when_the_room_runs_short(tr
 
 # ---- the filters must not eat ordinary commands and errors (found by auditing Phase A) --------------------------
 @pytest.mark.parametrize("command", [
-    "ssh -p2222 deploy@host", "psql -p5432 appdb", "npm run build --token-limit 5", "MAX_TOKENS=4096 python run.py",
+    "ssh -p2222 deploy@host", "psql -p5432 appdb", "mysql -P3306 appdb", "npm run build --token-limit 5", "MAX_TOKENS=4096 python run.py",
     "docker run -p 8080:80 nginx", "pytest -p no:cacheprovider tests/",
-    "find . -name '*.py' -print", "find src -type d -prune -o -print", "gcc -pedantic -Wall main.c", "cp -pr src dst",
+    "find . -name '*.py' -print", "find . -name '*.7z' -print", "find . -name '*.mysql' -print", "find . -name \"mysql\" -print", "find src -type d -prune -o -print", "gcc -pedantic -Wall main.c", "cp -pr src dst",
+    "echo zip -P not-a-command", "zip -P", "zip out.zip src # maybe -P", "docker run -p 8080:80 login", "timeout 5 zip -P",
     "mkdir -p build/output", "grep -rn -printf x .", "git log --pretty=oneline",
 ])
 def test_ordinary_commands_are_not_mistaken_for_credentials(trail, command):
     assert command in trail(("terminal", {"command": command}, run("")))
+
+
+def test_a_backtick_substitution_does_not_make_find_options_look_like_zip_passwords(trail):
+    text = trail(("terminal", {"command": "zip out.zip `find -P .`"}, run("")))
+    assert "zip out.zip" in text and "<redacted>" not in text
 
 
 @pytest.mark.parametrize("line", [

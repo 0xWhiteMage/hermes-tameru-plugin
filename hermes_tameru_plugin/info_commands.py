@@ -20,6 +20,7 @@ HELP_LINES = (
     ("/tameru keep REF | unkeep REF", "show an output in full on the next requests, or stop"),
     ("/tameru restore REF | cancel", "show an output in full for a few replies, or cancel"),
     ("/tameru pin TEXT | unpin N | pins", "keep a line of your own, word for word, through every summary"),
+    ("/tameru pins migrate|discard [confirm]", "decide what to do with saved pins that hold invisible characters"),
     ("/tameru bias save|balanced|detail", "save space or keep detail (or a number from -1 to 1)"),
     ("/tameru pause | resume", "stop or restart changes to this chat"),
     ("/tameru policy [key=value ...]", "show or set the compaction policy; `policy reset` for the defaults"),
