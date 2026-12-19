@@ -85,6 +85,23 @@ def test_a_failed_write_does_not_supersede(transcript):
     assert t.why(0) is None
 
 
+def test_reused_call_ids_do_not_turn_another_invocation_result_into_a_write(make_tool_turn):
+    first_assistant, first_result = make_tool_turn("read_file", {"path": "a.py"}, read())
+    parallel = {"role": "assistant", "content": "", "tool_calls": [
+        {"id": "same", "type": "function", "function": {"name": "browser_snapshot", "arguments": json.dumps({})}},
+        {"id": "same", "type": "function", "function": {
+            "name": "write_file", "arguments": json.dumps({"path": "a.py", "content": "y"}),
+        }},
+    ]}
+    rows = [
+        {"role": "user", "content": "fix the bug"}, first_assistant, first_result, parallel,
+        {"role": "tool", "tool_call_id": "same", "tool_name": "browser_snapshot", "content": "- page"},
+        {"role": "tool", "tool_call_id": "same", "tool_name": "write_file", "content": REFUSED_WRITE},
+        {"role": "assistant", "content": "done"},
+    ]
+    assert superseded_by(build_index(rows), 2) is None
+
+
 def test_a_patch_that_changed_nothing_does_not_supersede(transcript):
     noop = json.dumps({"success": True, "no_change": True, "note": "already applied"})
     t = transcript(

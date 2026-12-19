@@ -44,6 +44,7 @@ from .hermes_compat import (
     tool_calls_by_id,
 )
 from .tameru.transcript import text_of
+from .tool_pairing import has_reused_call_ids, lookup_call, pair_tool_results
 
 STALE_AFTER_WRITE = "stale-after-write"
 RE_READ = "re-read"
@@ -344,16 +345,6 @@ def _pending_round(messages: list[dict]) -> range:
     return range(start, end)
 
 
-def _lookup(table: dict[str, tuple[str, Any]], call_id: Any) -> tuple[str, Any]:
-    """``(tool, raw args)`` of the call a result answers; an id may be ``call_id|item_id``."""
-    if isinstance(call_id, str):
-        for key in (call_id, *call_id.split("|")):
-            found = table.get(key.strip()) if key.strip() else None
-            if found is not None and isinstance(found[0], str):
-                return found
-    return "", None
-
-
 def _make_call(idx: int, tool: str, args: dict, content: Any, epoch: int = 0) -> ToolCall:
     call = ToolCall(idx, tool, content)
     if tool in _WRITERS:
@@ -397,12 +388,15 @@ def build_index(
             f"call_id_to_tool must be a dict, got {type(call_id_to_tool).__name__}"
         )
     table = tool_calls_by_id(messages) if call_id_to_tool is None else call_id_to_tool
+    paired = pair_tool_results(messages, table) if has_reused_call_ids(messages) else None
     index = SupersessionIndex(pending=_pending_round(messages))
     epoch = 0   # earlier terminal calls that may have changed the working directory
     for idx, msg in enumerate(messages):
         if _get(msg, "role") != "tool":
             continue
-        tool, raw_args = _lookup(table, msg.get("tool_call_id"))
+        tool, raw_args = (
+            paired.get(idx, ("", None)) if paired is not None else lookup_call(table, msg.get("tool_call_id"))
+        )
         args = _args_dict(raw_args) if tool in _TRACKED else None
         if args is None:
             epoch += tool == "terminal"   # unreadable arguments: assume the worst

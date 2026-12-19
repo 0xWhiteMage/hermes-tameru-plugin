@@ -159,6 +159,46 @@ def test_command_outcomes(trail):
     assert "- `big` -> exit 7" in text
 
 
+def test_parallel_reused_call_ids_follow_invocation_order():
+    assistant = {"role": "assistant", "content": "", "tool_calls": [
+        {"id": "same", "type": "function", "function": {"name": "terminal", "arguments": json.dumps({"command": "cat missing"})}},
+        {"id": "same", "type": "function", "function": {"name": "terminal", "arguments": json.dumps({"command": "pytest -q"})}},
+    ]}
+    results = [
+        {"role": "tool", "tool_call_id": "same", "content": run("missing", exit_code=1), "tool_name": "terminal"},
+        {"role": "tool", "tool_call_id": "same", "content": run("ok", exit_code=0), "tool_name": "terminal"},
+    ]
+    text = build_ledger([{"role": "user", "content": "fix it"}, assistant, *results])
+    assert "- `cat missing` -> exit 1" in text
+    assert "- `pytest -q` -> exit 0" in text
+    assert "- `pytest -q` -> exit 0 (x2)" not in text
+
+
+def test_reused_call_ids_pair_by_tool_name_when_an_invalid_result_is_written_first():
+    assistant = {"role": "assistant", "content": "", "tool_calls": [
+        {"id": "same", "type": "function", "function": {"name": "terminal", "arguments": json.dumps({"command": "cat missing"})}},
+        {"id": "same", "type": "function", "function": {"name": "badtool", "arguments": json.dumps({})}},
+    ]}
+    results = [
+        {"role": "tool", "tool_call_id": "same", "name": "badtool", "content": "Error: unknown tool"},
+        {"role": "tool", "tool_call_id": "same", "name": "terminal", "content": run("missing", exit_code=1)},
+    ]
+    text = build_ledger([{"role": "user", "content": "fix it"}, assistant, *results])
+    assert "- `cat missing` -> exit 1" in text
+
+
+@pytest.mark.parametrize(("call_fields", "result_id"), [
+    ({"id": "fc_1", "call_id": "call_1"}, "call_1"),
+    ({"id": "call_1|fc_1"}, "call_1"),
+    ({"id": "call_1|fc_1"}, "call_1|fc_1"),
+])
+def test_call_results_pair_on_the_canonical_call_id(call_fields, result_id):
+    call = {"type": "function", "function": {"name": "terminal", "arguments": json.dumps({"command": "pytest -q"})}, **call_fields}
+    assistant = {"role": "assistant", "content": "", "tool_calls": [call]}
+    result = {"role": "tool", "tool_call_id": result_id, "content": run("ok", exit_code=0), "tool_name": "terminal"}
+    assert "- `pytest -q` -> exit 0" in build_ledger([{"role": "user", "content": "fix it"}, assistant, result])
+
+
 def test_hermes_summary_stubs_still_carry_the_outcome(trail):
     text = trail(
         ("terminal", {"command": "pytest"}, "[terminal] ran `pytest` -> exit 2, 40 lines output"),

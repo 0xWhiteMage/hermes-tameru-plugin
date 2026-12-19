@@ -52,13 +52,13 @@ from .hermes_compat import (
     is_untrusted_tool,
     redact_compaction_text,
     refused_summary,
-    tool_calls_by_id,
 )
 from .payload import meta_line, parse_payload
 from .render import parse_header
 from .tameru.agent_formats import is_kubectl_status_line
 from .tameru.compress_context import _is_level_error_line, contains_secret, error_fingerprints
 from .tameru.transcript import text_of
+from .tool_pairing import pair_tool_results
 
 if TYPE_CHECKING:
     from .recovery import OriginalStore
@@ -742,14 +742,14 @@ def build_ledger(
 
     for text in extra_originals:
         scan(text)
-    calls: dict[str, tuple[str, Any]] = {}
-    for msg in turns:
+    paired_calls = pair_tool_results(turns)
+    for row_index, msg in enumerate(turns):
         if not isinstance(msg, dict):
             continue
         if msg.get("role") == "assistant":
-            calls.update(tool_calls_by_id([msg]))
-        elif msg.get("role") == "tool" and msg.get("tool_call_id"):
-            tool, raw_args = calls.get(str(msg["tool_call_id"]), ("", None))
+            continue
+        if msg.get("role") == "tool" and msg.get("tool_call_id"):
+            tool, raw_args = paired_calls.get(row_index, ("", None))
             content = text_of(msg.get("content"))
             rendered = is_rendered is not None and is_rendered(msg)
             if (tool in _EXEC_TOOLS and tool not in skip_tools and not is_untrusted_tool(tool)
