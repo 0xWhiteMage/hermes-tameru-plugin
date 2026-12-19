@@ -67,7 +67,7 @@ def _meta_fields(content: str) -> dict:
         return {}
     try:
         parsed = json.loads(text)
-    except (json.JSONDecodeError, RecursionError):
+    except (ValueError, RecursionError):
         return {}
     if not isinstance(parsed, dict):
         return {}
@@ -81,7 +81,7 @@ def _search_matches_payload(content: str) -> HermesPayload | None:
         return None
     try:
         parsed = json.loads(text)
-    except (json.JSONDecodeError, RecursionError):
+    except (ValueError, RecursionError):
         return None
     if not isinstance(parsed, dict):
         return None

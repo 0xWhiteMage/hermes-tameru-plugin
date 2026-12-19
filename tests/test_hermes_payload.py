@@ -84,6 +84,11 @@ def test_anything_else_is_one_unwrapped_payload(content):
     assert parse_payload(content) == HermesPayload(content, None, {}, False)
 
 
+def test_oversized_json_integer_is_one_unwrapped_payload():
+    content = '{"exit_code":' + "1" * 5000 + "}"
+    assert parse_payload(content) == HermesPayload(content, None, {}, False)
+
+
 def test_non_string_content_does_not_raise():
     assert parse_payload(None).wrapped is False
 
