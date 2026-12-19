@@ -7,6 +7,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **A forged Tameru header with oversized line counts no longer stops activity restoration.** Header-shaped tool text with thousands of digits could make header parsing raise during the post-restart rebuild, causing real shortened rows after it to be skipped. Implausibly large counts now make the header invalid instead, so untrusted text is ignored and genuine archived rows still restore.
 - **A tool result containing a JSON integer beyond Python's conversion limit no longer crashes payload parsing.** The malformed result is treated as one unwrapped payload and left unchanged instead of raising `ValueError` during compaction.
 - **The README command list no longer names a `/tameru purge` verb that does not exist.** No `purge` handler is registered — the stats-ledger deletion path is `/tameru reset stats confirm` — so the feature-table row now lists only real commands.
 - **CLI and TUI original views show hidden Unicode instead of letting it vanish.** Zero-width spaces, tag characters, joiners/selectors, default-ignorable characters, terminal controls and malformed surrogates are rendered as visible `⟦U+XXXX⟧` markers, while the stored original remains byte-for-byte unchanged. Literal opening marker brackets are escaped so visible text cannot be forged. The plain read-only view deliberately shows every joiner and selector rather than trying to reproduce Unicode emoji and script shaping rules approximately.
