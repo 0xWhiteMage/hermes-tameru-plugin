@@ -349,9 +349,9 @@ def _package_test_invocation(args: list[str]) -> bool:
     return index is not None and index < len(args) and args[index] == "test"
 
 
-_JOURNAL_VALUE_SHORT_OPTIONS = frozenset("MSUctupgDF")
+_JOURNAL_VALUE_SHORT_OPTIONS = frozenset("MSUcutTpgDFi")
 _JOURNAL_OPTIONAL_VALUE_SHORT_OPTIONS = frozenset("bn")
-_JOURNAL_VALID_SHORT_OPTIONS = frozenset("hMSUcbkutpgefnroxqmaDNF")
+_JOURNAL_VALID_SHORT_OPTIONS = frozenset("hMSUcbkuItTpgefnroxWlamDiqFN")
 _JOURNAL_ACTION_OPTIONS = frozenset({
     "--help", "--version", "--fields", "--field", "--disk-usage", "--vacuum-size",
     "--vacuum-files", "--vacuum-time", "--verify", "--sync", "--relinquish-var",
@@ -361,10 +361,12 @@ _JOURNAL_ACTION_OPTIONS = frozenset({
 _JOURNAL_QUERY_OPTIONS = frozenset({
     "--system", "--user", "--machine", "--since", "--until", "--cursor", "--after-cursor",
     "--show-cursor", "--cursor-file", "--boot", "--dmesg", "--unit", "--user-unit",
-    "--identifier", "--priority", "--facility", "--grep", "--case-sensitive", "--pager-end",
-    "--follow", "--lines", "--no-tail", "--reverse", "--utc", "--catalog", "--no-full",
-    "--all", "--quiet", "--no-pager", "--no-hostname", "--merge", "--directory", "--file",
-    "--root", "--image", "--namespace", "--interval", "--verify-key", "--force",
+    "--invocation", "--identifier", "--exclude-identifier", "--priority", "--facility",
+    "--grep", "--case-sensitive", "--pager-end", "--follow", "--lines", "--no-tail",
+    "--reverse", "--utc", "--catalog", "--no-full", "--full", "--all", "--quiet",
+    "--synchronize-on-exit", "--no-pager", "--no-hostname", "--merge", "--directory",
+    "--file", "--root", "--image", "--image-policy", "--namespace", "--truncate-newline",
+    "--output-fields", "--interval", "--verify-key", "--force",
 })
 
 
@@ -407,8 +409,9 @@ def _journalctl_log_invocation(args: list[str]) -> bool:
             # journalctl accepts unambiguous long-option abbreviations (``--hea`` is ``--header``).
             # Treating ambiguous or invalid prefixes as actions too is the conservative direction here.
             action_name = arg.split("=", 1)[0]
+            output_fields = len(action_name) > len("--output") and "--output-fields".startswith(action_name)
             if len(action_name) > 2 and (
-                action_name.startswith("--out")
+                (action_name.startswith("--out") and not output_fields)
                 or any(option.startswith(action_name) for option in _JOURNAL_ACTION_OPTIONS)
                 or not any(option.startswith(action_name) for option in _JOURNAL_QUERY_OPTIONS)
             ):
