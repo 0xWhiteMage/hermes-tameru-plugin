@@ -141,7 +141,7 @@ def plan_rows(engine, result, call_id_to_tool, min_prune_chars, rest, kw, scope)
         if msg.get("role") != "tool" or not isinstance(content, str) or idx >= demote_end:
             items.append(keep)
             continue
-        tool, raw_args = call_id_to_tool.get(msg.get("tool_call_id") or "", ("unknown", ""))
+        tool, raw_args = engine._paired_call(result, idx, call_id_to_tool)
         if (
             (not rest and not scope.full and tool in engine._exempt)
             or engine._known_render(msg) is not None
@@ -150,7 +150,8 @@ def plan_rows(engine, result, call_id_to_tool, min_prune_chars, rest, kw, scope)
             items.append(keep)
             continue
         shadow = [dict(msg)]
-        if not parent(shadow, 0, call_id_to_tool, min_prune_chars, *rest, **kw):
+        shadow_table = engine._call_table_for(call_id_to_tool, msg, tool, raw_args)
+        if not parent(shadow, 0, shadow_table, min_prune_chars, *rest, **kw):
             items.append(keep)
             continue
         shadow_row = shadow[0]
