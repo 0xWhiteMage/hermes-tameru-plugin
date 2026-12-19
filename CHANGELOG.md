@@ -7,6 +7,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **Oversized operation counts in a carried Artifact Trail no longer crash ledger rebuilding.** A forged or damaged prior summary with thousands of digits in `x<N>` counts could make integer conversion raise while seeding the next trail, dropping the new ledger behind the engine's recovery path. Implausibly wide counts now degrade to a single recorded operation instead of raising.
 - **A forged Tameru header with oversized line counts no longer stops activity restoration.** Header-shaped tool text with thousands of digits could make header parsing raise during the post-restart rebuild, causing real shortened rows after it to be skipped. Implausibly large counts now make the header invalid instead, so untrusted text is ignored and genuine archived rows still restore.
 - **A tool result containing a JSON integer beyond Python's conversion limit no longer crashes payload parsing.** The malformed result is treated as one unwrapped payload and left unchanged instead of raising `ValueError` during compaction.
 - **The README command list no longer names a `/tameru purge` verb that does not exist.** No `purge` handler is registered — the stats-ledger deletion path is `/tameru reset stats confirm` — so the feature-table row now lists only real commands.
