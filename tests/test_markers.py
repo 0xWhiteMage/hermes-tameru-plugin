@@ -78,3 +78,9 @@ def test_markers_match_hermes_artifact_regex_and_template():
         assert cm._COMPRESSION_MARKER_ARTIFACT_RE.search(text)
         assert text == cm._elision_marker(omitted, total)
     assert len(max(marker_lines, key=len)) <= cm.ELISION_MARKER_MAX_LEN
+
+
+def test_parse_header_declines_oversized_counts():
+    huge = "9" * 5000
+    row = f"[terminal] ran x [tameru:extract kept {huge}/2 lines (1 of 2 chars) ref=1234567890abcdef]"
+    assert parse_header(row) is None

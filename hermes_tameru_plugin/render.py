@@ -103,7 +103,7 @@ def parse_header(content: str) -> dict | None:
     if not isinstance(content, str):
         return None
     m = _ROW_RE.match(content)
-    if m is None:
+    if m is None or len(m["kept"]) > 18 or len(m["total"]) > 18:
         return None
     return {
         "rung": m["rung"], "ref": m["ref"], "kept": int(m["kept"]), "total": int(m["total"]),
