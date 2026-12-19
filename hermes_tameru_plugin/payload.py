@@ -37,6 +37,14 @@ _GREP_FLAG_RE = re.compile(r"-[A-Za-z]*[nrR][A-Za-z]*|--(?:line-number|recursive
 _NUMBER_FLAG_RE = re.compile(r"-[A-Za-z]*n[A-Za-z]*|--number")
 _TEST_PROGRAMS = frozenset({"pytest", "py.test", "jest", "vitest"})
 _CONTAINER_PROGRAMS = frozenset({"docker", "docker-compose", "podman", "kubectl", "oc"})
+_PIPE_LINE_FILTERS = frozenset({"cat", "head", "tail", "tee"})
+_BYTE_COUNT_SHORT_RE = re.compile(r"-[A-Za-z]*c[A-Za-z0-9+_-]*")
+
+
+def _long_prefix(arg: str, option: str) -> bool:
+    """Whether ``arg`` names ``option`` exactly or by GNU long-option abbreviation."""
+    name = arg.split("=", 1)[0]
+    return len(name) > 2 and option.startswith(name)
 
 
 @dataclass(frozen=True)
@@ -419,6 +427,32 @@ def _program_hint(program: str, args: list[str], inner: str) -> str | None:
     return None
 
 
+def _line_filter_reads_stdin(program: str, args: list[str]) -> bool:
+    """Whether a final pipeline stage passes stdin through without rewriting its lines."""
+    if program not in _PIPE_LINE_FILTERS:
+        return False
+    if program == "cat":
+        return not args or args == ["-"]
+    if program == "tee":
+        return True
+    skip_value = False
+    for arg in args:
+        if skip_value:
+            skip_value = False
+        elif (re.fullmatch(r"-[A-Za-z]*[vz][A-Za-z]*", arg)
+              or any(_long_prefix(arg, option) for option in ("--verbose", "--zero-terminated"))):
+            return False
+        elif _BYTE_COUNT_SHORT_RE.fullmatch(arg) or _long_prefix(arg, "--bytes"):
+            return False
+        elif arg in ("-n", "--lines"):
+            skip_value = True
+        elif arg == "-" or arg.startswith("-"):
+            continue
+        else:
+            return False
+    return not skip_value
+
+
 def content_hint(tool_name: str, args: dict, inner: str) -> str | None:
     """The engine's ``content_hint`` for a tool result: what kind of text ``inner`` is, else None.
 
@@ -426,6 +460,8 @@ def content_hint(tool_name: str, args: dict, inner: str) -> str | None:
     line-number gutter; ``search_files`` and ``rg`` / ``grep -n|-r`` give ``grep``; ``git diff|show``
     and ``diff -u`` give ``diff``; test runners give ``test``; ``docker|kubectl logs``,
     ``journalctl`` and ``tail`` of a ``*.log`` give ``log``; ``web_extract`` gives ``text``.
+    In a pipeline, a producer hint passes only through line-preserving ``cat``/``head``/``tail``/
+    ``tee`` stages; a final transformer leaves content detection generic.
     """
     if tool_name == "read_file":
         return "numbered_code" if _has_gutter(inner) else None
@@ -442,4 +478,6 @@ def content_hint(tool_name: str, args: dict, inner: str) -> str | None:
         hint = _program_hint(program, program_args, inner)
         if hint:
             return hint
+        if not _line_filter_reads_stdin(program, program_args):
+            return None
     return None
