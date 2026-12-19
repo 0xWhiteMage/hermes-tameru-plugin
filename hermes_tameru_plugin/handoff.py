@@ -675,9 +675,14 @@ def _text(value: Any) -> str:
     if value.startswith(_CONTENT_JSON_PREFIX):
         try:
             decoded = json.loads(value[len(_CONTENT_JSON_PREFIX):])
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, RecursionError):
             return value
-        return json.dumps(decoded, ensure_ascii=False, sort_keys=True) if not isinstance(decoded, str) else decoded
+        if isinstance(decoded, str):
+            return decoded
+        try:
+            return json.dumps(decoded, ensure_ascii=False, sort_keys=True)
+        except (TypeError, ValueError, RecursionError):
+            return value
     return value
 
 
@@ -685,8 +690,11 @@ def _json(value: Any) -> Any:
     if not isinstance(value, str) or not value:
         return value
     try:
-        return json.loads(value)
-    except (TypeError, ValueError):
+        decoded = json.loads(value)
+        if isinstance(decoded, (dict, list)):
+            json.dumps(decoded, ensure_ascii=False, sort_keys=True)
+        return decoded
+    except (TypeError, ValueError, RecursionError):
         return value
 
 
