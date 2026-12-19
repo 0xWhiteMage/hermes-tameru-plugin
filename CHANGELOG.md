@@ -7,6 +7,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **A tool result containing a JSON integer beyond Python's conversion limit no longer crashes payload parsing.** The malformed result is treated as one unwrapped payload and left unchanged instead of raising `ValueError` during compaction.
 - **The README command list no longer names a `/tameru purge` verb that does not exist.** No `purge` handler is registered — the stats-ledger deletion path is `/tameru reset stats confirm` — so the feature-table row now lists only real commands.
 - **CLI and TUI original views show hidden Unicode instead of letting it vanish.** Zero-width spaces, tag characters, joiners/selectors, default-ignorable characters, terminal controls and malformed surrogates are rendered as visible `⟦U+XXXX⟧` markers, while the stored original remains byte-for-byte unchanged. Literal opening marker brackets are escaped so visible text cannot be forged. The plain read-only view deliberately shows every joiner and selector rather than trying to reproduce Unicode emoji and script shaping rules approximately.
 
