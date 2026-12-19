@@ -57,6 +57,14 @@ def test_scaffolding_is_never_the_users_words(make_tool_turn, scaffold):
     assert scaffold.strip() not in parts
 
 
+def test_a_result_without_a_calling_assistant_keeps_the_user_query():
+    rows = [
+        {"role": "user", "content": "find the bug"},
+        {"role": "tool", "tool_call_id": "missing", "content": "x"},
+    ]
+    assert build_query(rows, 1) == ["find the bug"]
+
+
 def test_parallel_reused_call_ids_query_the_result_own_invocation():
     rows = [user(TASK), {"role": "assistant", "content": "", "tool_calls": [
         {"id": "same", "type": "function", "function": {"name": "terminal", "arguments": json.dumps({"command": "tail app.log"})}},

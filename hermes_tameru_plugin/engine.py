@@ -1654,7 +1654,10 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
         call_id = msg.get("tool_call_id")
         if not isinstance(call_id, str) or not call_id:
             return call_id_to_tool
-        return {**call_id_to_tool, call_id: (tool, raw_args)}
+        paired = (tool, raw_args)
+        if lookup_call(call_id_to_tool, call_id) == paired:
+            return call_id_to_tool
+        return {**call_id_to_tool, call_id: paired}
 
     def _paired_call(self, result: list[dict], idx: int, call_id_to_tool: dict) -> tuple[str, Any]:
         """The invocation that produced ``result[idx]``, even when a provider reused its id."""

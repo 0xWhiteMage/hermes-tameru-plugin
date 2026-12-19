@@ -18,7 +18,7 @@ from typing import Any
 from .hermes_compat import is_compaction_summary, is_synthetic_user_row
 from .tameru.contract_gates import distinctive_query_terms
 from .tameru.transcript import _find_tool_call, task_query, text_of
-from .tool_pairing import pair_tool_results
+from .tool_pairing import has_reused_call_ids, pair_tool_results
 
 # A user row ``task_query`` takes for a real one but cleans down to nothing: a run of 200 printable
 # characters is a blob to it. It stands in for a user message that left no words.
@@ -131,10 +131,10 @@ def build_query(
     first = {"role": "user", "content": first_text or _NO_WORDS}
     last = {"role": "user", "content": last_text or _NO_WORDS}
     round_rows = list(messages[lo:hi])
-    paired = _paired_calls(messages, cache).get(idx)
-    if paired is not None and round_rows:
+    paired = _paired_calls(messages, cache).get(idx) if has_reused_call_ids(messages) else None
+    if paired is not None and round_rows and round_rows[0].get("role") == "assistant":
         tool, raw_args = paired
-        occurrence_id = "__tameru_occurrence__"
+        occurrence_id = f"__tameru_occurrence_{idx}__"
         assistant = dict(round_rows[0])
         assistant["tool_calls"] = [{"id": occurrence_id, "type": "function", "function": {"name": tool, "arguments": raw_args}}]
         round_rows[0] = assistant
