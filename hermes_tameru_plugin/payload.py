@@ -351,11 +351,20 @@ def _package_test_invocation(args: list[str]) -> bool:
 
 _JOURNAL_VALUE_SHORT_OPTIONS = frozenset("MSUctupgDF")
 _JOURNAL_OPTIONAL_VALUE_SHORT_OPTIONS = frozenset("bn")
+_JOURNAL_VALID_SHORT_OPTIONS = frozenset("hMSUcbkutpgefnroxqmaDNF")
 _JOURNAL_ACTION_OPTIONS = frozenset({
     "--help", "--version", "--fields", "--field", "--disk-usage", "--vacuum-size",
     "--vacuum-files", "--vacuum-time", "--verify", "--sync", "--relinquish-var",
     "--smart-relinquish-var", "--flush", "--rotate", "--header", "--list-boots",
     "--list-catalog", "--list-invocations", "--dump-catalog", "--update-catalog", "--setup-keys",
+})
+_JOURNAL_QUERY_OPTIONS = frozenset({
+    "--system", "--user", "--machine", "--since", "--until", "--cursor", "--after-cursor",
+    "--show-cursor", "--cursor-file", "--boot", "--dmesg", "--unit", "--user-unit",
+    "--identifier", "--priority", "--facility", "--grep", "--case-sensitive", "--pager-end",
+    "--follow", "--lines", "--no-tail", "--reverse", "--utc", "--catalog", "--no-full",
+    "--all", "--quiet", "--no-pager", "--no-hostname", "--merge", "--directory", "--file",
+    "--root", "--image", "--namespace", "--interval", "--verify-key", "--force",
 })
 
 
@@ -379,7 +388,7 @@ def _short_cluster_has_action_option(cluster: str) -> bool:
     index = 0
     while index < len(cluster):
         option = cluster[index]
-        if option in "hN" or option == "F":
+        if option in "hN" or option == "F" or option not in _JOURNAL_VALID_SHORT_OPTIONS:
             return True
         if option in _JOURNAL_VALUE_SHORT_OPTIONS:
             return False
@@ -392,13 +401,18 @@ def _short_cluster_has_action_option(cluster: str) -> bool:
 def _journalctl_log_invocation(args: list[str]) -> bool:
     """Whether journalctl was asked for ordinary log entries, not structured output or a command."""
     for arg in args:
-        if arg == "--output" or arg.startswith("--output="):
-            return False
-        # journalctl accepts unambiguous long-option abbreviations (``--hea`` is ``--header``).
-        # Treating ambiguous or invalid prefixes as actions too is the conservative direction here.
-        action_name = arg.split("=", 1)[0]
-        if len(action_name) > 2 and any(option.startswith(action_name) for option in _JOURNAL_ACTION_OPTIONS):
-            return False
+        if arg.startswith("--"):
+            if arg == "--output" or arg.startswith("--output="):
+                return False
+            # journalctl accepts unambiguous long-option abbreviations (``--hea`` is ``--header``).
+            # Treating ambiguous or invalid prefixes as actions too is the conservative direction here.
+            action_name = arg.split("=", 1)[0]
+            if len(action_name) > 2 and (
+                action_name.startswith("--out")
+                or any(option.startswith(action_name) for option in _JOURNAL_ACTION_OPTIONS)
+                or not any(option.startswith(action_name) for option in _JOURNAL_QUERY_OPTIONS)
+            ):
+                return False
         # Short options can be clustered (``-fo cat`` is ``-f -o cat``), but a letter after a
         # value-taking option is that option's value (``-udocker`` is unit ``docker``).
         if arg.startswith("-") and not arg.startswith("--") and (
