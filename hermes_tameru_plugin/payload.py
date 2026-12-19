@@ -368,6 +368,7 @@ _JOURNAL_QUERY_OPTIONS = frozenset({
     "--file", "--root", "--image", "--image-policy", "--namespace", "--truncate-newline",
     "--output-fields", "--interval", "--verify-key", "--force",
 })
+_JOURNAL_LONG_OPTIONS = _JOURNAL_ACTION_OPTIONS | _JOURNAL_QUERY_OPTIONS | {"--output"}
 
 
 def _short_cluster_has_output_option(cluster: str) -> bool:
@@ -407,13 +408,12 @@ def _journalctl_log_invocation(args: list[str]) -> bool:
             if arg == "--output" or arg.startswith("--output="):
                 return False
             # journalctl accepts unambiguous long-option abbreviations (``--hea`` is ``--header``).
-            # Treating ambiguous or invalid prefixes as actions too is the conservative direction here.
+            # Judge a prefix against the whole inventory: ``--no`` is not a query just because several
+            # query options start with it, and a prefix that can resolve to an action is not a log query.
             action_name = arg.split("=", 1)[0]
-            output_fields = len(action_name) > len("--output") and "--output-fields".startswith(action_name)
-            if len(action_name) > 2 and (
-                (action_name.startswith("--out") and not output_fields)
-                or any(option.startswith(action_name) for option in _JOURNAL_ACTION_OPTIONS)
-                or not any(option.startswith(action_name) for option in _JOURNAL_QUERY_OPTIONS)
+            matches = [option for option in _JOURNAL_LONG_OPTIONS if option.startswith(action_name)]
+            if len(action_name) > 2 and action_name not in _JOURNAL_QUERY_OPTIONS and (
+                len(matches) != 1 or matches[0] not in _JOURNAL_QUERY_OPTIONS
             ):
                 return False
         # Short options can be clustered (``-fo cat`` is ``-f -o cat``), but a letter after a
