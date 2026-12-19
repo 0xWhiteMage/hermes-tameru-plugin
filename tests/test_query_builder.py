@@ -57,6 +57,21 @@ def test_scaffolding_is_never_the_users_words(make_tool_turn, scaffold):
     assert scaffold.strip() not in parts
 
 
+def test_parallel_reused_call_ids_query_the_result_own_invocation():
+    rows = [user(TASK), {"role": "assistant", "content": "", "tool_calls": [
+        {"id": "same", "type": "function", "function": {"name": "terminal", "arguments": json.dumps({"command": "tail app.log"})}},
+        {"id": "same", "type": "function", "function": {"name": "read_file", "arguments": json.dumps({"path": "orders/service.py"})}},
+    ]}]
+    rows += [
+        {"role": "tool", "tool_call_id": "same", "tool_name": "terminal", "content": "log"},
+        {"role": "tool", "tool_call_id": "same", "tool_name": "read_file", "content": "source"},
+        {"role": "assistant", "content": "done"},
+    ]
+    assert build_query(rows, 2)[:2] == ["terminal", "tail app.log"]
+    assert build_query(rows, 3)[:2] == ["read_file", "orders/service.py"]
+    assert build_query(rows, 3, cache={})[:2] == ["read_file", "orders/service.py"]
+
+
 def test_without_the_predicate_the_engine_takes_the_injection(make_tool_turn):
     """The contrast that makes the wrapper necessary."""
     rows, idx = conversation(make_tool_turn, tail=[user(FOLLOW_UP), user(SCAFFOLDING[0])])

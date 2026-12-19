@@ -118,6 +118,7 @@ from .render import (
     for_summary,
 )
 from .supersede import SupersessionIndex, build_index, superseded_by
+from .tool_pairing import lookup_call, pair_tool_results
 from .tameru.content_cache import content_key
 from .tameru.compress_context import (
     InliningGapMarker,
@@ -324,6 +325,7 @@ class _Pass:
     wall_ms: int = 0                            # wall-clock budget of this pass (0 = none)
     started: float = 0.0                        # perf_counter at scope creation
     wall_fired: int = 0                         # demotes the wall cut to header rungs
+    paired_calls: dict[int, tuple[str, Any]] | None = None   # occurrence-aware call of each result row
 
     def wall_left_ms(self) -> float:
         """Milliseconds of the wall budget still open; ``inf`` when the pass has none."""
@@ -954,12 +956,15 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
     def _warm_recent_results(self, messages) -> None:
         """Background: analyse the recent big tool results so a later pass's engine calls hit the content cache."""
         try:
-            calls = tool_calls_by_id(messages or [])
+            rows = messages or []
+            calls = tool_calls_by_id(rows)
+            paired = pair_tool_results(rows, calls)
             self._warm = [fut for fut in self._warm if not fut.done()]
             warmed = 0
-            for msg in reversed(messages or []):
+            for row_index in range(len(rows) - 1, -1, -1):
                 if warmed >= 4:
                     break
+                msg = rows[row_index]
                 if not isinstance(msg, dict) or msg.get("role") != "tool":
                     continue
                 content = msg.get("content")
@@ -971,7 +976,7 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
                     continue
                 if not pl.inner or len(pl.inner) > _TOO_LARGE_CHARS:
                     continue
-                tool, raw_args = calls.get(msg.get("tool_call_id") or "", ("unknown", ""))
+                tool, raw_args = paired.get(row_index, lookup_call(calls, msg.get("tool_call_id")))
                 hint = content_hint(tool, _json_args(raw_args), pl.inner)
                 self._warm.append(self._pool.submit(compress_context, pl.inner, [], **self._engine_options(hint)))
                 warmed += 1
@@ -1566,7 +1571,7 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
             if is_unread_excerpt(msg):
                 return False
             content = msg.get("content", "")
-            tool_name, tool_args = call_id_to_tool.get(msg.get("tool_call_id", ""), ("unknown", ""))
+            tool_name, tool_args = self._paired_call(result, idx, call_id_to_tool)
             excerpt_fits = (
                 msg.get("role") == "tool"
                 and _is_demotable_text(content, min_prune_chars)
@@ -1577,7 +1582,8 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
             self._telemetry.count("error", where="demote_unread")
             return False
         if excerpt_fits:
-            return parent(result, idx, call_id_to_tool, min_prune_chars, *seam_rest, **kw)
+            row_table = self._call_table_for(call_id_to_tool, msg, tool_name, tool_args)
+            return parent(result, idx, row_table, min_prune_chars, *seam_rest, **kw)
         if self._settings.enabled and self._seams.demote:
             return self._demote_tool_result_at(result, idx, call_id_to_tool, min_prune_chars, *seam_rest, **kw)
         return super()._demote_tool_result_at(result, idx, call_id_to_tool, min_prune_chars, *seam_rest, **kw)
@@ -1642,6 +1648,25 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
         from . import plan_pass
         return plan_pass.apply_plan_row(self, result, idx, entry, scope, settings)
 
+    @staticmethod
+    def _call_table_for(call_id_to_tool: dict, msg: dict, tool: str, raw_args: Any) -> dict:
+        """``call_id_to_tool`` corrected for one result row when its id was reused."""
+        call_id = msg.get("tool_call_id")
+        if not isinstance(call_id, str) or not call_id:
+            return call_id_to_tool
+        return {**call_id_to_tool, call_id: (tool, raw_args)}
+
+    def _paired_call(self, result: list[dict], idx: int, call_id_to_tool: dict) -> tuple[str, Any]:
+        """The invocation that produced ``result[idx]``, even when a provider reused its id."""
+        scope = _SCOPE.get()
+        if scope is not None:
+            if scope.paired_calls is None:
+                scope.paired_calls = pair_tool_results(result, call_id_to_tool)
+            return scope.paired_calls.get(idx, lookup_call(call_id_to_tool, result[idx].get("tool_call_id")))
+        return pair_tool_results(result, call_id_to_tool).get(
+            idx, lookup_call(call_id_to_tool, result[idx].get("tool_call_id")),
+        )
+
 
     def _ladder(self, parent, result, idx, call_id_to_tool, min_prune_chars, rest, kw) -> bool:
         settings = self._pass_settings()
@@ -1662,7 +1687,7 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
             scope.age_demote = set()
         elif scope.age_demote is None:
             self._plan_retention(scope, result)
-        tool, raw_args = call_id_to_tool.get(msg.get("tool_call_id") or "", ("unknown", ""))
+        tool, raw_args = self._paired_call(result, idx, call_id_to_tool)
         if not rest and not scope.full and tool in self._exempt:
             # Pass 4 of a proactive prune (``prune_tail``): an instruction or state row, such as a skill the
             # model believes is loaded, is not worth a ghost; only a full compaction may override that guard.
@@ -1682,7 +1707,8 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
                 return self._apply_plan_row(result, idx, entry, scope, settings)
 
         shadow = [dict(msg)]
-        if not parent(shadow, 0, call_id_to_tool, min_prune_chars, *rest, **kw):
+        shadow_table = self._call_table_for(call_id_to_tool, msg, tool, raw_args)
+        if not parent(shadow, 0, shadow_table, min_prune_chars, *rest, **kw):
             return False
         line = shadow[0].get("content")
         args = _json_args(raw_args)
@@ -1804,7 +1830,7 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
                 if (
                     msg.get("role") == "tool" and isinstance(content, str) and len(content) >= floor
                     and self._known_render(msg) is None and not is_persisted_block(content)
-                    and call_id_to_tool.get(msg.get("tool_call_id") or "", ("unknown", ""))[0] not in self._exempt
+                    and self._paired_call(result, j, call_id_to_tool)[0] not in self._exempt
                 ):
                     pending.append(j)
             tail = [0] * (len(pending) + 1)
@@ -2167,6 +2193,7 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
             return out
         try:
             calls: dict[str, tuple[str, Any]] | None = None
+            paired: dict[int, tuple[str, Any]] = {}
             for i in range(tail_start, len(messages)):
                 original = None
                 before, after = messages[i], out[i]
@@ -2180,7 +2207,8 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
                     continue
                 if calls is None:
                     calls = tool_calls_by_id(messages)
-                tool, raw_args = calls.get(before.get("tool_call_id") or "", ("unknown", ""))
+                    paired = pair_tool_results(messages, calls)
+                tool, raw_args = paired.get(i, lookup_call(calls, before.get("tool_call_id")))
                 if self._known_render(before) is not None:
                     new = retarget_rung(content, "header")
                 elif _spill_note(content) and tool not in self._exempt:

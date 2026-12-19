@@ -18,6 +18,7 @@ from typing import Any
 from .hermes_compat import is_compaction_summary, is_synthetic_user_row
 from .tameru.contract_gates import distinctive_query_terms
 from .tameru.transcript import _find_tool_call, task_query, text_of
+from .tool_pairing import pair_tool_results
 
 # A user row ``task_query`` takes for a real one but cleans down to nothing: a run of 200 printable
 # characters is a blob to it. It stands in for a user message that left no words.
@@ -80,6 +81,16 @@ def _round_bounds(messages: list[dict[str, Any]], idx: int) -> tuple[int, int]:
     return lo, min(hi + 1, len(messages))
 
 
+def _paired_calls(messages: list[dict[str, Any]], cache: dict | None) -> dict[int, tuple[str, Any]]:
+    """Occurrence-paired invocations of ``messages``, memoized for one pass when ``cache`` exists."""
+    if cache is None:
+        return pair_tool_results(messages)
+    held = cache.get("paired_calls")
+    if held is None or held[0] is not messages or held[1] != len(messages):
+        held = cache["paired_calls"] = (messages, len(messages), pair_tool_results(messages))
+    return held[2]
+
+
 def build_query(
     messages: list[dict[str, Any]],
     idx: int,
@@ -101,7 +112,9 @@ def build_query(
         raise TypeError(f"max_chars must be a positive int, got {max_chars!r}")
     if cache is not None and not isinstance(cache, dict):
         raise TypeError(f"cache must be a dict, got {type(cache).__name__}")
-    if cache is None or not 0 <= idx < len(messages):
+    if cache is None:
+        cache = {}
+    if not 0 <= idx < len(messages):
         return task_query(
             messages, idx, focus=focus, max_chars=max_chars, skip_user=_is_scaffolding,
         )
@@ -117,8 +130,19 @@ def build_query(
     # so ``task_query`` finds them at once; any other user row in the slice is skipped.
     first = {"role": "user", "content": first_text or _NO_WORDS}
     last = {"role": "user", "content": last_text or _NO_WORDS}
+    round_rows = list(messages[lo:hi])
+    paired = _paired_calls(messages, cache).get(idx)
+    if paired is not None and round_rows:
+        tool, raw_args = paired
+        occurrence_id = "__tameru_occurrence__"
+        assistant = dict(round_rows[0])
+        assistant["tool_calls"] = [{"id": occurrence_id, "type": "function", "function": {"name": tool, "arguments": raw_args}}]
+        round_rows[0] = assistant
+        target = dict(round_rows[idx - lo])
+        target["tool_call_id"] = occurrence_id
+        round_rows[idx - lo] = target
     return task_query(
-        [first, *messages[lo:hi], last], idx - lo + 1, focus=focus, max_chars=max_chars,
+        [first, *round_rows, last], idx - lo + 1, focus=focus, max_chars=max_chars,
         skip_user=lambda m: m is not first and m is not last,
     )
 
