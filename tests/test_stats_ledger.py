@@ -51,6 +51,13 @@ def test_a_corrupt_file_reads_as_empty_and_is_replaced(folder):
     assert ledger.record_cleanup(50) and ledger.summary()["tokens"] == 50
 
 
+def test_a_deeply_nested_corrupt_file_reads_as_empty(folder):
+    depth = 200_000
+    (folder / "stats-ledger.json").write_text("[" * depth + "]" * depth)
+    assert ledger.summary() is None
+    assert "Last 7 days" not in _command("stats", stats_ledger=True)
+
+
 def test_a_stale_lock_does_not_block_forever(folder):
     lock = folder / "stats-ledger.lock"
     lock.write_text("")
