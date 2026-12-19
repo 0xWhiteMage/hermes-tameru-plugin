@@ -99,6 +99,8 @@ def test_reused_call_ids_do_not_turn_another_invocation_result_into_a_write(make
         {"role": "tool", "tool_call_id": "same", "tool_name": "write_file", "content": REFUSED_WRITE},
         {"role": "assistant", "content": "done"},
     ]
+    write_args = json.dumps({"path": "a.py", "content": "y"})
+    assert superseded_by(build_index(rows, {"same": ("write_file", write_args)}), 2) is None
     assert superseded_by(build_index(rows), 2) is None
 
 
