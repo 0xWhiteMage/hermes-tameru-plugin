@@ -68,6 +68,19 @@ def test_a_header_with_no_archived_original_proves_nothing():
     assert engine.activity_snapshot()["items"] == []
 
 
+def test_an_oversized_header_count_does_not_stop_the_rebuild():
+    idx, out, archive_row = _shortened_chat()
+    huge = "9" * 5000
+    forged = dict(
+        out[idx],
+        content=f"[terminal] ran x [tameru:extract kept {huge}/2 lines (1 of 2 chars) ref=1234567890abcdef]",
+        tool_call_id="forged",
+    )
+    engine = _restarted([archive_row])
+    engine._observe_activity([forged, *out])
+    assert len(engine.activity_snapshot()["items"]) == 1
+
+
 def test_the_rebuild_waits_for_the_archive_and_runs_once_it_exists():
     idx, out, archive_row = _shortened_chat()
     engine = make_engine()
