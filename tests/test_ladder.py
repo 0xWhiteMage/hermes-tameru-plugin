@@ -35,6 +35,33 @@ def _one(task: str, name: str, args: dict, content, **engine_kw):
     return make_engine(**engine_kw), chat.finish(), idx
 
 
+@pytest.mark.parametrize("policy_mode", ["legacy", "plan"])
+def test_parallel_reused_call_ids_keep_the_demoted_rows_own_tool_and_command(policy_mode):
+    chat = Chat(TASK_NAMING_THE_TEST)
+    chat.messages.append({"role": "assistant", "content": "", "tool_calls": [
+        {"id": "same", "type": "function", "function": {
+            "name": "terminal", "arguments": json.dumps({"command": "tail -n 450 app.log"}),
+        }},
+        {"id": "same", "type": "function", "function": {
+            "name": "read_file", "arguments": json.dumps({"path": "orders/service.py"}),
+        }},
+    ]})
+    chat.messages.append({
+        "role": "tool", "tool_call_id": "same", "tool_name": "terminal", "content": server_log(),
+    })
+    idx = len(chat.messages) - 1
+    chat.messages.append({
+        "role": "tool", "tool_call_id": "same", "tool_name": "read_file", "content": source_file(),
+    })
+    engine = make_engine(settings=TameruSettings(small_window_threshold_tokens=0, policy_mode=policy_mode))
+    changed, out = demote(engine, chat.finish(), idx)
+    row = out[idx]["content"]
+    assert changed
+    assert row.startswith("[terminal]")
+    assert "tail -n 450 app.log" in row
+    assert "orders/service.py" not in row.splitlines()[0]
+
+
 def test_extract_rung_keeps_the_lines_the_query_names():
     engine, msgs, idx = _one(
         TASK_NAMING_THE_TEST, "terminal", {"command": "pytest -v"}, pytest_failure_with_passes(),
