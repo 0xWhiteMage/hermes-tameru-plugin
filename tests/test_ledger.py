@@ -377,6 +377,17 @@ def test_a_previous_summary_without_a_section_or_with_junk_adds_nothing(trail, p
     assert build_ledger([], None, previous=junk) == ""
 
 
+def test_oversized_counts_in_previous_trail_do_not_crash_seeding():
+    huge = "9" * 5000
+    previous = (
+        HEADING + "\n\nFiles:\n- `a.py`: read x" + huge + "; last read ok\n"
+        + "Commands:\n- `make x` -> exit 0 (x" + huge + ")\n"
+    )
+    out = build_ledger([], None, previous=previous)
+    assert "- `a.py`: read; last read ok" in out
+    assert "- `make x` -> exit 0" in out
+
+
 def test_the_trail_keeps_newest_entries_when_old_ones_crowd_it(trail, payloads):
     summary = ""
     for round_ in range(4):
