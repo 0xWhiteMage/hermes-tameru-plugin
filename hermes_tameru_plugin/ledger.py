@@ -55,6 +55,7 @@ from .hermes_compat import (
 )
 from .payload import meta_line, parse_payload
 from .render import parse_header
+from .text_display import display_text
 from .tameru.agent_formats import is_kubectl_status_line
 from .tameru.compress_context import _is_level_error_line, contains_secret, error_fingerprints
 from .tameru.transcript import text_of
@@ -556,7 +557,7 @@ def _args(raw: Any) -> dict:
 def _label(text: str, *, keep_tail: bool = False) -> str:
     """``text`` as one short backtick-free line; a probable credential becomes ``<redacted>``."""
     original = text
-    text = " ".join(text.split())
+    text = " ".join(display_text(text).split())
     if contains_secret(text) or _INLINE_CREDENTIAL_RE.search(text) or _explicit_password_tool(original):
         return _REDACTED
     text = text.replace("`", "'")
