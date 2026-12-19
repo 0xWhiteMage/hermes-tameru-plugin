@@ -288,6 +288,17 @@ def test_labels_are_one_short_line_without_backticks(trail, payloads):
     assert shown.startswith("…") and shown.endswith("dir/file.py") and len(shown) == 120
 
 
+def test_labels_show_hidden_unicode_instead_of_carrying_it(trail, payloads):
+    command = "echo safe\x1b[2K\u200brm -rf /"
+    path = "src/safe\x07\u200bfile.py"
+    text = trail(
+        ("terminal", {"command": command}, run("")),
+        ("read_file", {"path": path}, payloads.read_file("x")),
+    )
+    assert "\x1b" not in text and "\x07" not in text and "\u200b" not in text
+    assert "⟦U+001B⟧" in text and "⟦U+0007⟧" in text and "⟦U+200B⟧" in text
+
+
 # ---- the cap -----------------------------------------------------------------------------------
 def many(count: int, kind: str, payloads):
     if kind == "file":
