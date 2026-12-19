@@ -38,7 +38,7 @@ published tags and are never relabelled or moved.
   checks out and the saved replay baselines were recorded on (`tests/test_hermes_pin.py` checks
   it). Bump it deliberately, together with the baselines and `tests/test_seam_contract.py` when a
   host seam moved.
-- The nightly `hermes-main-nightly` leg runs the same suite against host `main` as an early warning
+- The `hermes-main-current` leg runs the same suite against host `main` as an early warning
   that a seam moved; it is advisory and never blocks a merge.
 - The catalogue entry currently lists Linux only; Windows and macOS installs use the directory-copy
   or pip routes in the README.
@@ -57,9 +57,9 @@ Versions are pinned so a new upstream release cannot turn a green tree red; bump
 | Tool | Pinned version | Where | Rationale |
 |---|---|---|---|
 | ruff | `==0.15.10` | `lint` leg | Newer ruff releases add rules that change results. The rule set is also explicit in `pyproject.toml` (`E4`, `E7`, `E9`, `F`). |
-| uv | `==0.13.13` | `real-hermes`, `hermes-main-nightly` legs | Resolves the host's dependency set deterministically (see Pillow below). |
+| uv | `==0.13.13` | `real-hermes`, `hermes-main-current` legs | Resolves the host's dependency set deterministically (see Pillow below). |
 | build | `==1.6.1` | `build` leg | Reproducible wheel/sdist builds. |
-| Pillow | `==13.0.0` (uv `--override`) | `real-hermes`, `hermes-main-nightly` legs | Hermes pins Pillow exactly while its browser-harness dependency pins a different version, which pip cannot resolve; the override installs the version Hermes itself pins. |
+| Pillow | `==13.0.0` (uv `--override`) | `real-hermes`, `hermes-main-current` legs | Hermes pins Pillow exactly while its browser-harness dependency pins a different version, which pip cannot resolve; the override installs the version Hermes itself pins. |
 | jsdom / react / react-dom | `@29.1.1` / `@19.3.0` / `@19.3.0` | `desktop-panel` leg | Exact versions the Desktop panel tests were written against, installed next to the job via `TAMERU_UI_TEST_DEPS`. |
 | GitHub Actions | pinned by commit SHA | `ci.yml` | `actions/checkout`, `actions/setup-python` resolve to fixed revisions. |
 | dev extras | `pytest>=7`, `ruff>=0.5`, `pyyaml>=6`, `setuptools>=61`, `hypothesis>=6` | `pyproject.toml` `[dev]` | Floors, not locks: these install the host's test surface, not the runtime (the plugin has zero runtime dependencies). The CI lint pin above is the enforced ruff version. |

@@ -150,7 +150,7 @@ plugin's own line and is bumped at release. The rest of the manifest is hand-wri
 |---|---|
 | `unit` | Stub-mode suite (`-m "not perf"`) on Python 3.11, 3.12, 3.13, 3.14 (full history is fetched: the rollback-script tests check out a release tag) |
 | `real-hermes` | Full suite against Hermes at the pinned SHA, Python 3.14, installed through `uv` with a Pillow override, `HERMES_REPO_ROOT` set (required) |
-| `hermes-main-nightly` | Same against Hermes `main`, nightly and on dispatch; allowed to fail (early warning that a private seam or the `stock` baseline moved) |
+| `hermes-main-current` | Same against Hermes `main` on pull requests, nightly and on dispatch; allowed to fail (early warning that a private seam or the `stock` baseline moved) |
 | `lint` | `ruff check .` and `compileall` of the plugin |
 | `vendored` | The vendored engine equals the engine repository at the commit `VENDORED_FROM` records |
 | `desktop-panel` | The Desktop panel's jsdom tests |

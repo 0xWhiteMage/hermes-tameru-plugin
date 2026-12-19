@@ -27,7 +27,8 @@
 # (agent/context_compressor.py). A few small helpers are copied verbatim (``_is_summary_stub``,
 # ``_lean_recovery_stub``, ``_tc_get``, ``_json_dict``, ``_tool_calls_by_id``, ``_skill_view_call_sites``,
 # ``_collect_protected_skill_names``, ``_dedupe_tool_results``, ``_prune_boundary``, ``_tail_soft_ceiling``,
-# the image-stripping helpers, ``_pending_tool_round``); every other body is a simplified
+# ``_is_demotable_text``, ``_is_protected_skill_row``, the image-stripping helpers, ``_pending_tool_round``);
+# pinned/current variants are kept where Hermes main moved; every other body is a simplified
 # re-implementation, not a copy.
 """Stub of ``agent.context_compressor`` (tests only; used when real Hermes is absent).
 
@@ -86,6 +87,17 @@ def _is_summary_stub(content: str) -> bool:
 
 
 def _lean_recovery_stub(tool_name: str, content_len: int, session_id: str) -> str:
+    """One-line replacement for a demoted tail tool result."""
+    # Search defaults to user/assistant rows, so demoted tool output needs an explicit tool filter.
+    hint = (f" Recover with session_search(query=..., session_id='{session_id}', role_filter='tool', detail='full')"
+            if session_id else "")
+    return (
+        f"[{tool_name or 'tool'} output demoted at compaction — {content_len:,} "
+        f"chars preserved in session history.{hint}]"
+    )
+
+
+def _lean_recovery_stub_pinned(tool_name: str, content_len: int, session_id: str) -> str:
     """One-line replacement for a demoted tail tool result."""
     hint = f" Recover with session_search(query=..., session_id='{session_id}')" if session_id else ""
     return (
@@ -194,6 +206,24 @@ def _estimate_msg_budget_tokens(msg: dict, charge_stale_thinking: bool = True) -
 
 def _pending_tool_round(messages: list[dict[str, Any]]) -> range:
     """Indices of the tool results the transcript ends with — a round the model has not answered yet; empty when
+    the round already has an assistant answer.
+
+    The model answers a tool result by emitting the NEXT assistant message, so rows that landed after the round
+    without being one do not settle it: a /steer (delivered after the newest tool result, and two can land in one
+    iteration), a background-process notice delivered as a user row, a prompt queued behind the turn. Those rows
+    are walked over, and the round is reported pending while no assistant row follows it (#137105)."""
+    end = len(messages)
+    # Walk back over the rows appended after the round that are not the model's answer to it.
+    while end and messages[end - 1].get("role") not in ("assistant", "tool"):
+        end -= 1
+    start = end
+    while start > 0 and messages[start - 1].get("role") == "tool":
+        start -= 1
+    return range(start, end)
+
+
+def _pending_tool_round_pinned(messages: list[dict[str, Any]]) -> range:
+    """Indices of the tool results the transcript ends with — a round the model has not answered yet; empty when
     the transcript ends in any other row. /steer rows after the round do not answer it: a steer is delivered
     after the newest tool result before the next API call, and two can land in one iteration (one when the tool
     batch ends, one before the request), so every contiguous trailing steer row is skipped."""
@@ -247,6 +277,20 @@ def _summarize_tool_result(tool_name: str, tool_args: Any, tool_content: str) ->
     brief = str(tool_args or "").replace("\n", " ")
     brief = brief if len(brief) <= 80 else brief[:77] + "..."
     return f"[{tool_name}] {brief} ({len(tool_content):,} chars)"
+
+
+def _is_demotable_text(content: Any, min_prune_chars: int) -> bool:
+    """A string tool body the prune may still shorten: not empty, not already a placeholder or stub."""
+    return (
+        isinstance(content, str) and len(content) > min_prune_chars and content != _PRUNED_TOOL_PLACEHOLDER
+        and not content.startswith(("[Duplicate tool output", "[screenshot removed")) and not _is_summary_stub(content)
+    )
+
+
+def _is_protected_skill_row(tool_name: str, tool_args: str, protected_skills: Optional[set[str]]) -> bool:
+    """A skill_view result whose skill (lower-cased) is in ``protected_skills``; None protects nothing."""
+    skill = _json_dict(tool_args).get("name", "") if protected_skills and tool_name == "skill_view" else ""
+    return isinstance(skill, str) and bool(skill) and skill.lower() in protected_skills
 
 
 class ContextCompressor(ContextEngine):
@@ -399,6 +443,31 @@ class ContextCompressor(ContextEngine):
 
     @staticmethod
     def _demote_tool_result_at(
+        result: list[dict[str, Any]], idx: int, call_id_to_tool: dict[str, tuple[str, str]],
+        min_prune_chars: int, protected_skills: Optional[set[str]] = None,
+    ) -> bool:
+        """Replace the tool result at ``idx`` with a 1-line summary; True if modified.
+        ``protected_skills`` (lower-cased) spares matching skill_view bodies; None (pressure pass) overrides the guard."""
+        msg = result[idx]
+        if msg.get("role") != "tool":
+            return False
+        content = msg.get("content", "")
+        if isinstance(content, list) or (isinstance(content, dict) and content.get("_multimodal")):
+            # Shared strip policy with pass 3.5 (also drops the stale api_content sidecar).
+            new_msg = _strip_images_from_tool_msg(msg)
+            if new_msg is not None:
+                result[idx] = new_msg
+            return new_msg is not None
+        if not _is_demotable_text(content, min_prune_chars):
+            return False
+        tool_name, tool_args = call_id_to_tool.get(msg.get("tool_call_id", ""), ("unknown", ""))
+        if _is_protected_skill_row(tool_name, tool_args, protected_skills):
+            return False
+        result[idx] = {**msg, "content": _summarize_tool_result(tool_name, tool_args, content)}
+        return True
+
+    @staticmethod
+    def _demote_tool_result_at_pinned(
         result: list[dict[str, Any]], idx: int, call_id_to_tool: dict[str, tuple[str, str]],
         min_prune_chars: int, protected_skills: Optional[set[str]] = None,
     ) -> bool:

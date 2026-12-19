@@ -24,7 +24,7 @@ import textwrap
 import types
 
 import pytest
-from conftest import REAL_HERMES, STUB_ROOT
+from conftest import REAL_HERMES, HERMES_REPO_ROOT, STUB_ROOT
 
 
 # ---- module access -------------------------------------------------------------------------
@@ -55,23 +55,40 @@ def real_mods():
     )
 
 
+def _real_tail_module():
+    """``agent.context_compressor_tail`` of the REAL host revision only — never an ambient copy.
+
+    Hermes moved the lean-tail helpers into that module on some generations and folded them back
+    into ``context_compressor`` on others. Resolving it through ``sys.path`` can fall through to a
+    different Hermes installation (the pinned checkout is importable in the venv), misclassifying
+    the host generation, so the file is located and loaded strictly under ``HERMES_REPO_ROOT``.
+    """
+    if HERMES_REPO_ROOT is None:
+        return None
+    tail_file = HERMES_REPO_ROOT / "agent" / "context_compressor_tail.py"
+    if not tail_file.is_file():
+        return None
+    spec = importlib.util.spec_from_file_location("agent.context_compressor_tail", tail_file)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
 def _real_attr(real_mods, name):
     """``name`` from Hermes' context_compressor, else from agent.context_compressor_tail (current main moved the lean-tail helpers there)."""
     if hasattr(real_mods.cc, name):
         return getattr(real_mods.cc, name)
-    try:
-        tail = importlib.import_module("agent.context_compressor_tail")
-    except ImportError:
+    tail = _real_tail_module()
+    if tail is None or not hasattr(tail, name):
         return getattr(real_mods.cc, name)
     return getattr(tail, name)
 
 
 def _real_has_demoted_stub() -> bool:
     """True on Hermes versions whose ``_is_summary_stub`` also accepts lean demotion stubs."""
-    try:
-        return hasattr(importlib.import_module("agent.context_compressor_tail"), "is_demoted_stub")
-    except ImportError:
-        return False
+    tail = _real_tail_module()
+    return tail is not None and hasattr(tail, "is_demoted_stub")
 
 
 def _summary_stub_copy_name(real_mods) -> str:
@@ -82,6 +99,21 @@ def _summary_stub_copy_name(real_mods) -> str:
     if " chars result)" in inspect.getsource(real):
         return "_is_summary_stub_archive"
     return "_is_summary_stub_main"
+
+
+def _verbatim_copy_name(name: str, real_mods) -> str:
+    """The stub copy matching the host generation being exercised (pinned release or current main)."""
+    if name == "_is_summary_stub":
+        return _summary_stub_copy_name(real_mods)
+    real = inspect.getsource(_real_attr(real_mods, name)) if name not in _VERBATIM_METHODS else inspect.getsource(
+        getattr(real_mods.cc.ContextCompressor, name))
+    if name == "_lean_recovery_stub":
+        return "_lean_recovery_stub" if "role_filter='tool'" in real else "_lean_recovery_stub_pinned"
+    if name == "_pending_tool_round":
+        return "_pending_tool_round_pinned" if "display_kind" in real else "_pending_tool_round"
+    if name == "_demote_tool_result_at":
+        return "_demote_tool_result_at" if "_is_demotable_text" in real else "_demote_tool_result_at_pinned"
+    return name
 
 
 def _reaches(func, target: str) -> bool:
@@ -459,11 +491,11 @@ def _normalized_ast(func) -> str:
 @pytest.mark.parametrize("name", _VERBATIM_FUNCTIONS + _VERBATIM_METHODS)
 def test_parity_helpers_are_verbatim_copies(name, real_mods, stub_mods):
     """The helpers THIRD_PARTY_NOTICES calls verbatim copies are still the same code (docstrings aside)."""
+    stub_name = _verbatim_copy_name(name, real_mods)
     if name in _VERBATIM_METHODS:
-        stub_obj = getattr(stub_mods.cc.ContextCompressor, name)
+        stub_obj = getattr(stub_mods.cc.ContextCompressor, stub_name)
         real_obj = getattr(real_mods.cc.ContextCompressor, name)
     else:
-        stub_name = _summary_stub_copy_name(real_mods) if name == "_is_summary_stub" else name
         stub_obj = getattr(stub_mods.cc, stub_name)
         real_obj = _real_attr(real_mods, name)
 
