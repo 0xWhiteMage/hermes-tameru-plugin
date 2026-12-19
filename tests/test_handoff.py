@@ -12,6 +12,7 @@ from engine_support import pytest_failure_with_passes
 from test_info_commands import _cmd, _live
 
 from hermes_tameru_plugin.activity import SURFACE_REFUSAL, SessionRegistry
+import hermes_tameru_plugin.handoff as handoff_module
 from hermes_tameru_plugin.handoff import HandoffOptions, choose_tail, export_handoff, is_compaction_summary, pairing_open_ends, render_handoff
 
 SCHEMA = """
@@ -93,6 +94,38 @@ def test_deeply_nested_message_json_does_not_stop_the_export(tmp_path):
     conn = sqlite3.connect(db)
     conn.execute("UPDATE messages SET tool_calls = ? WHERE id = 2", (deep,))
     conn.execute("UPDATE messages SET content = ? WHERE id = 3", ("\x00json:" + deep,))
+    conn.commit()
+    conn.close()
+
+    result = export_handoff(db, "old-session", tmp_path / "exports", now=1_700_000_000)
+    assert result.handoff_path.is_file() and result.digest_path.is_file()
+
+
+def test_deep_json_that_parses_but_cannot_be_encoded_is_opaque(tmp_path, monkeypatch):
+    db = make_db(tmp_path / "state.db")
+    nested = []
+    cursor = nested
+    for _ in range(1_000):
+        inner = []
+        cursor.append(inner)
+        cursor = inner
+    real_loads = json.loads
+    real_dumps = json.dumps
+
+    def loads(value, *args, **kwargs):
+        if isinstance(value, str) and value.startswith("["):
+            return nested
+        return real_loads(value, *args, **kwargs)
+
+    def dumps(value, *args, **kwargs):
+        if value is nested:
+            raise RecursionError("encoding depth exceeded")
+        return real_dumps(value, *args, **kwargs)
+
+    monkeypatch.setattr(handoff_module, "json", SimpleNamespace(loads=loads, dumps=dumps))
+    conn = sqlite3.connect(db)
+    conn.execute("UPDATE messages SET tool_calls = ? WHERE id = 2", ("[]",))
+    conn.execute("UPDATE messages SET content = ? WHERE id = 3", ("\x00json:[]",))
     conn.commit()
     conn.close()
 
