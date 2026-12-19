@@ -7,6 +7,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **Hidden Unicode in Artifact Trail labels is shown instead of carried invisibly.** Terminal controls, format characters and default-ignorable characters in command or path labels used to reach later summaries unchanged, where a control sequence or zero-width text could make the recorded action read differently from what really ran. The same visible `⟦U+XXXX⟧` rendering used by original views now applies to those labels; the stored original is untouched.
 - **Container objects named `logs` no longer masquerade as log output.** `kubectl get pods logs`, `kubectl describe pod logs` and `docker inspect logs` used to receive the log content hint merely because the object name appeared in the first arguments, so tables, descriptions or JSON could be routed through log compression. Only real `logs` subcommands (including the usual global-option, `container` and Compose spellings) receive the hint; unknown global options fail closed to generic detection.
 - **Deeply nested message JSON no longer stops a disaster handoff export.** A damaged `tool_calls` or embedded JSON content field beyond the interpreter's recursion limit is carried as opaque text, matching every other malformed message field.
 - **A deeply nested corrupt stats ledger no longer crashes `/tameru stats`.** JSON nesting beyond the interpreter's recursion limit is treated as an empty ledger, matching every other unreadable ledger file.
