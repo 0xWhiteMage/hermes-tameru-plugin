@@ -42,11 +42,13 @@ def pair_tool_results(
     """``(tool, raw args)`` for each tool-result row index, paired by invocation occurrence.
 
     Providers may reuse one id for every call in a parallel batch, so a mapping keyed by id cannot
-    represent the transcript. Results consume invocations in order; a result's own tool name breaks
-    the tie first because an invalid call's error row can be written before earlier valid calls finish.
+    represent the transcript. Results consume occurrences of one assistant turn in order; a result's
+    own tool name breaks the tie first because an invalid call's error row can be written before
+    earlier valid calls finish. An unanswered id repeated by a later assistant turn is treated as an
+    abandoned intent plus a retry, so the retry owns the next result.
     """
-    calls: dict[str, list[tuple[str, Any]]] = {}
-    answered: dict[str, set[int]] = {}
+    calls: dict[str, list[tuple[str, Any, int]]] = {}
+    open_calls: dict[str, list[int]] = {}
     paired: dict[int, tuple[str, Any]] = {}
     for row_index, msg in enumerate(messages):
         if not isinstance(msg, dict):
@@ -56,22 +58,25 @@ def pair_tool_results(
                 fn = _tc_get(tc, "function", {})
                 key = call_key(_tc_get(tc, "call_id")) or call_key(_tc_get(tc, "id"))
                 if key:
-                    calls.setdefault(key, []).append((_tc_get(fn, "name", "unknown"), _tc_get(fn, "arguments")))
+                    entries = calls.setdefault(key, [])
+                    open_indexes = open_calls.setdefault(key, [])
+                    if open_indexes and entries[open_indexes[0]][2] != row_index:
+                        open_indexes.clear()
+                    open_indexes.append(len(entries))
+                    entries.append((_tc_get(fn, "name", "unknown"), _tc_get(fn, "arguments"), row_index))
         elif msg.get("role") == "tool" and msg.get("tool_call_id"):
             key = call_key(msg["tool_call_id"])
             entries = calls.get(key, [])
-            used = answered.setdefault(key, set())
-            open_indexes = [index for index in range(len(entries)) if index not in used]
+            open_indexes = open_calls.get(key, [])
             result_tool = msg.get("tool_name") or msg.get("name")
-            index = next(
-                (i for i in open_indexes if result_tool and entries[i][0] == result_tool),
-                open_indexes[0] if open_indexes else None,
+            position = next(
+                (pos for pos, i in enumerate(open_indexes) if result_tool and entries[i][0] == result_tool),
+                0 if open_indexes else None,
             )
-            if index is not None:
-                paired[row_index] = entries[index]
-                used.add(index)
+            if position is not None:
+                paired[row_index] = entries[open_indexes.pop(position)][:2]
             elif entries:
-                paired[row_index] = entries[-1]
+                paired[row_index] = entries[-1][:2]
             elif fallback is not None:
                 tool, raw_args = lookup_call(fallback, msg["tool_call_id"])
                 if tool:
