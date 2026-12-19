@@ -38,13 +38,14 @@ from .hermes_compat import (
     PERSISTED_OUTPUT_TAG,
     PRUNED_PLACEHOLDER,
     SKILL_PRUNED_MARKER_PREFIX,
+    _tc_get,
     is_summary_stub,
     refused_summary,
     result_failure_suffix,
     tool_calls_by_id,
 )
 from .tameru.transcript import text_of
-from .tool_pairing import has_reused_call_ids, lookup_call, pair_tool_results
+from .tool_pairing import call_key, has_reused_call_ids, lookup_call, pair_tool_results
 
 STALE_AFTER_WRITE = "stale-after-write"
 RE_READ = "re-read"
@@ -388,6 +389,21 @@ def build_index(
             f"call_id_to_tool must be a dict, got {type(call_id_to_tool).__name__}"
         )
     table = tool_calls_by_id(messages) if call_id_to_tool is None else call_id_to_tool
+    if table:
+        # Responses rows can expose ``id=fc_…`` plus ``call_id=call_…`` (or a composite
+        # ``call_…|fc_…``) while the result names only the canonical call id. Keep every
+        # canonical spelling in the lookup; occurrence pairing below still owns reused ids.
+        table = dict(table)
+        for msg in messages:
+            if msg.get("role") != "assistant":
+                continue
+            for tc in msg.get("tool_calls") or []:
+                fn = _tc_get(tc, "function", {})
+                call = (_tc_get(fn, "name", "unknown"), _tc_get(fn, "arguments"))
+                for raw in (_tc_get(tc, "id"), _tc_get(tc, "call_id")):
+                    key = call_key(raw)
+                    if key:
+                        table.setdefault(key, call)
     paired = pair_tool_results(messages, table) if has_reused_call_ids(messages) else None
     index = SupersessionIndex(pending=_pending_round(messages))
     epoch = 0   # earlier terminal calls that may have changed the working directory
