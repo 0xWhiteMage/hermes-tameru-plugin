@@ -8,6 +8,7 @@ from fixtures import hermes_payloads as hp
 
 from hermes_tameru_plugin.config import TameruSettings
 from hermes_tameru_plugin.engine import ENGINE_VERSION
+from hermes_tameru_plugin.ledger import HEADING
 from hermes_tameru_plugin.recovery import (
     EXPAND_SCHEMA, EXPAND_TOOL_NAME, READ_ORIGINAL_SCHEMA, READ_ORIGINAL_TOOL_NAME,
 )
@@ -180,6 +181,17 @@ def test_the_artifact_trail_joins_the_summary_when_the_ledger_is_on():
     assert "User asked:" not in summary and summary.count("## Artifact Trail") == 1
     again = engine._augment_summary_lean(summary, _turns())
     assert again.count("## Artifact Trail") == 1 and len(again) <= len(summary) + 50
+
+
+def test_a_corrupt_oversized_prior_count_does_not_drop_the_new_trail():
+    engine = make_engine(TameruSettings(ledger=True))
+    engine.tail_mode = "lean"
+    huge = "9" * 5000
+    engine._previous_summary = (
+        "## Goal\nfix it\n\n" + HEADING + "\nFiles:\n- `old.py`: read x" + huge + "; last read ok\n"
+    )
+    summary = engine._augment_summary_lean("## Goal\nfix it", _turns())
+    assert "orders/service.py" in summary and "pytest -q" in summary
 
 
 def test_the_ledger_is_on_by_default_and_off_when_disabled():

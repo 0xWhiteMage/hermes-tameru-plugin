@@ -620,14 +620,19 @@ def _seed(
     text = section.group(0)
     for m in _FILE_LINE_RE.finditer(text):
         for op, count in _OP_RE.findall(m["ops"]):
-            _note_file(files, clock, m["path"], op, m["result"], int(count or 1))
+            _note_file(files, clock, m["path"], op, m["result"], _seed_count(count))
         files[m["path"]].last_op = m["op"]
         files[m["path"]].changed = bool(m["changed"])
     for m in _COMMAND_LINE_RE.finditer(text):
-        _note_command(commands, clock, m["command"], m["result"], int(m["runs"] or 1))
+        _note_command(commands, clock, m["command"], m["result"], _seed_count(m["runs"]))
     marker = max(text.find(f"\n{title}\n") for title in (ERRORS_TITLE, _LEGACY_ERRORS_TITLE))
     for m in _ERROR_LINE_RE.finditer(text[marker + 1:] if marker >= 0 else ""):
         _note_errors(errors, clock, m["line"], kube=kube, kube_pods=kube_pods)
+
+
+def _seed_count(digits: str | None) -> int:
+    """A persisted operation count, or one when absent or implausibly wide to be real."""
+    return int(digits) if digits and len(digits) <= 18 else 1
 
 
 # ---- rendering -------------------------------------------------------------------------------
