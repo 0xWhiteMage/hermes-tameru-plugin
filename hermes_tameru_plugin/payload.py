@@ -392,17 +392,17 @@ def _git_subcommand(args: list[str]) -> str:
     return ""
 
 
-_CONTAINER_VALUE_OPTIONS = frozenset({
+_DOCKER_VALUE_OPTIONS = frozenset({
     "-c", "-H", "-l", "--host", "--config", "--context", "--log-level",
     "--tlscacert", "--tlscert", "--tlskey",
-    "-n", "--namespace", "--kubeconfig", "--server", "--user", "--cluster", "--token",
+})
+_DOCKER_BOOLEAN_OPTIONS = frozenset({"-D", "--debug", "--tls", "--tlsverify"})
+_KUBE_VALUE_OPTIONS = frozenset({
+    "-n", "--namespace", "--kubeconfig", "--context", "--server", "--user", "--cluster", "--token",
     "--as", "--as-group", "--certificate-authority", "--client-certificate", "--client-key",
     "--proxy-url",
 })
-_CONTAINER_BOOLEAN_OPTIONS = frozenset({
-    "-D", "--debug", "--tls", "--tlsverify",
-    "--insecure-skip-tls-verify", "--disable-compression",
-})
+_KUBE_BOOLEAN_OPTIONS = frozenset({"--insecure-skip-tls-verify", "--disable-compression"})
 _COMPOSE_VALUE_OPTIONS = frozenset({
     "-f", "-p", "--file", "--project-name", "--profile", "--env-file", "--project-directory",
     "--parallel", "--ansi", "--progress",
@@ -448,7 +448,10 @@ def _container_logs_invocation(program: str, args: list[str]) -> bool:
     """
     if program == "docker-compose":
         return _compose_logs_invocation(args)
-    command = _first_command(args, _CONTAINER_VALUE_OPTIONS, _CONTAINER_BOOLEAN_OPTIONS)
+    if program in ("kubectl", "oc"):
+        command = _first_command(args, _KUBE_VALUE_OPTIONS, _KUBE_BOOLEAN_OPTIONS)
+    else:
+        command = _first_command(args, _DOCKER_VALUE_OPTIONS, _DOCKER_BOOLEAN_OPTIONS)
     if command is None:
         return False
     word, index = command
