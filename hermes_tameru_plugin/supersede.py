@@ -38,12 +38,14 @@ from .hermes_compat import (
     PERSISTED_OUTPUT_TAG,
     PRUNED_PLACEHOLDER,
     SKILL_PRUNED_MARKER_PREFIX,
+    _tc_get,
     is_summary_stub,
     refused_summary,
     result_failure_suffix,
     tool_calls_by_id,
 )
 from .tameru.transcript import text_of
+from .tool_pairing import call_key, has_reused_call_ids, lookup_call, pair_tool_results
 
 STALE_AFTER_WRITE = "stale-after-write"
 RE_READ = "re-read"
@@ -344,16 +346,6 @@ def _pending_round(messages: list[dict]) -> range:
     return range(start, end)
 
 
-def _lookup(table: dict[str, tuple[str, Any]], call_id: Any) -> tuple[str, Any]:
-    """``(tool, raw args)`` of the call a result answers; an id may be ``call_id|item_id``."""
-    if isinstance(call_id, str):
-        for key in (call_id, *call_id.split("|")):
-            found = table.get(key.strip()) if key.strip() else None
-            if found is not None and isinstance(found[0], str):
-                return found
-    return "", None
-
-
 def _make_call(idx: int, tool: str, args: dict, content: Any, epoch: int = 0) -> ToolCall:
     call = ToolCall(idx, tool, content)
     if tool in _WRITERS:
@@ -397,12 +389,30 @@ def build_index(
             f"call_id_to_tool must be a dict, got {type(call_id_to_tool).__name__}"
         )
     table = tool_calls_by_id(messages) if call_id_to_tool is None else call_id_to_tool
+    if table:
+        # Responses rows can expose ``id=fc_…`` plus ``call_id=call_…`` (or a composite
+        # ``call_…|fc_…``) while the result names only the canonical call id. Keep every
+        # canonical spelling in the lookup; occurrence pairing below still owns reused ids.
+        table = dict(table)
+        for msg in messages:
+            if msg.get("role") != "assistant":
+                continue
+            for tc in msg.get("tool_calls") or []:
+                fn = _tc_get(tc, "function", {})
+                call = (_tc_get(fn, "name", "unknown"), _tc_get(fn, "arguments"))
+                for raw in (_tc_get(tc, "id"), _tc_get(tc, "call_id")):
+                    key = call_key(raw)
+                    if key:
+                        table.setdefault(key, call)
+    paired = pair_tool_results(messages, table) if has_reused_call_ids(messages) else None
     index = SupersessionIndex(pending=_pending_round(messages))
     epoch = 0   # earlier terminal calls that may have changed the working directory
     for idx, msg in enumerate(messages):
         if _get(msg, "role") != "tool":
             continue
-        tool, raw_args = _lookup(table, msg.get("tool_call_id"))
+        tool, raw_args = (
+            paired.get(idx, ("", None)) if paired is not None else lookup_call(table, msg.get("tool_call_id"))
+        )
         args = _args_dict(raw_args) if tool in _TRACKED else None
         if args is None:
             epoch += tool == "terminal"   # unreadable arguments: assume the worst

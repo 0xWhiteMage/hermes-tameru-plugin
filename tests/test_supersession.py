@@ -85,6 +85,48 @@ def test_a_failed_write_does_not_supersede(transcript):
     assert t.why(0) is None
 
 
+def test_reused_call_ids_do_not_turn_another_invocation_result_into_a_write(make_tool_turn):
+    first_assistant, first_result = make_tool_turn("read_file", {"path": "a.py"}, read())
+    parallel = {"role": "assistant", "content": "", "tool_calls": [
+        {"id": "same", "type": "function", "function": {"name": "browser_snapshot", "arguments": json.dumps({})}},
+        {"id": "same", "type": "function", "function": {
+            "name": "write_file", "arguments": json.dumps({"path": "a.py", "content": "y"}),
+        }},
+    ]}
+    rows = [
+        {"role": "user", "content": "fix the bug"}, first_assistant, first_result, parallel,
+        {"role": "tool", "tool_call_id": "same", "tool_name": "browser_snapshot", "content": "- page"},
+        {"role": "tool", "tool_call_id": "same", "tool_name": "write_file", "content": REFUSED_WRITE},
+        {"role": "assistant", "content": "done"},
+    ]
+    write_args = json.dumps({"path": "a.py", "content": "y"})
+    assert superseded_by(build_index(rows, {"same": ("write_file", write_args)}), 2) is None
+    assert superseded_by(build_index(rows), 2) is None
+
+
+def test_a_unique_responses_composite_id_still_indexes_the_write(make_tool_turn):
+    read_assistant, read_result = make_tool_turn("read_file", {"path": "a.py"}, read())
+    write_args = json.dumps({"path": "a.py", "content": "y"})
+    write_assistant = {"role": "assistant", "content": "", "tool_calls": [{
+        "id": "fc_write", "call_id": "call_write", "type": "function",
+        "function": {"name": "write_file", "arguments": write_args},
+    }]}
+    write_result = {
+        "role": "tool", "tool_call_id": "call_write", "tool_name": "write_file", "content": WROTE,
+    }
+    rows = [
+        {"role": "user", "content": "fix the bug"}, read_assistant, read_result,
+        write_assistant, write_result, {"role": "assistant", "content": "done"},
+    ]
+    table = {
+        call["id"]: (call["function"]["name"], call["function"]["arguments"])
+        for msg in rows
+        for call in msg.get("tool_calls") or []
+    }
+    assert superseded_by(build_index(rows), 2) == (4, "stale-after-write")
+    assert superseded_by(build_index(rows, table), 2) == (4, "stale-after-write")
+
+
 def test_a_patch_that_changed_nothing_does_not_supersede(transcript):
     noop = json.dumps({"success": True, "no_change": True, "note": "already applied"})
     t = transcript(
