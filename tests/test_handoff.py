@@ -87,6 +87,19 @@ def test_export_never_overwrites_an_existing_export(tmp_path):
         export_handoff(db, "old-session", tmp_path / "exports", now=1_700_000_000)
 
 
+def test_deeply_nested_message_json_does_not_stop_the_export(tmp_path):
+    db = make_db(tmp_path / "state.db")
+    deep = "[" * 100_000 + "]" * 100_000
+    conn = sqlite3.connect(db)
+    conn.execute("UPDATE messages SET tool_calls = ? WHERE id = 2", (deep,))
+    conn.execute("UPDATE messages SET content = ? WHERE id = 3", ("\x00json:" + deep,))
+    conn.commit()
+    conn.close()
+
+    result = export_handoff(db, "old-session", tmp_path / "exports", now=1_700_000_000)
+    assert result.handoff_path.is_file() and result.digest_path.is_file()
+
+
 def test_missing_session_is_a_clean_error(tmp_path):
     db = make_db(tmp_path / "state.db")
     with pytest.raises(KeyError, match="session not found"):
