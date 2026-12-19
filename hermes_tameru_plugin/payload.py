@@ -67,7 +67,7 @@ def _meta_fields(content: str) -> dict:
         return {}
     try:
         parsed = json.loads(text)
-    except (json.JSONDecodeError, RecursionError):
+    except (ValueError, RecursionError):
         return {}
     if not isinstance(parsed, dict):
         return {}
@@ -81,7 +81,7 @@ def _search_matches_payload(content: str) -> HermesPayload | None:
         return None
     try:
         parsed = json.loads(text)
-    except (json.JSONDecodeError, RecursionError):
+    except (ValueError, RecursionError):
         return None
     if not isinstance(parsed, dict):
         return None
@@ -392,6 +392,81 @@ def _git_subcommand(args: list[str]) -> str:
     return ""
 
 
+_DOCKER_VALUE_OPTIONS = frozenset({
+    "-c", "-H", "-l", "--host", "--config", "--context", "--log-level",
+    "--tlscacert", "--tlscert", "--tlskey",
+})
+_DOCKER_BOOLEAN_OPTIONS = frozenset({"-D", "--debug", "--tls", "--tlsverify"})
+_KUBE_VALUE_OPTIONS = frozenset({
+    "-n", "--namespace", "--kubeconfig", "--context", "--server", "--user", "--cluster", "--token",
+    "--as", "--as-group", "--certificate-authority", "--client-certificate", "--client-key",
+    "--proxy-url",
+})
+_KUBE_BOOLEAN_OPTIONS = frozenset({"--insecure-skip-tls-verify", "--disable-compression"})
+_COMPOSE_VALUE_OPTIONS = frozenset({
+    "-f", "-p", "--file", "--project-name", "--profile", "--env-file", "--project-directory",
+    "--parallel", "--ansi", "--progress",
+})
+_COMPOSE_BOOLEAN_OPTIONS = frozenset({"--all-resources", "--compatibility", "--dry-run", "--no-ansi", "--verbose"})
+
+
+def _first_command(args: list[str], value_options: frozenset[str], boolean_options: frozenset[str]) -> tuple[str, int] | None:
+    """The first command word after known global options, or None when an unknown option makes the command uncertain."""
+    skip = False
+    for index, arg in enumerate(args):
+        if skip:
+            skip = False
+        elif arg == "--":
+            return (args[index + 1], index + 1) if index + 1 < len(args) else None
+        elif arg in value_options:
+            skip = True
+        elif any(len(option) == 2 and arg.startswith(option) and len(arg) > 2 for option in value_options):
+            continue
+        elif arg in boolean_options:
+            continue
+        elif arg.startswith("--") and "=" in arg:
+            if arg.split("=", 1)[0] not in value_options | boolean_options:
+                return None
+        elif arg.startswith("-"):
+            return None
+        else:
+            return arg, index
+    return None
+
+
+def _compose_logs_invocation(args: list[str]) -> bool:
+    command = _first_command(args, _COMPOSE_VALUE_OPTIONS, _COMPOSE_BOOLEAN_OPTIONS)
+    return command is not None and command[0] == "logs"
+
+
+def _container_logs_invocation(program: str, args: list[str]) -> bool:
+    """Whether a container command really invokes its ``logs`` subcommand.
+
+    ``logs`` can also be the name of the object another subcommand prints (``kubectl get pods logs``
+    or ``docker inspect logs``); only the subcommand position may route the result as log text.
+    Unknown global options fail closed to no hint rather than guessing.
+    """
+    if program == "docker-compose":
+        return _compose_logs_invocation(args)
+    if program in ("kubectl", "oc"):
+        command = _first_command(args, _KUBE_VALUE_OPTIONS, _KUBE_BOOLEAN_OPTIONS)
+    else:
+        command = _first_command(args, _DOCKER_VALUE_OPTIONS, _DOCKER_BOOLEAN_OPTIONS)
+    if command is None:
+        return False
+    word, index = command
+    if word == "logs":
+        return True
+    if program in ("kubectl", "oc"):
+        return False
+    rest = args[index + 1:]
+    if word in ("container", "service") or (word == "pod" and program == "podman"):
+        return rest[:1] == ["logs"]
+    if word == "compose":
+        return _compose_logs_invocation(rest)
+    return False
+
+
 def _program_hint(program: str, args: list[str], inner: str) -> str | None:
     flags = [arg for arg in args if arg.startswith("-")]
     if program == "git":
@@ -410,7 +485,7 @@ def _program_hint(program: str, args: list[str], inner: str) -> str | None:
         return "test"
     if (
         (program == "journalctl" and _journalctl_log_invocation(args))
-        or (program in _CONTAINER_PROGRAMS and "logs" in args[:5])
+        or (program in _CONTAINER_PROGRAMS and _container_logs_invocation(program, args))
         or (program == "tail" and any(arg.endswith(".log") for arg in args))
     ):
         return "log"

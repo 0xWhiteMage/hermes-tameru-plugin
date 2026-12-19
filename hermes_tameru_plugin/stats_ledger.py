@@ -45,7 +45,7 @@ def _read() -> dict:
         days = record.get("days") if isinstance(record, dict) and record.get("version") == VERSION else None
         if isinstance(days, dict):
             return {d: v for d, v in days.items() if isinstance(d, str) and isinstance(v, dict)}
-    except (OSError, ValueError, TypeError, AttributeError):
+    except (OSError, ValueError, TypeError, AttributeError, RecursionError):
         pass
     return {}
 
