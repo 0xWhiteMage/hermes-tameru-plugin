@@ -182,8 +182,38 @@ def _shell_words(text: str) -> list[str]:
     return words
 
 
+_HEREDOC_OPERATOR_RE = re.compile(
+    r"<<(-)?[ \t]*(?:'([^'\n]+)'|\"([^\"\n]+)\"|([^\s;|&]+))",
+)
+
+
+def _heredoc_lines(text: str) -> list[str]:
+    lines: list[str] = []
+    for match in _HEREDOC_OPERATOR_RE.finditer(text):
+        delimiter = match.group(2) or match.group(3) or match.group(4)
+        strip_tabs = match.group(1) == "-"
+        line_end = text.find("\n", match.end())
+        if not delimiter or line_end < 0:
+            continue
+        position = line_end + 1
+        while position < len(text):
+            end = text.find("\n", position)
+            if end < 0:
+                end = len(text)
+            line = text[position:end]
+            if (line.lstrip("\t") if strip_tabs else line) == delimiter:
+                break
+            lines.append(line)
+            position = end + 1
+    return lines
+
+
 def _credential_header_in(command: str) -> bool:
     return any(_HEADER_CREDENTIAL_RE.search(word) for word in _shell_words(command))
+
+
+def _credential_header_in_heredoc(command: str) -> bool:
+    return any(_HEADER_CREDENTIAL_RE.search(line) for line in _heredoc_lines(command))
 _COMMAND_SEPARATOR_CHARS = frozenset("();|&")
 _ZIP_TOOLS = frozenset({"zip", "zipcloak"})
 _7Z_TOOLS = frozenset({"7z", "7zz", "7za", "7zr"})
@@ -607,8 +637,9 @@ def _args(raw: Any) -> dict:
 def _label(text: str, *, keep_tail: bool = False) -> str:
     """``text`` as one short backtick-free line; a probable credential becomes ``<redacted>``."""
     original = text
+    heredoc_credential = _credential_header_in_heredoc(original)
     text = " ".join(display_text(text).split())
-    if contains_secret(text) or _INLINE_CREDENTIAL_RE.search(text) or _credential_header_in(text) or _explicit_password_tool(original):
+    if contains_secret(text) or _INLINE_CREDENTIAL_RE.search(text) or _credential_header_in(text) or heredoc_credential or _explicit_password_tool(original):
         return _REDACTED
     text = text.replace("`", "'")
     if len(text) <= _LABEL_CHARS:
