@@ -27,7 +27,7 @@ import test_large_windows
 import test_scenario_replay
 import test_small_window_replay
 
-pytestmark = pytest.mark.real_hermes
+pytestmark = [pytest.mark.real_hermes, pytest.mark.pinned_baseline]
 PATH = Path(__file__).with_name("known_loss_numbers.json")
 WRITE = os.environ.get("TAMERU_WRITE_BASELINES", "").strip() == "1"
 REFERENCE = {"tameru_1_4": "stock", "tameru_1_4_product": "stock_defaults"}   # equal gates; Hermes as shipped
