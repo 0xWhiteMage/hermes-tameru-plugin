@@ -193,10 +193,51 @@ def _shell_words(text: str) -> list[str]:
     return words
 
 
+def _first_command_separator(text: str) -> int | None:
+    """Index of the first unquoted shell separator, or ``None`` for a single simple command.
+
+    ``;`` ``|`` ``&`` ``<`` ``>`` ``(`` ``)`` and newlines end a simple command; a backtick or ``$(`` starts a
+    substitution whose words must not be mistaken for the leading command's operands. Redirections count as
+    separators too: their target is an operand position the pattern classifier cannot tell from a path.
+    """
+    quote = ""
+    escaped = False
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if escaped:
+            escaped = False
+        elif quote == "'":
+            if char == "'":
+                quote = ""
+        elif quote == '"':
+            if char == '"':
+                quote = ""
+            elif char == "\\":
+                escaped = True
+            elif char == "`" or (char == "(" and index > 0 and text[index - 1] == "$"):
+                return index
+        elif char in "'\"":
+            quote = char
+        elif char == "\\":
+            escaped = True
+        elif char in ";|&<>()\n`":
+            return index
+        index += 1
+    return None
+
+
 def _credential_header_in(command: str) -> bool:
     words = _shell_words(command)
-    patterns = _search_pattern_indexes(words)
-    return any(_HEADER_CREDENTIAL_RE.search(word) for index, word in enumerate(words) if index not in patterns)
+    patterns = _search_pattern_indexes(command, words)
+    for index, word in enumerate(words):
+        if index in patterns:
+            if _search_pattern_credential(word):
+                return True
+            continue
+        if _HEADER_CREDENTIAL_RE.search(word):
+            return True
+    return False
 
 
 # A search command's pattern operand is data being looked for, not an HTTP header: `grep -RE 'X-API-Key:"?$' docs/`
@@ -226,8 +267,20 @@ _SEARCH_VALUE_LONG = frozenset({
 })
 
 
-def _search_pattern_indexes(words: list[str]) -> set[int]:
-    """Indexes of the words holding the pattern operand of a leading search command, if any."""
+def _search_pattern_indexes(command: str, words: list[str]) -> set[int]:
+    """Indexes of the words holding the pattern operand of a leading search command, if any.
+
+    Only the first simple command's operands classify: ``_shell_words`` flattens ``;`` ``|`` ``&`` and
+    redirections away, so without the boundary a later command's ``-e`` or positional could be exempted as
+    the leading search's pattern. The first segment's words are a prefix of ``words``; if that ever fails
+    the exemption is declined rather than guessed.
+    """
+    cut = _first_command_separator(command)
+    if cut is not None:
+        first = _shell_words(command[:cut])
+        if first != words[: len(first)]:
+            return set()
+        words = first
     index = 0
     while True:
         while index < len(words) and _ENV_ASSIGNMENT_RE.match(words[index]):
@@ -288,6 +341,23 @@ def _search_pattern_indexes(words: list[str]) -> set[int]:
     if not seen_pattern_option and not seen_file_option and positionals:
         patterns.add(positionals[0])
     return {index for index in patterns if 0 <= index < len(words)}
+
+
+# A pattern operand is exempt from the header scan only while its header fragment is search syntax: regex
+# metacharacters and no credential-length token run. `X-API-Key:"?$` stays visible; `X-API-Key: hunter22secret`
+# inside the same kind of operand still redacts, and anything ambiguous fails closed.
+_HEADER_VALUE_RE = re.compile(_HEADER_CREDENTIAL_NAME_RE + r"[\"']?(\S+)", re.IGNORECASE)
+_SEARCH_SYNTAX_RE = re.compile(r"[\\^$.*+?[\]{}|\"'`]")
+_CREDENTIAL_RUN_RE = re.compile(r"[A-Za-z0-9_./+=-]{8,}")
+
+
+def _search_pattern_credential(word: str) -> bool:
+    """Whether an exempted search-pattern word still carries a populated credential header."""
+    for match in _HEADER_VALUE_RE.finditer(word):
+        value = match[1]
+        if not (_SEARCH_SYNTAX_RE.search(value) and not _CREDENTIAL_RUN_RE.search(value)):
+            return True
+    return False
 
 
 _HEREDOC_OPERATOR_SHAPE_RE = re.compile(r"(?<!<)<<(?!<)")

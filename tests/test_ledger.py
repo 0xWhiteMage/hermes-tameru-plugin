@@ -902,6 +902,52 @@ def test_a_search_preprocessor_argument_is_still_scanned_for_headers(trail):
     assert "<redacted>" in text
 
 
+def test_a_populated_credential_inside_a_search_pattern_is_still_redacted(trail):
+    for command in (
+        "grep -R 'X-API-Key: hunter22secret' docs/",
+        "rg -e 'Authorization: Bearer abcdef123456' src/",
+        "grep 'X-API-Key:sk-abc123def456' logs/",
+        "grep 'prefix X-API-Key:hunter22secret suffix' docs/",
+    ):
+        text = trail(("terminal", {"command": command}, run("")))
+        assert "<redacted>" in text and "hunter22" not in text and "abcdef123" not in text and "sk-abc" not in text, command
+
+
+def test_a_chained_commands_operands_cannot_join_the_search_exemption(trail):
+    text = trail(
+        ("terminal", {"command": "grep 'PAT' docs/; sed -e 's/X-API-Key:hunter22secret/x/' out"}, run("")),
+        ("terminal", {"command": "grep -e 'PAT' docs/ && rg 'X-API-Key: hunter22secret' src/"}, run("")),
+        ("terminal", {"command": "grep 'PAT' docs/ | tee 'X-API-Key: hunter22secret'"}, run("")),
+        ("terminal", {"command": "grep 'PAT' > 'X-API-Key: hunter22secret'"}, run("")),
+    )
+    # All four collapse to the same redacted label, so the trail merges them into one x4 entry.
+    assert "`<redacted>` -> exit 0 (x4)" in text
+    assert "hunter22" not in text
+
+
+def test_a_leading_search_command_keeps_its_exemption_before_a_separator(trail):
+    text = trail(
+        ("terminal", {"command": "grep 'X-API-Key:\"?$' docs/ && echo done"}, run("hits")),
+        ("terminal", {"command": "rg -e 'Authorization:\"?$' src/; wc -l out"}, run("miss")),
+    )
+    assert "<redacted>" not in text
+    assert "grep 'X-API-Key:\"?$' docs/ && echo done" in text
+    assert "rg -e 'Authorization:\"?$' src/; wc -l out" in text
+
+
+def test_a_regex_fragment_pattern_stays_exempt_but_a_token_run_does_not(trail):
+    text = trail(
+        ("terminal", {"command": "rg 'X-API-Key:[a-z]{3}-[0-9]{4}' docs/"}, run("hits")),
+        ("terminal", {"command": "rg 'X-API-Key:\\w{32}' docs/"}, run("miss")),
+        ("terminal", {"command": "rg 'X-API-Key:abcdef1234567890' docs/"}, run("", 1)),
+    )
+    # Syntax-looking patterns stay visible as their own entries; Hermes' final redactor still masks
+    # the value itself. A plain token run is treated as a populated credential and fully redacts.
+    assert "`<redacted>` -> exit 1" in text
+    assert text.count("rg 'X-API-Key:***' docs/") == 2
+    assert "abcdef1234567890" not in text
+
+
 def test_a_herestring_does_not_hide_a_later_header_search(trail):
     command = "cat <<< 'done'\ngrep -R Ocp-Apim-Subscription-Key: docs/"
     text = trail(("terminal", {"command": command}, run("", 1)))
