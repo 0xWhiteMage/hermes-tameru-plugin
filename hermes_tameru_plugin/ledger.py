@@ -134,10 +134,13 @@ _INLINE_CREDENTIAL_RE = re.compile(
     re.IGNORECASE,
 )
 
-_HEADER_CREDENTIAL_RE = re.compile(
-    r"\b(?:proxy-authorization|authorization|x-[a-z0-9_-]*(?:pass(?:word|wd)?|passphrase|secret|token|api[-_]?key|private[-_]?key)(?=\s*:)|private[-_]token|access[-_]token|auth[-_]token|api[-_]key|client[-_]secret|secret[-_]key|private[-_]key|access[-_]key|auth[-_]key|session[-_]key|signing[-_]key|encryption[-_]key|functions[-_]key|subscription[-_]key)\s*:\s*[^\s\"']",
-    re.IGNORECASE,
+_HEADER_CREDENTIAL_NAME_RE = (
+    r"\b(?:proxy-authorization|authorization|x-[a-z0-9_-]*(?:pass(?:word|wd)?|passphrase|secret|token|api[-_]?key|private[-_]?key)(?=\s*:)"
+    r"|private[-_]token|access[-_]token|auth[-_]token|api[-_]key|client[-_]secret|secret[-_]key|private[-_]key|access[-_]key|auth[-_]key"
+    r"|session[-_]key|signing[-_]key|encryption[-_]key|functions[-_]key|subscription[-_]key)\s*:\s*"
 )
+_HEADER_CREDENTIAL_RE = re.compile(_HEADER_CREDENTIAL_NAME_RE + r"[^\s\"']", re.IGNORECASE)
+_HEADER_CREDENTIAL_DATA_RE = re.compile(_HEADER_CREDENTIAL_NAME_RE + r"\S", re.IGNORECASE)
 
 
 def _read_shell_word(text: str, position: int) -> tuple[str, int]:
@@ -200,7 +203,7 @@ _HEREDOC_OPERATOR_SHAPE_RE = re.compile(r"(?<!<)<<(?!<)")
 def _credential_header_in_continuation(command: str) -> bool:
     if not _HEREDOC_OPERATOR_SHAPE_RE.search(command):
         return False
-    return any(_HEADER_CREDENTIAL_RE.search(line) for line in command.splitlines()[1:])
+    return any(_HEADER_CREDENTIAL_DATA_RE.search(line) for line in command.splitlines()[1:])
 _COMMAND_SEPARATOR_CHARS = frozenset("();|&")
 _ZIP_TOOLS = frozenset({"zip", "zipcloak"})
 _7Z_TOOLS = frozenset({"7z", "7zz", "7za", "7zr"})
