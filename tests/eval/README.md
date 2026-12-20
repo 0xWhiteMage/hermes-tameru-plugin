@@ -38,8 +38,8 @@ HERMES_REPO_ROOT=/path/to/hermes-agent python tests/eval/compare.py          # s
 HERMES_REPO_ROOT=/path/to/hermes-agent python tests/eval/compare.py --json
 ```
 
-Use the Python version Hermes needs (3.14 at the pinned SHA `1298c8e74baa73e1a2b90124228d017261ac6bc4`).
-Without `HERMES_REPO_ROOT` the Hermes-dependent tests are skipped; `test_harness_units.py` (fixtures,
+Use the Python version Hermes needs at the commit recorded in `HERMES_PIN` (3.14 for the current pin).
+When `HERMES_REPO_ROOT` points at another Hermes revision, exact replay-baseline tests are skipped rather than compared against the wrong host generation; seam-contract and host-integration tests outside `tests/eval` still run. Without `HERMES_REPO_ROOT` the Hermes-dependent tests are skipped; `test_harness_units.py` (fixtures,
 scenario, metric machinery) still runs. The stub suite takes under a minute; the real-Hermes suite about 7 minutes (the gate report
 records both).
 
