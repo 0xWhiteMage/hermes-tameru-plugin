@@ -537,7 +537,10 @@ def test_the_unbound_unread_fallback_takes_the_stock_demotion_without_crashing()
     if not hasattr(cc.ContextCompressor, "_demote_unread_at"):
         pytest.skip("this host generation has no unread-excerpt fallback")
     big = "x" * 5000
-    content = [{"type": "text", "text": big}]
+    content = [
+        {"type": "text", "text": big},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64," + "A" * 4000}},
+    ]
 
     def scenario_msgs():
         return [
@@ -548,11 +551,17 @@ def test_the_unbound_unread_fallback_takes_the_stock_demotion_without_crashing()
 
     calls = {"tc1": ("terminal", "{}")}
     stock_msgs = scenario_msgs()
-    stock_out = cc.ContextCompressor._demote_unread_at(stock_msgs, 1, calls, 100, None)
+    stock_out = cc.ContextCompressor._demote_tool_result_at(stock_msgs, 1, calls, 100, None)
+    assert stock_out is True  # the image strip really ran, so the parity below is not vacuous
 
     engine = make_engine()
     plugin_msgs = scenario_msgs()
-    plugin_out = type(engine)._demote_unread_at(plugin_msgs, 1, calls, 100, None)
+    plugin_out = type(engine)._demote_tool_result_at(plugin_msgs, 1, calls, 100, None)
 
     assert plugin_out == stock_out
     assert plugin_msgs == stock_msgs
+
+    # The production shape: upstream invokes the unread wrapper bound on the engine instance, and the
+    # same non-shrinkable row must demote through it without crashing the compression pass.
+    bound_msgs = scenario_msgs()
+    assert isinstance(engine._demote_unread_at(bound_msgs, 1, calls, 100, None), bool)
