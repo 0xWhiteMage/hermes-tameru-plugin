@@ -343,17 +343,27 @@ def _search_pattern_indexes(command: str, words: list[str]) -> set[int]:
     return {index for index in patterns if 0 <= index < len(words)}
 
 
-# A pattern operand is exempt from the header scan only while its header fragment is search syntax: regex
-# metacharacters and no credential-length token run. `X-API-Key:"?$` stays visible; `X-API-Key: hunter22secret`
-# inside the same kind of operand still redacts, and anything ambiguous fails closed.
+# A pattern operand is exempt from the header scan only while its header fragment is search syntax. The
+# check fails closed: complete unambiguous regex constructs are stripped, and any remaining word character
+# is literal credential material. One embedded metacharacter does not prove the whole value is regex —
+# `X-Private-Key:abcd$efgh` redacts while `[A-Za-z0-9]{32}` and `\w{32}` stay visible.
 _HEADER_VALUE_RE = re.compile(_HEADER_CREDENTIAL_NAME_RE + r"[\"']?(\S+)", re.IGNORECASE)
 _SEARCH_SYNTAX_RE = re.compile(r"[\\^$.*+?[\]{}|\"'`]")
-_CREDENTIAL_RUN_RE = re.compile(r"[A-Za-z0-9_./+=-]{8,}")
 # A bracket expression is regex syntax, not credential text, only when its body shows class structure — a
 # `-` range or an escape. `[A-Za-z0-9]` masks; `[hunter22secret]` stays screened: brackets alone do not make
-# a literal run safe. Runs outside the class are still checked, so `abc12345[0-9]` keeps redacting.
+# a literal run safe.
 _BRACKET_EXPR_RE = re.compile(r"\[(?:\\.|[^\]\\])*\]")
 _CLASS_SYNTAX_RE = re.compile(r"\\|[^\\\[\]-]-[^\\\[\]]")
+# Escape pairs (`\w`, `\.`), counted quantifiers (`{32}`, `{3,}`) and group prefixes (`(?i)`, `(?i:`,
+# `(?P<name>`, `(?<=`, `(?#…)`) are regex syntax. Stripping them cannot hide literal credential text —
+# only the constructs themselves are removed — while bare metacharacters (`*+?^$|()`) carry no word
+# characters and simply never trigger the residue check.
+_REGEX_ESCAPE_RE = re.compile(r"\\[\s\S]")
+_REGEX_QUANTIFIER_RE = re.compile(r"\{\d+(?:,\d*)?\}")
+_REGEX_GROUP_PREFIX_RE = re.compile(
+    r"\(\?(?:P<[^>]*>|P=[^)]*\)|#[^)]*\]|[imsxU|+-]+\)?|[imsxU|+-]*:|<=|<!|=|!|\||<\w*>|>)"
+)
+_LITERAL_WORD_RE = re.compile(r"[0-9A-Za-z_]")
 
 
 def _search_pattern_credential(word: str) -> bool:
@@ -365,7 +375,10 @@ def _search_pattern_credential(word: str) -> bool:
         screened = _BRACKET_EXPR_RE.sub(
             lambda m: " " if _CLASS_SYNTAX_RE.search(m.group(0)[1:-1]) else m.group(0), value,
         )
-        if _CREDENTIAL_RUN_RE.search(screened):
+        screened = _REGEX_ESCAPE_RE.sub(" ", screened)
+        screened = _REGEX_QUANTIFIER_RE.sub(" ", screened)
+        screened = _REGEX_GROUP_PREFIX_RE.sub(" ", screened)
+        if _LITERAL_WORD_RE.search(screened):
             return True
     return False
 

@@ -965,6 +965,29 @@ def test_a_literal_run_inside_pattern_brackets_still_redacts(trail):
     assert "<redacted>" in text and "hunter22" not in text
 
 
+def test_a_metacharacter_inside_pattern_credential_material_still_redacts(trail):
+    for command in (
+        "grep 'X-Private-Key:abcd$efgh' docs/",
+        "rg -e 'X-API-Key:ab$cdEf9' src/",
+        "grep 'X-API-Key:a^b$c' logs/",
+        "rg 'prefix X-Private-Key:tok.en!9' out",
+        "grep 'X-API-Key:prefix-[a-z]+' docs/",
+    ):
+        text = trail(("terminal", {"command": command}, run("")))
+        assert "<redacted>" in text, command
+    assert "abcd" not in text and "ab$cd" not in text and "a^b$c" not in text and "tok.en" not in text and "prefix-" not in text
+
+
+def test_regex_group_and_escape_constructs_in_a_pattern_stay_visible(trail):
+    text = trail(
+        ("terminal", {"command": "rg 'X-API-Key:(?i)[a-z]{3}' docs/"}, run("hits")),
+        ("terminal", {"command": "rg 'X-API-Key:\\d{3}-\\d{4}' docs/"}, run("miss")),
+    )
+    # Both stay unredacted commands; Hermes' final redactor still masks the values as `***`.
+    assert "<redacted>" not in text
+    assert text.count("rg 'X-API-Key:***' docs/` -> exit 0") == 2
+
+
 def test_a_herestring_does_not_hide_a_later_header_search(trail):
     command = "cat <<< 'done'\ngrep -R Ocp-Apim-Subscription-Key: docs/"
     text = trail(("terminal", {"command": command}, run("", 1)))
