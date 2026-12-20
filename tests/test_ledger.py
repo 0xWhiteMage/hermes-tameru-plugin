@@ -284,6 +284,15 @@ def test_a_credential_in_a_command_is_redacted(trail):
     assert "- `<redacted>` -> exit 1 (x2)" in text and "- `ls` -> exit 0" in text
 
 
+def test_nonsecret_key_headers_do_not_merge_command_verdicts(trail):
+    text = trail(
+        ("terminal", {"command": "curl -H 'X-Idempotency-Key: first' https://api.example/x"}, run("", exit_code=1)),
+        ("terminal", {"command": "curl -H 'X-Idempotency-Key: second' https://api.example/x"}, run("", exit_code=0)),
+    )
+    assert "- `curl -H 'X-Idempotency-Key: first' https://api.example/x` -> exit 1" in text
+    assert "- `curl -H 'X-Idempotency-Key: second' https://api.example/x` -> exit 0" in text
+
+
 def test_a_credential_in_a_path_is_redacted(trail, payloads):
     assert SECRET not in trail(("read_file", {"path": f"/tmp/{SECRET}.txt"}, payloads.read_file("x")))
 
