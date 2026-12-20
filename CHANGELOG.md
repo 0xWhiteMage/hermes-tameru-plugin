@@ -7,7 +7,7 @@ All notable changes to this project are documented here. The format follows
 
 ## [2.0.0] - 2026-12-20
 
-This is the Hermes plugin's own version line, independent of the vendored Tameru Engine (the engine stays at 1.10.0 and `/tameru stats` shows both). The bump to 2.0.0 exists so the Hermes plugin catalog orders this reviewed stabilisation line above the previous 1.9.1 catalog entry; it is not a feature release cut from current `main` and not an engine version claim. The code is the reviewed line through `3a8cbd` plus version metadata only.
+This is the Hermes plugin's own version line, independent of the vendored Tameru Engine (the engine stays at 1.10.0 and `/tameru stats` shows both). The bump to 2.0.0 exists so the Hermes plugin catalog orders this reviewed stabilisation line above the previous 1.9.1 catalog entry; it is not a feature release cut from current `main` and not an engine version claim. The code is the reviewed line through `3a8cbd` plus version metadata and consistency documentation only.
 
 ### Added
 - **Read-only disaster handoff export.** `/tameru handoff [SESSION_ID]` opens the session database read-only and writes a fresh local export (`handoff.md`, `digest.txt`, `manifest.json`) for sessions that died or grew past the model window. The handoff carries full user messages in posted order, compaction summaries, the artifact trail, tool-call pairing gaps and an adaptively bounded recent tail; the digest covers every row without loading it into chat. Credential-shaped material is redacted. The same exporter is available as `python -m hermes_tameru_plugin.handoff STATE_DB SESSION_ID --out DIR`.
