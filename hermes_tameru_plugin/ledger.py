@@ -194,7 +194,100 @@ def _shell_words(text: str) -> list[str]:
 
 
 def _credential_header_in(command: str) -> bool:
-    return any(_HEADER_CREDENTIAL_RE.search(word) for word in _shell_words(command))
+    words = _shell_words(command)
+    patterns = _search_pattern_indexes(words)
+    return any(_HEADER_CREDENTIAL_RE.search(word) for index, word in enumerate(words) if index not in patterns)
+
+
+# A search command's pattern operand is data being looked for, not an HTTP header: `grep -RE 'X-API-Key:"?$' docs/`
+# must stay visible the way `curl -H 'X-API-Key: …'` refuses. Only the pattern operand is exempt; every other word
+# is still scanned, so a real header on the same line keeps refusing. Leading env assignments and command
+# prefixes are skipped; anything more exotic degrades to the old over-redaction, never to a hidden header.
+_SEARCH_PATTERN_TOOLS = frozenset({"grep", "egrep", "fgrep", "rg"})
+# Short options that consume a value, per tool: `-e` carries the pattern itself. grep's `-E` is a flag while
+# rg's `-E` takes an encoding, so the sets cannot be shared. Every value option must be listed: an option
+# argument mistaken for the pattern would be exempted from the header scan.
+_SEARCH_VALUE_SHORT = {
+    "grep": frozenset("efmABCD"),
+    "egrep": frozenset("efmABCD"),
+    "fgrep": frozenset("efmABCD"),
+    "rg": frozenset("efgtTMABCmjEr"),
+}
+# Long options that consume the next argument unless written `--opt=value` (a union across the tools; `--pre`
+# runs a command, so its argument must never be mistaken for the pattern). Optional-argument forms such as
+# grep's `--color` only take `=value` and stay out.
+_SEARCH_VALUE_LONG = frozenset({
+    "regexp", "file", "max-count", "after-context", "before-context", "context", "directories", "devices",
+    "label", "binary-files", "group-separator", "include", "exclude", "exclude-dir", "exclude-from",
+    "glob", "type", "type-not", "type-add", "iglob", "ignore-file", "max-columns", "max-filesize",
+    "max-depth", "threads", "encoding", "pre", "pre-glob", "sort", "sortr", "path-separator",
+    "hostname-bin", "replace", "field-match-separator", "field-context-separator", "colors",
+    "dfa-size-limit", "regex-size-limit",
+})
+
+
+def _search_pattern_indexes(words: list[str]) -> set[int]:
+    """Indexes of the words holding the pattern operand of a leading search command, if any."""
+    index = 0
+    while True:
+        while index < len(words) and _ENV_ASSIGNMENT_RE.match(words[index]):
+            index += 1
+        if index >= len(words):
+            return set()
+        exe = _exe_name(words[index])
+        if exe not in _COMMAND_PREFIX_TOOLS:
+            break
+        index += 1
+    args_start = index + 1
+    if exe == "git" and args_start < len(words) and words[args_start] == "grep":
+        exe = "grep"
+        args_start += 1
+    if exe not in _SEARCH_PATTERN_TOOLS:
+        return set()
+    value_shorts = _SEARCH_VALUE_SHORT[exe]
+    patterns: set[int] = set()
+    positionals: list[int] = []
+    seen_pattern_option = False
+    seen_file_option = False
+    options = True
+    cursor = args_start
+    while cursor < len(words):
+        arg = words[cursor]
+        if options and arg == "--":
+            options = False
+        elif options and arg.startswith("--"):
+            name, has_value, _ = arg[2:].partition("=")
+            if name == "regexp":
+                seen_pattern_option = True
+                patterns.add(cursor if has_value else cursor + 1)
+                if not has_value:
+                    cursor += 1
+            elif name == "file":
+                seen_file_option = True
+                if not has_value:
+                    cursor += 1
+            elif name in _SEARCH_VALUE_LONG and not has_value:
+                cursor += 1
+        elif options and arg.startswith("-") and arg != "-":
+            cluster = 1
+            while cluster < len(arg):
+                char = arg[cluster]
+                if char in value_shorts:
+                    if char == "e":
+                        seen_pattern_option = True
+                        patterns.add(cursor if cluster < len(arg) - 1 else cursor + 1)
+                    elif char == "f":
+                        seen_file_option = True
+                    if cluster == len(arg) - 1:
+                        cursor += 1  # a trailing value option takes the next word
+                    break
+                cluster += 1
+        else:
+            positionals.append(cursor)
+        cursor += 1
+    if not seen_pattern_option and not seen_file_option and positionals:
+        patterns.add(positionals[0])
+    return {index for index in patterns if 0 <= index < len(words)}
 
 
 _HEREDOC_OPERATOR_SHAPE_RE = re.compile(r"(?<!<)<<(?!<)")

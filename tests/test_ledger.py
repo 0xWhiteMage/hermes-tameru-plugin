@@ -878,6 +878,30 @@ def test_ordinary_commands_are_not_mistaken_for_credentials(trail, command):
     assert command in trail(("terminal", {"command": command}, run("")))
 
 
+def test_search_pattern_operands_that_look_like_headers_stay_visible(trail):
+    text = trail(
+        ("terminal", {"command": "grep -RE 'X-API-Key:\"?$' docs/"}, run("hits", exit_code=1)),
+        ("terminal", {"command": "grep -RE 'Authorization:\"?$' docs/"}, run("miss")),
+        ("terminal", {"command": "rg -e 'X-API-Key:\"?$' src/"}, run("hits", exit_code=2)),
+        ("terminal", {"command": "git grep 'PRIVATE-TOKEN:\"?$' -- docs/"}, run("miss")),
+    )
+    assert "<redacted>" not in text
+    assert "- `grep -RE 'X-API-Key:\"?$' docs/` -> exit 1" in text
+    assert "- `grep -RE 'Authorization:\"?$' docs/` -> exit 0" in text
+    assert "- `rg -e 'X-API-Key:\"?$' src/` -> exit 2" in text
+    assert "- `git grep 'PRIVATE-TOKEN:\"?$' -- docs/` -> exit 0" in text
+
+
+def test_a_search_path_operand_is_still_scanned_for_headers(trail):
+    text = trail(("terminal", {"command": "grep 'PAT' 'X-API-Key: hunter22secret'"}, run("")))
+    assert "<redacted>" in text and "hunter22" not in text
+
+
+def test_a_search_preprocessor_argument_is_still_scanned_for_headers(trail):
+    text = trail(("terminal", {"command": "rg --pre 'curl -H X-API-Key:k' 'PAT' docs/"}, run("")))
+    assert "<redacted>" in text
+
+
 def test_a_herestring_does_not_hide_a_later_header_search(trail):
     command = "cat <<< 'done'\ngrep -R Ocp-Apim-Subscription-Key: docs/"
     text = trail(("terminal", {"command": command}, run("", 1)))
