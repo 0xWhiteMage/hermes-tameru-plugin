@@ -687,6 +687,7 @@ def test_text_read_from_a_repo_file_is_never_scanned_for_errors(trail, payloads)
     "curl -H 'X-Session-Key: hunter22secret' https://api.example/x",
     "curl -H 'X-Functions-Key: hunter22secret' https://api.example/x",
     "curl -H 'Ocp-Apim-Subscription-Key: hunter22secret' https://api.example/x",
+    "curl -H 'X-API-Key:hunter22secret' https://api.example/x",
     "export DB_PASSWORD=Hunter2Hunter2 && run",
     "mysql -u root -pHunter2Hunter2 appdb", "mysqldump -pletmeinplease appdb", "mariadb -h db -pSecretword1",
     "sshpass -pHunter2Hunter2 ssh host", "7z a -pHunter2Hunter2 out.7z src",
@@ -856,6 +857,7 @@ def test_failing_entries_are_the_last_to_be_left_out_when_the_room_runs_short(tr
 @pytest.mark.parametrize("command", [
     "ssh -p2222 deploy@host", "psql -p5432 appdb", "mysql -P3306 appdb", "npm run build --token-limit 5", "MAX_TOKENS=4096 python run.py",
     "curl -H 'X-Request-Id: tracevalue' https://api.example/x", "curl -H 'Max-Tokens: 4096' https://api.example/x",
+    "grep -R \"Ocp-Apim-Subscription-Key:\" docs/", "curl -H 'Ocp-Apim-Subscription-Key:' https://api.example/x",
     "curl -H 'X-Token-Limit: 4096' https://api.example/x",
     "curl -H 'X-Idempotency-Key: request-123' https://api.example/x", "curl -H 'X-Cache-Key: shard-7' https://api.example/x",
     "echo Generate a passphrase: preferably six random words",
