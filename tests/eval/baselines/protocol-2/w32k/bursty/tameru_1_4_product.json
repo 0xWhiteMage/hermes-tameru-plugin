@@ -32,15 +32,15 @@
   "cost_cache_priced": 406177.95,
   "cost_uncached": 1981004.0,
   "cost_ratio_vs_uncached": 0.205036,
-  "cost_auxiliary_input": 8611,
-  "total_simulated_input_cost": 414788.95,
+  "cost_auxiliary_input": 8539,
+  "total_simulated_input_cost": 414716.95,
   "cached_chars_total": 1800067,
   "compress_calls": 1,
   "compactions": 1,
   "compactions_shrinking": 1,
   "summary_llm_calls": 1,
   "summary_unparsed_prompts": 0,
-  "summary_prompt_chars": 8383,
+  "summary_prompt_chars": 8311,
   "prune_calls": 24,
   "prune_commits": 20,
   "prune_rows_demoted": 23,
@@ -445,13 +445,13 @@
   ]
  },
  "timing": {
-  "engine_seconds": 1.223,
+  "engine_seconds": 1.201,
   "by_op": {
    "should_compress": 0.0,
-   "compress": 0.247,
-   "prune": 0.964,
-   "select_context": 0.006,
-   "on_turn_complete": 0.006
+   "compress": 0.223,
+   "prune": 0.955,
+   "select_context": 0.009,
+   "on_turn_complete": 0.014
   }
  }
 }
