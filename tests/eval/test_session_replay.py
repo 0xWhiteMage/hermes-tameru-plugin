@@ -215,9 +215,14 @@ def test_acceptance_no_more_shrinking_compactions_than_stock(name):
 
 def _gold_acceptance_params():
     """``tameru_1_4_product`` loses gold fact R4 on current main only: upstream's summarizer now retains it
-    where the plugin's extract ladder drops it. Strict xfail on the drift generation, strict pass on the pin."""
+    where the plugin's extract ladder drops it. Xfail on the drift generation, strict pass on the pin.
+
+    Non-strict on purpose: the loss reproduces deterministically on the reference environment (clean
+    ``HERMES_HOME``, pinned deps, upstream ``53720f7b`` — compression-identical to ``5ed9f859``) across hash
+    seeds and suite widths, but the hosted ``hermes-main-current`` lane XPASSed it once on ``5ed9f859``, so the
+    outcome is environment-sensitive rather than a stable expectation."""
     marks = [] if replay.hermes_is_pin() else [
-        pytest.mark.xfail(strict=True, reason="current main: stock retains gold R4 where the plugin's extract ladder drops it")
+        pytest.mark.xfail(strict=False, reason="current main: stock retains gold R4 where the plugin's extract ladder drops it")
     ]
     return [
         pytest.param("tameru_1_4", id="tameru_1_4"),
