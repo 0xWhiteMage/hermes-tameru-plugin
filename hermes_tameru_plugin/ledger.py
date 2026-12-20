@@ -190,88 +190,17 @@ def _shell_words(text: str) -> list[str]:
     return words
 
 
-def _heredoc_lines(text: str) -> list[str]:
-    lines: list[str] = []
-    pending: list[tuple[str, bool]] = []
-    position = 0
-    quote = ""
-    escaped = False
-    while position < len(text):
-        char = text[position]
-        if escaped:
-            escaped = False
-            position += 1
-            continue
-        if quote == "'":
-            if char == "'":
-                quote = ""
-            position += 1
-            continue
-        if quote == '"':
-            if char == '"':
-                quote = ""
-            elif char == "\\":
-                escaped = True
-            position += 1
-            continue
-        if char in "'\"":
-            quote = char
-            position += 1
-            continue
-        if char == "\\":
-            escaped = True
-            position += 1
-            continue
-        if char == "<":
-            end = position
-            while end < len(text) and text[end] == "<":
-                end += 1
-            if end - position == 2:
-                cursor = end
-                strip_tabs = False
-                if cursor < len(text) and text[cursor] == "-":
-                    strip_tabs = True
-                    cursor += 1
-                while cursor < len(text) and text[cursor] in " \t":
-                    cursor += 1
-                delimiter, cursor = _read_shell_word(text, cursor)
-                if delimiter:
-                    pending.append((delimiter, strip_tabs))
-                    position = cursor
-                    continue
-            position = end
-            continue
-        if char == "\n" and pending:
-            position += 1
-            for delimiter, strip_tabs in pending:
-                body: list[str] = []
-                closed = False
-                while position < len(text):
-                    end = text.find("\n", position)
-                    if end < 0:
-                        end = len(text)
-                    line = text[position:end]
-                    position = end + 1
-                    if (line.lstrip("\t") if strip_tabs else line) == delimiter:
-                        closed = True
-                        break
-                    body.append(line)
-                    if end == len(text):
-                        break
-                if closed:
-                    lines.extend(body)
-            pending = []
-            continue
-        position += 1
-    return lines
-
-
 def _credential_header_in(command: str) -> bool:
     return any(_HEADER_CREDENTIAL_RE.search(word) for word in _shell_words(command))
 
 
-def _credential_header_in_heredoc(command: str) -> bool:
-    return any(_HEADER_CREDENTIAL_RE.search(line) for line in _heredoc_lines(command))
+_HEREDOC_OPERATOR_SHAPE_RE = re.compile(r"(?<!<)<<(?!<)")
+
+
+def _credential_header_in_continuation(command: str) -> bool:
+    if not _HEREDOC_OPERATOR_SHAPE_RE.search(command):
+        return False
+    return any(_HEADER_CREDENTIAL_RE.search(line) for line in command.splitlines()[1:])
 _COMMAND_SEPARATOR_CHARS = frozenset("();|&")
 _ZIP_TOOLS = frozenset({"zip", "zipcloak"})
 _7Z_TOOLS = frozenset({"7z", "7zz", "7za", "7zr"})
@@ -695,7 +624,7 @@ def _args(raw: Any) -> dict:
 def _label(text: str, *, keep_tail: bool = False) -> str:
     """``text`` as one short backtick-free line; a probable credential becomes ``<redacted>``."""
     original = text
-    heredoc_credential = _credential_header_in_heredoc(original)
+    heredoc_credential = _credential_header_in_continuation(original)
     text = " ".join(display_text(text).split())
     if contains_secret(text) or _INLINE_CREDENTIAL_RE.search(text) or _credential_header_in(text) or heredoc_credential or _explicit_password_tool(original):
         return _REDACTED

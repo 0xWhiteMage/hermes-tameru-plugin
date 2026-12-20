@@ -690,6 +690,8 @@ def test_text_read_from_a_repo_file_is_never_scanned_for_errors(trail, payloads)
     "curl -H 'X-API-Key:hunter22secret' https://api.example/x",
     "curl -H 'X-API-Key:'hunter22secret https://api.example/x",
     "curl --header @- https://api.example/x <<'EOF'\nX-API-Key: hunter22secret\nEOF",
+    "curl --header @- https://api.example/x <<EOF\nX-API-Key: hunter22secret",
+    "echo $((1 << 3))\ncurl --header @- https://api.example/x <<EOF\nX-API-Key: hunter22secret\nEOF",
     "export DB_PASSWORD=Hunter2Hunter2 && run",
     "mysql -u root -pHunter2Hunter2 appdb", "mysqldump -pletmeinplease appdb", "mariadb -h db -pSecretword1",
     "sshpass -pHunter2Hunter2 ssh host", "7z a -pHunter2Hunter2 out.7z src",
@@ -873,10 +875,8 @@ def test_ordinary_commands_are_not_mistaken_for_credentials(trail, command):
 
 
 def test_a_herestring_does_not_hide_a_later_header_search(trail):
-    text = trail(
-        ("terminal", {"command": "cat <<< 'done'"}, run("")),
-        ("terminal", {"command": "grep -R Ocp-Apim-Subscription-Key: docs/"}, run("", 1)),
-    )
+    command = "cat <<< 'done'\ngrep -R Ocp-Apim-Subscription-Key: docs/"
+    text = trail(("terminal", {"command": command}, run("", 1)))
     assert "<redacted>" not in text
     assert "grep -R Ocp-Apim-Subscription-Key: docs/" in text
     assert "exit 1" in text
