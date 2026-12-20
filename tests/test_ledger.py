@@ -1032,6 +1032,7 @@ def test_fixed_string_searches_screen_regex_shaped_literals(trail):
         "grep --fixed 'X-API-Key:\\x41\\x42' docs/",
         "rg --fixed 'X-API-Key:[A-Za-z0-9]{32}' docs/",
         "egrep --fixe 'X-API-Key:\\d{3}' out",
+        "rg -F 'X-API-Key:*** X-Private-Key:hunter22secret' docs/",
     ):
         text = trail(("terminal", {"command": command}, run("")))
         assert "<redacted>" in text, command

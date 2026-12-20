@@ -449,7 +449,9 @@ def _search_pattern_credential(word: str, letters: frozenset[str] = frozenset(),
         if not _SEARCH_SYNTAX_RE.search(value):
             return True
         if fixed_string:
-            return _LITERAL_WORD_RE.search(value) is not None
+            if _LITERAL_WORD_RE.search(value):
+                return True
+            continue
         screened = _BRACKET_EXPR_RE.sub(
             lambda m: " " if _CLASS_SYNTAX_RE.search(m.group(0)[1:-1]) else m.group(0), value,
         )
