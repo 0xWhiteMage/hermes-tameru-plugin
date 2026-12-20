@@ -229,10 +229,11 @@ def _first_command_separator(text: str) -> int | None:
 
 def _credential_header_in(command: str) -> bool:
     words = _shell_words(command)
-    patterns = _search_pattern_indexes(command, words)
+    patterns, exe = _search_pattern_indexes(command, words)
+    letters = _SEARCH_ESCAPE_LETTERS.get(exe, frozenset())
     for index, word in enumerate(words):
         if index in patterns:
-            if _search_pattern_credential(word):
+            if _search_pattern_credential(word, letters):
                 return True
             continue
         if _HEADER_CREDENTIAL_RE.search(word):
@@ -267,26 +268,27 @@ _SEARCH_VALUE_LONG = frozenset({
 })
 
 
-def _search_pattern_indexes(command: str, words: list[str]) -> set[int]:
-    """Indexes of the words holding the pattern operand of a leading search command, if any.
+def _search_pattern_indexes(command: str, words: list[str]) -> tuple[set[int], str]:
+    """Indexes of the words holding the pattern operand of a leading search command, plus its tool name.
 
     Only the first simple command's operands classify: ``_shell_words`` flattens ``;`` ``|`` ``&`` and
     redirections away, so without the boundary a later command's ``-e`` or positional could be exempted as
     the leading search's pattern. The first segment's words are a prefix of ``words``; if that ever fails
-    the exemption is declined rather than guessed.
+    the exemption is declined rather than guessed. The tool name selects which escape letters are proven
+    regex syntax for the credential screen.
     """
     cut = _first_command_separator(command)
     if cut is not None:
         first = _shell_words(command[:cut])
         if first != words[: len(first)]:
-            return set()
+            return set(), ""
         words = first
     index = 0
     while True:
         while index < len(words) and _ENV_ASSIGNMENT_RE.match(words[index]):
             index += 1
         if index >= len(words):
-            return set()
+            return set(), ""
         exe = _exe_name(words[index])
         if exe not in _COMMAND_PREFIX_TOOLS:
             break
@@ -296,7 +298,7 @@ def _search_pattern_indexes(command: str, words: list[str]) -> set[int]:
         exe = "grep"
         args_start += 1
     if exe not in _SEARCH_PATTERN_TOOLS:
-        return set()
+        return set(), ""
     value_shorts = _SEARCH_VALUE_SHORT[exe]
     patterns: set[int] = set()
     positionals: list[int] = []
@@ -340,7 +342,7 @@ def _search_pattern_indexes(command: str, words: list[str]) -> set[int]:
         cursor += 1
     if not seen_pattern_option and not seen_file_option and positionals:
         patterns.add(positionals[0])
-    return {index for index in patterns if 0 <= index < len(words)}
+    return {index for index in patterns if 0 <= index < len(words)}, exe
 
 
 # A pattern operand is exempt from the header scan only while its header fragment is search syntax. The
@@ -354,11 +356,76 @@ _SEARCH_SYNTAX_RE = re.compile(r"[\\^$.*+?[\]{}|\"'`]")
 # a literal run safe.
 _BRACKET_EXPR_RE = re.compile(r"\[(?:\\.|[^\]\\])*\]")
 _CLASS_SYNTAX_RE = re.compile(r"\\|[^\\\[\]-]-[^\\\[\]]")
-# Escape pairs (`\w`, `\.`), counted quantifiers (`{32}`, `{3,}`) and group prefixes (`(?i)`, `(?i:`,
-# `(?P<name>`, `(?<=`, `(?#…)`) are regex syntax. Stripping them cannot hide literal credential text —
-# only the constructs themselves are removed — while bare metacharacters (`*+?^$|()`) carry no word
-# characters and simply never trigger the residue check.
-_REGEX_ESCAPE_RE = re.compile(r"\\[\s\S]")
+# Counted quantifiers (`{32}`, `{3,}`) and group prefixes (`(?i)`, `(?i:`, `(?P<name>`, `(?<=`, `(?#…)`)
+# are regex syntax in every covered dialect, and bare metacharacters (`*+?^$|()`) carry no word characters.
+# Escape letters proven to be regex syntax rather than literal text, per search dialect. grep/egrep get only
+# the GNU extensions BRE and ERE share (`\w` `\s` `\b`); `\d` is NOT one — grep reads it as a literal `d`,
+# and `\t`/`\n` stay literal too. rg gets the Rust regex classes, anchors and control escapes plus `\x`
+# hex (whose argument is consumed with it). fgrep is fixed-string: every escape is literal text, so nothing
+# is stripped and `\w` stays residue. `grep -P` keeps the conservative grep set — over-redaction, never a leak.
+_SEARCH_ESCAPE_LETTERS = {
+    "grep": frozenset("wWsSb"),
+    "egrep": frozenset("wWsSb"),
+    "rg": frozenset("dDsSwWbBAzaftnrvx"),
+    "fgrep": frozenset(),
+}
+_REGEX_HEX_DIGITS_RE = re.compile(r"[0-9A-Fa-f]+")
+
+
+def _regex_hex_end(text: str, index: int) -> int | None:
+    """End of a ``\\xHH``/``\\x{…}`` argument starting at ``index``, or None when it is not hex."""
+    if index >= len(text):
+        return None
+    if text[index] == "{":
+        end = text.find("}", index + 1)
+        if end != -1 and _REGEX_HEX_DIGITS_RE.fullmatch(text[index + 1:end]):
+            return end + 1
+        return None
+    if index + 1 < len(text) and _REGEX_HEX_DIGITS_RE.fullmatch(text[index:index + 2]):
+        return index + 2
+    return None
+
+
+def _strip_search_escapes(text: str, letters: frozenset[str]) -> str:
+    """Blank out ``\\x`` pairs that are proven regex syntax for the dialect; keep everything else as residue.
+
+    An escape before a punctuation character carries no word character, so dropping the pair cannot hide
+    credential text in any dialect. An escape before a letter or digit that the dialect does not prove —
+    `\\a`…`\\h`, `\\d` under grep, anything under fgrep — keeps both characters, so the letter still counts
+    as literal credential material. `\\x` counts only with a real hex argument: a bare or malformed one is
+    not proven syntax and stays residue.
+    """
+    out: list[str] = []
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if char != "\\" or index + 1 >= len(text):
+            out.append(char)
+            index += 1
+            continue
+        nxt = text[index + 1]
+        if nxt in letters:
+            if nxt == "x":
+                end = _regex_hex_end(text, index + 2)
+                if end is None:
+                    out.append(char)
+                    index += 1
+                    continue
+                out.append(" ")
+                index = end
+                continue
+            out.append(" ")
+            index += 2
+            continue
+        if nxt.isascii() and (nxt.isalnum() or nxt == "_"):
+            out.append(char)
+            index += 1
+            continue
+        out.append(" ")
+        index += 2
+    return "".join(out)
+
+
 _REGEX_QUANTIFIER_RE = re.compile(r"\{\d+(?:,\d*)?\}")
 _REGEX_GROUP_PREFIX_RE = re.compile(
     r"\(\?(?:P<[^>]*>|P=[^)]*\)|#[^)]*\]|[imsxU|+-]+\)?|[imsxU|+-]*:|<=|<!|=|!|\||<\w*>|>)"
@@ -366,7 +433,7 @@ _REGEX_GROUP_PREFIX_RE = re.compile(
 _LITERAL_WORD_RE = re.compile(r"[0-9A-Za-z_]")
 
 
-def _search_pattern_credential(word: str) -> bool:
+def _search_pattern_credential(word: str, letters: frozenset[str] = frozenset()) -> bool:
     """Whether an exempted search-pattern word still carries a populated credential header."""
     for match in _HEADER_VALUE_RE.finditer(word):
         value = match[1]
@@ -375,7 +442,7 @@ def _search_pattern_credential(word: str) -> bool:
         screened = _BRACKET_EXPR_RE.sub(
             lambda m: " " if _CLASS_SYNTAX_RE.search(m.group(0)[1:-1]) else m.group(0), value,
         )
-        screened = _REGEX_ESCAPE_RE.sub(" ", screened)
+        screened = _strip_search_escapes(screened, letters)
         screened = _REGEX_QUANTIFIER_RE.sub(" ", screened)
         screened = _REGEX_GROUP_PREFIX_RE.sub(" ", screened)
         if _LITERAL_WORD_RE.search(screened):

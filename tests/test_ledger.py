@@ -988,6 +988,34 @@ def test_regex_group_and_escape_constructs_in_a_pattern_stay_visible(trail):
     assert text.count("rg 'X-API-Key:***' docs/` -> exit 0") == 2
 
 
+def test_an_escape_literal_in_the_search_dialect_keeps_its_letters_as_residue(trail):
+    # `\a`…`\h` are ordinary letters to grep, `\d` is a literal `d` outside rg/PCRE, and fgrep has no
+    # escapes at all — stripping them would erase real credential text, so each family must redact.
+    for command in (
+        "grep 'X-Private-Key:\\a\\b\\c\\d\\e\\f\\g\\h' docs/",
+        "egrep 'X-API-Key:\\d+\\w' src/",
+        "fgrep 'X-API-Key:\\w\\w\\w\\w' logs/",
+        "rg 'X-API-Key:\\c\\e\\g\\h' out",
+        "rg 'X-API-Key:\\x{hunter22}' docs/",
+        "rg 'X-API-Key:\\x' docs/",
+        "rg 'X-API-Key:\\x4G' docs/",
+    ):
+        text = trail(("terminal", {"command": command}, run("")))
+        assert "<redacted>" in text, command
+
+
+def test_proven_dialect_escapes_stay_exempt_with_distinct_outcomes(trail):
+    text = trail(
+        ("terminal", {"command": "rg 'X-API-Key:\\d{3}-\\d{4}' docs/"}, run("miss", 1)),
+        ("terminal", {"command": "grep 'X-API-Key:\\w+\\s' src/"}, run("hit")),
+        ("terminal", {"command": "rg 'X-API-Key:\\x41\\x42' logs/"}, run("ok")),
+    )
+    # Each stays its own visible entry (values masked by the final redactor) with its own verdict.
+    assert "<redacted>" not in text
+    assert text.count("X-API-Key:***") == 3
+    assert "docs/` -> exit 1" in text
+
+
 def test_a_herestring_does_not_hide_a_later_header_search(trail):
     command = "cat <<< 'done'\ngrep -R Ocp-Apim-Subscription-Key: docs/"
     text = trail(("terminal", {"command": command}, run("", 1)))
