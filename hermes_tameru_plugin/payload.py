@@ -357,8 +357,26 @@ def _package_test_invocation(args: list[str]) -> bool:
     return index is not None and index < len(args) and args[index] == "test"
 
 
-_JOURNAL_VALUE_SHORT_OPTIONS = frozenset("MSUctupgDF")
+_JOURNAL_VALUE_SHORT_OPTIONS = frozenset("MSUcutTpgDFi")
 _JOURNAL_OPTIONAL_VALUE_SHORT_OPTIONS = frozenset("bn")
+_JOURNAL_VALID_SHORT_OPTIONS = frozenset("hMSUcbkuItTpgefnroxWlamDiqFN")
+_JOURNAL_ACTION_OPTIONS = frozenset({
+    "--help", "--version", "--fields", "--field", "--disk-usage", "--vacuum-size",
+    "--vacuum-files", "--vacuum-time", "--verify", "--sync", "--relinquish-var",
+    "--smart-relinquish-var", "--flush", "--rotate", "--header", "--list-boots",
+    "--list-catalog", "--list-invocations", "--dump-catalog", "--update-catalog", "--setup-keys",
+})
+_JOURNAL_QUERY_OPTIONS = frozenset({
+    "--system", "--user", "--machine", "--since", "--until", "--cursor", "--after-cursor",
+    "--show-cursor", "--cursor-file", "--boot", "--dmesg", "--unit", "--user-unit",
+    "--invocation", "--identifier", "--exclude-identifier", "--priority", "--facility",
+    "--grep", "--case-sensitive", "--pager-end", "--follow", "--lines", "--no-tail",
+    "--reverse", "--utc", "--catalog", "--no-full", "--full", "--all", "--quiet",
+    "--synchronize-on-exit", "--no-pager", "--no-hostname", "--merge", "--directory",
+    "--file", "--root", "--image", "--image-policy", "--namespace", "--truncate-newline",
+    "--output-fields", "--interval", "--verify-key", "--force",
+})
+_JOURNAL_LONG_OPTIONS = _JOURNAL_ACTION_OPTIONS | _JOURNAL_QUERY_OPTIONS | {"--output"}
 
 
 def _short_cluster_has_output_option(cluster: str) -> bool:
@@ -376,14 +394,41 @@ def _short_cluster_has_output_option(cluster: str) -> bool:
     return False
 
 
-def _journalctl_log_invocation(args: list[str]) -> bool:
-    """Whether journalctl was asked for its ordinary text output, not a structured/export format."""
-    for arg in args:
-        if arg == "--output" or arg.startswith("--output="):
+def _short_cluster_has_action_option(cluster: str) -> bool:
+    """Whether a clustered short-option token invokes a journalctl command instead of a log query."""
+    index = 0
+    while index < len(cluster):
+        option = cluster[index]
+        if option in "hN" or option == "F" or option not in _JOURNAL_VALID_SHORT_OPTIONS:
+            return True
+        if option in _JOURNAL_VALUE_SHORT_OPTIONS:
             return False
+        if option in _JOURNAL_OPTIONAL_VALUE_SHORT_OPTIONS and index + 1 < len(cluster):
+            return False
+        index += 1
+    return False
+
+
+def _journalctl_log_invocation(args: list[str]) -> bool:
+    """Whether journalctl was asked for ordinary log entries, not structured output or a command."""
+    for arg in args:
+        if arg.startswith("--"):
+            if arg == "--output" or arg.startswith("--output="):
+                return False
+            # journalctl accepts unambiguous long-option abbreviations (``--hea`` is ``--header``).
+            # Judge a prefix against the whole inventory: ``--no`` is not a query just because several
+            # query options start with it, and a prefix that can resolve to an action is not a log query.
+            action_name = arg.split("=", 1)[0]
+            matches = [option for option in _JOURNAL_LONG_OPTIONS if option.startswith(action_name)]
+            if len(action_name) > 2 and action_name not in _JOURNAL_QUERY_OPTIONS and (
+                len(matches) != 1 or matches[0] not in _JOURNAL_QUERY_OPTIONS
+            ):
+                return False
         # Short options can be clustered (``-fo cat`` is ``-f -o cat``), but a letter after a
         # value-taking option is that option's value (``-udocker`` is unit ``docker``).
-        if arg.startswith("-") and not arg.startswith("--") and _short_cluster_has_output_option(arg[1:]):
+        if arg.startswith("-") and not arg.startswith("--") and (
+            _short_cluster_has_output_option(arg[1:]) or _short_cluster_has_action_option(arg[1:])
+        ):
             return False
     return True
 
