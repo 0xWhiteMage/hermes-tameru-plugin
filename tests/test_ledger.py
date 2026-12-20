@@ -685,6 +685,8 @@ def test_text_read_from_a_repo_file_is_never_scanned_for_errors(trail, payloads)
     "curl -H 'X-Private-Key: hunter22secret' https://api.example/x",
     "curl -H 'X-Access-Key: hunter22secret' https://api.example/x",
     "curl -H 'X-Session-Key: hunter22secret' https://api.example/x",
+    "curl -H 'X-Functions-Key: hunter22secret' https://api.example/x",
+    "curl -H 'Ocp-Apim-Subscription-Key: hunter22secret' https://api.example/x",
     "export DB_PASSWORD=Hunter2Hunter2 && run",
     "mysql -u root -pHunter2Hunter2 appdb", "mysqldump -pletmeinplease appdb", "mariadb -h db -pSecretword1",
     "sshpass -pHunter2Hunter2 ssh host", "7z a -pHunter2Hunter2 out.7z src",
