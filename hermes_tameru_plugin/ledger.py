@@ -129,11 +129,61 @@ _INLINE_CREDENTIAL_RE = re.compile(
     r"(?:^|\s)-p(?!\d{1,5}(?:\s|$))(?=\S*(?-i:[\dA-Z!-/:-@\[-`{-~]))\S{4,}"  # elsewhere -pSecret1 (a digit, capital or symbol), not -p2222, -print, -prune, -pedantic
     r"|(?:^|\s)-u\s*[^\s:@]+:\S{3,}"
     r"|\b\w*(?:PASS(?:WORD|WD)?|SECRET|TOKEN|API_?KEY|PRIVATE_?KEY)\s*=\s*\S{3,}"      # GITHUB_TOKEN=..., not MAX_TOKENS=4096
-    r"|\b(?:proxy-authorization|authorization|x-[a-z0-9_-]*(?:pass(?:word|wd)?|passphrase|secret|token|api[-_]?key|private[-_]?key)(?=\s*:)|private[-_]token|access[-_]token|auth[-_]token|api[-_]key|client[-_]secret|secret[-_]key|private[-_]key|access[-_]key|auth[-_]key|session[-_]key|signing[-_]key|encryption[-_]key|functions[-_]key|subscription[-_]key)\s*:\s*[^\s\"']"
     r"|--(?:password|passwd|token|secret|api-?key)(?:=|\s+\S)"                          # a flag with a value, not --token-limit
     r"|\bbearer\s+\S{8,}",
     re.IGNORECASE,
 )
+
+_HEADER_CREDENTIAL_RE = re.compile(
+    r"\b(?:proxy-authorization|authorization|x-[a-z0-9_-]*(?:pass(?:word|wd)?|passphrase|secret|token|api[-_]?key|private[-_]?key)(?=\s*:)|private[-_]token|access[-_]token|auth[-_]token|api[-_]key|client[-_]secret|secret[-_]key|private[-_]key|access[-_]key|auth[-_]key|session[-_]key|signing[-_]key|encryption[-_]key|functions[-_]key|subscription[-_]key)\s*:\s*[^\s\"']",
+    re.IGNORECASE,
+)
+
+
+def _shell_words(text: str) -> list[str]:
+    """Approximate POSIX shell words: quotes concatenate into one word and are removed; whitespace and command separators split."""
+    words: list[str] = []
+    word: list[str] = []
+    quote = ""
+    escaped = False
+    for char in text:
+        if escaped:
+            word.append(char)
+            escaped = False
+            continue
+        if quote == "'":
+            if char == "'":
+                quote = ""
+            else:
+                word.append(char)
+            continue
+        if quote == '"':
+            if char == '"':
+                quote = ""
+            elif char == "\\":
+                escaped = True
+            else:
+                word.append(char)
+            continue
+        if char in "'\"":
+            quote = char
+        elif char == "\\":
+            escaped = True
+        elif char.isspace() or char in ";|&<>()":
+            if word:
+                words.append("".join(word))
+                word = []
+        else:
+            word.append(char)
+    if escaped:
+        word.append("\\")
+    if word:
+        words.append("".join(word))
+    return words
+
+
+def _credential_header_in(command: str) -> bool:
+    return any(_HEADER_CREDENTIAL_RE.search(word) for word in _shell_words(command))
 _COMMAND_SEPARATOR_CHARS = frozenset("();|&")
 _ZIP_TOOLS = frozenset({"zip", "zipcloak"})
 _7Z_TOOLS = frozenset({"7z", "7zz", "7za", "7zr"})
@@ -558,7 +608,7 @@ def _label(text: str, *, keep_tail: bool = False) -> str:
     """``text`` as one short backtick-free line; a probable credential becomes ``<redacted>``."""
     original = text
     text = " ".join(display_text(text).split())
-    if contains_secret(text) or _INLINE_CREDENTIAL_RE.search(text) or _explicit_password_tool(original):
+    if contains_secret(text) or _INLINE_CREDENTIAL_RE.search(text) or _credential_header_in(text) or _explicit_password_tool(original):
         return _REDACTED
     text = text.replace("`", "'")
     if len(text) <= _LABEL_CHARS:
