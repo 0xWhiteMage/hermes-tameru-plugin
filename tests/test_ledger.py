@@ -872,6 +872,16 @@ def test_ordinary_commands_are_not_mistaken_for_credentials(trail, command):
     assert command in trail(("terminal", {"command": command}, run("")))
 
 
+def test_a_herestring_does_not_hide_a_later_header_search(trail):
+    text = trail(
+        ("terminal", {"command": "cat <<< 'done'"}, run("")),
+        ("terminal", {"command": "grep -R Ocp-Apim-Subscription-Key: docs/"}, run("", 1)),
+    )
+    assert "<redacted>" not in text
+    assert "grep -R Ocp-Apim-Subscription-Key: docs/" in text
+    assert "exit 1" in text
+
+
 def test_a_backtick_substitution_does_not_make_find_options_look_like_zip_passwords(trail):
     text = trail(("terminal", {"command": "zip out.zip `find -P .`"}, run("")))
     assert "zip out.zip" in text and "<redacted>" not in text

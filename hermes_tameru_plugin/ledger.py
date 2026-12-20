@@ -140,71 +140,129 @@ _HEADER_CREDENTIAL_RE = re.compile(
 )
 
 
-def _shell_words(text: str) -> list[str]:
-    """Approximate POSIX shell words: quotes concatenate into one word and are removed; whitespace and command separators split."""
-    words: list[str] = []
+def _read_shell_word(text: str, position: int) -> tuple[str, int]:
     word: list[str] = []
     quote = ""
     escaped = False
-    for char in text:
+    while position < len(text):
+        char = text[position]
         if escaped:
             word.append(char)
             escaped = False
-            continue
-        if quote == "'":
+        elif quote == "'":
             if char == "'":
                 quote = ""
             else:
                 word.append(char)
-            continue
-        if quote == '"':
+        elif quote == '"':
             if char == '"':
                 quote = ""
             elif char == "\\":
                 escaped = True
             else:
                 word.append(char)
-            continue
-        if char in "'\"":
+        elif char in "'\"":
             quote = char
         elif char == "\\":
             escaped = True
         elif char.isspace() or char in ";|&<>()":
-            if word:
-                words.append("".join(word))
-                word = []
+            break
         else:
             word.append(char)
+        position += 1
     if escaped:
         word.append("\\")
-    if word:
-        words.append("".join(word))
+    return "".join(word), position
+
+
+def _shell_words(text: str) -> list[str]:
+    words: list[str] = []
+    position = 0
+    while position < len(text):
+        while position < len(text) and (text[position].isspace() or text[position] in ";|&<>()"):
+            position += 1
+        if position >= len(text):
+            break
+        word, end = _read_shell_word(text, position)
+        if word:
+            words.append(word)
+        position = max(end, position + 1)
     return words
-
-
-_HEREDOC_OPERATOR_RE = re.compile(
-    r"<<(-)?[ \t]*(?:'([^'\n]+)'|\"([^\"\n]+)\"|([^\s;|&]+))",
-)
 
 
 def _heredoc_lines(text: str) -> list[str]:
     lines: list[str] = []
-    for match in _HEREDOC_OPERATOR_RE.finditer(text):
-        delimiter = match.group(2) or match.group(3) or match.group(4)
-        strip_tabs = match.group(1) == "-"
-        line_end = text.find("\n", match.end())
-        if not delimiter or line_end < 0:
+    pending: list[tuple[str, bool]] = []
+    position = 0
+    quote = ""
+    escaped = False
+    while position < len(text):
+        char = text[position]
+        if escaped:
+            escaped = False
+            position += 1
             continue
-        position = line_end + 1
-        while position < len(text):
-            end = text.find("\n", position)
-            if end < 0:
-                end = len(text)
-            line = text[position:end]
-            if (line.lstrip("\t") if strip_tabs else line) == delimiter:
-                break
-            lines.append(line)
-            position = end + 1
+        if quote == "'":
+            if char == "'":
+                quote = ""
+            position += 1
+            continue
+        if quote == '"':
+            if char == '"':
+                quote = ""
+            elif char == "\\":
+                escaped = True
+            position += 1
+            continue
+        if char in "'\"":
+            quote = char
+            position += 1
+            continue
+        if char == "\\":
+            escaped = True
+            position += 1
+            continue
+        if char == "<":
+            end = position
+            while end < len(text) and text[end] == "<":
+                end += 1
+            if end - position == 2:
+                cursor = end
+                strip_tabs = False
+                if cursor < len(text) and text[cursor] == "-":
+                    strip_tabs = True
+                    cursor += 1
+                while cursor < len(text) and text[cursor] in " \t":
+                    cursor += 1
+                delimiter, cursor = _read_shell_word(text, cursor)
+                if delimiter:
+                    pending.append((delimiter, strip_tabs))
+                    position = cursor
+                    continue
+            position = end
+            continue
+        if char == "\n" and pending:
+            position += 1
+            for delimiter, strip_tabs in pending:
+                body: list[str] = []
+                closed = False
+                while position < len(text):
+                    end = text.find("\n", position)
+                    if end < 0:
+                        end = len(text)
+                    line = text[position:end]
+                    position = end + 1
+                    if (line.lstrip("\t") if strip_tabs else line) == delimiter:
+                        closed = True
+                        break
+                    body.append(line)
+                    if end == len(text):
+                        break
+                if closed:
+                    lines.extend(body)
+            pending = []
+            continue
+        position += 1
     return lines
 
 
