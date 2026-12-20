@@ -313,7 +313,10 @@ def _search_pattern_indexes(command: str, words: list[str]) -> tuple[set[int], s
             options = False
         elif options and arg.startswith("--"):
             name, has_value, _ = arg[2:].partition("=")
-            if name == "fixed-strings":
+            if name == "fixed-strings" or (len(name) >= 3 and "fixed-strings".startswith(name)):
+                # `--fixed-strings` and its unambiguous abbreviations (`--fix`, `--fixed`, …) all select
+                # fixed-string mode under GNU getopt; treating them any other way would strip escapes
+                # that are literal credential text there.
                 fixed_string = True
             elif name == "regexp":
                 seen_pattern_option = True

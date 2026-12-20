@@ -1026,6 +1026,12 @@ def test_fixed_string_searches_screen_regex_shaped_literals(trail):
         "rg --fixed-strings 'X-API-Key:[A-Za-z0-9]{32}' docs/",
         "grep -F 'X-API-Key:\\w\\w\\w\\w' docs/",
         "fgrep 'X-API-Key:[A-Za-z0-9]{32}' docs/",
+        # GNU getopt accepts unambiguous long-option abbreviations: `--fix`, `--fixed`, … are
+        # `--fixed-strings` too, so the same literal screening must apply.
+        "grep --fix 'X-API-Key:\\w\\w\\w\\w' docs/",
+        "grep --fixed 'X-API-Key:\\x41\\x42' docs/",
+        "rg --fixed 'X-API-Key:[A-Za-z0-9]{32}' docs/",
+        "egrep --fixe 'X-API-Key:\\d{3}' out",
     ):
         text = trail(("terminal", {"command": command}, run("")))
         assert "<redacted>" in text, command
