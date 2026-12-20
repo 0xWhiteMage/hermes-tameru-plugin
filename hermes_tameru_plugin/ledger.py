@@ -356,6 +356,7 @@ _SEARCH_SYNTAX_RE = re.compile(r"[\\^$.*+?[\]{}|\"'`]")
 # a literal run safe.
 _BRACKET_EXPR_RE = re.compile(r"\[(?:\\.|[^\]\\])*\]")
 _CLASS_SYNTAX_RE = re.compile(r"\\|[^\\\[\]-]-[^\\\[\]]")
+_POSIX_CLASS_RE = re.compile(r"\[:(?:alnum|alpha|ascii|blank|cntrl|digit|graph|lower|print|punct|space|upper|word|xdigit):\]")
 # Counted quantifiers (`{32}`, `{3,}`) and group prefixes (`(?i)`, `(?i:`, `(?P<name>`, `(?<=`, `(?#…)`)
 # are regex syntax in every covered dialect, and bare metacharacters (`*+?^$|()`) carry no word characters.
 # Escape letters proven to be regex syntax rather than literal text, per search dialect. grep/egrep get only
@@ -442,6 +443,7 @@ def _search_pattern_credential(word: str, letters: frozenset[str] = frozenset())
         screened = _BRACKET_EXPR_RE.sub(
             lambda m: " " if _CLASS_SYNTAX_RE.search(m.group(0)[1:-1]) else m.group(0), value,
         )
+        screened = _POSIX_CLASS_RE.sub(" ", screened)
         screened = _strip_search_escapes(screened, letters)
         screened = _REGEX_QUANTIFIER_RE.sub(" ", screened)
         screened = _REGEX_GROUP_PREFIX_RE.sub(" ", screened)
