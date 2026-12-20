@@ -846,6 +846,7 @@ def test_failing_entries_are_the_last_to_be_left_out_when_the_room_runs_short(tr
     "ssh -p2222 deploy@host", "psql -p5432 appdb", "mysql -P3306 appdb", "npm run build --token-limit 5", "MAX_TOKENS=4096 python run.py",
     "curl -H 'X-Request-Id: tracevalue' https://api.example/x", "curl -H 'Max-Tokens: 4096' https://api.example/x",
     "curl -H 'X-Token-Limit: 4096' https://api.example/x",
+    "curl -H 'X-Idempotency-Key: request-123' https://api.example/x", "curl -H 'X-Cache-Key: shard-7' https://api.example/x",
     "echo Generate a passphrase: preferably six random words",
     "docker run -p 8080:80 nginx", "pytest -p no:cacheprovider tests/",
     "find . -name '*.py' -print", "find . -name '*.7z' -print", "find . -name '*.mysql' -print", "find . -name \"mysql\" -print", "find src -type d -prune -o -print", "gcc -pedantic -Wall main.c", "cp -pr src dst",
