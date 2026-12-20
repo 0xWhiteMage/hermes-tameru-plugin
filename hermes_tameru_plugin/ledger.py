@@ -365,13 +365,13 @@ _POSIX_CLASS_RE = re.compile(r"\[:(?:alnum|alpha|ascii|blank|cntrl|digit|graph|l
 # Counted quantifiers (`{32}`, `{3,}`) and group prefixes (`(?i)`, `(?i:`, `(?P<name>`, `(?<=`, `(?#…)`)
 # are regex syntax in every covered dialect, and bare metacharacters (`*+?^$|()`) carry no word characters.
 # Escape letters proven to be regex syntax rather than literal text, per search dialect. grep/egrep get only
-# the GNU extensions BRE and ERE share (`\w` `\s` `\b`); `\d` is NOT one — grep reads it as a literal `d`,
-# and `\t`/`\n` stay literal too. rg gets the Rust regex classes, anchors and control escapes plus `\x`
+# the GNU alphanumeric extensions BRE and ERE share (`\w` `\s` `\b`/`\B` and backreferences); `\d` is
+# NOT one — grep reads it as a literal `d`, and `\t`/`\n` stay literal too. rg gets the Rust regex classes, anchors and control escapes plus `\x`
 # hex (whose argument is consumed with it). fgrep is fixed-string: every escape is literal text, so nothing
 # is stripped and `\w` stays residue. `grep -P` keeps the conservative grep set — over-redaction, never a leak.
 _SEARCH_ESCAPE_LETTERS = {
-    "grep": frozenset("wWsSb"),
-    "egrep": frozenset("wWsSb"),
+    "grep": frozenset("wWsSbB123456789"),
+    "egrep": frozenset("wWsSbB123456789"),
     "rg": frozenset("dDsSwWbBAzaftnrvx"),
     "fgrep": frozenset(),
 }

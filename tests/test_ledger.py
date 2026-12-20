@@ -1031,6 +1031,16 @@ def test_fixed_string_searches_screen_regex_shaped_literals(trail):
         assert "<redacted>" in text, command
 
 
+def test_grep_assertions_and_backreferences_stay_visible(trail):
+    text = trail(
+        ("terminal", {"command": "grep 'X-API-Key:([a-z])\\1\\B' docs/"}, run("miss", 1)),
+        ("terminal", {"command": "egrep 'X-API-Key:\\B([[:alpha:]])\\1' docs/"}, run("hit")),
+    )
+    assert "<redacted>" not in text
+    assert text.count("X-API-Key:") == 2
+    assert "docs/` -> exit 1" in text
+
+
 def test_proven_dialect_escapes_stay_exempt_with_distinct_outcomes(trail):
     text = trail(
         ("terminal", {"command": "rg 'X-API-Key:\\d{3}-\\d{4}' docs/"}, run("miss", 1)),
