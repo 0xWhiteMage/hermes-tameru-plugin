@@ -948,6 +948,23 @@ def test_a_regex_fragment_pattern_stays_exempt_but_a_token_run_does_not(trail):
     assert "abcdef1234567890" not in text
 
 
+def test_regex_class_ranges_in_a_pattern_do_not_collapse_distinct_searches(trail):
+    text = trail(
+        ("terminal", {"command": "grep -e 'X-Private-Key:[A-Za-z0-9]{32}' file"}, run("miss", exit_code=1)),
+        ("terminal", {"command": "grep -e 'X-Access-Key:[A-Za-z0-9]{32}' file"}, run("hit")),
+    )
+    # Range syntax inside a character class is not a credential run: the two searches keep their own
+    # labels and verdicts instead of merging under `<redacted>`.
+    assert "<redacted>" not in text
+    assert "grep -e 'X-Private-Key:[A-Za-z0-9]{32}' file` -> exit 1" in text
+    assert "grep -e 'X-Access-Key:[A-Za-z0-9]{32}' file` -> exit 0" in text
+
+
+def test_a_literal_run_inside_pattern_brackets_still_redacts(trail):
+    text = trail(("terminal", {"command": "rg 'X-API-Key:[hunter22secret]' docs/"}, run("")))
+    assert "<redacted>" in text and "hunter22" not in text
+
+
 def test_a_herestring_does_not_hide_a_later_header_search(trail):
     command = "cat <<< 'done'\ngrep -R Ocp-Apim-Subscription-Key: docs/"
     text = trail(("terminal", {"command": command}, run("", 1)))

@@ -349,13 +349,23 @@ def _search_pattern_indexes(command: str, words: list[str]) -> set[int]:
 _HEADER_VALUE_RE = re.compile(_HEADER_CREDENTIAL_NAME_RE + r"[\"']?(\S+)", re.IGNORECASE)
 _SEARCH_SYNTAX_RE = re.compile(r"[\\^$.*+?[\]{}|\"'`]")
 _CREDENTIAL_RUN_RE = re.compile(r"[A-Za-z0-9_./+=-]{8,}")
+# A bracket expression is regex syntax, not credential text, only when its body shows class structure — a
+# `-` range or an escape. `[A-Za-z0-9]` masks; `[hunter22secret]` stays screened: brackets alone do not make
+# a literal run safe. Runs outside the class are still checked, so `abc12345[0-9]` keeps redacting.
+_BRACKET_EXPR_RE = re.compile(r"\[(?:\\.|[^\]\\])*\]")
+_CLASS_SYNTAX_RE = re.compile(r"\\|[^\\\[\]-]-[^\\\[\]]")
 
 
 def _search_pattern_credential(word: str) -> bool:
     """Whether an exempted search-pattern word still carries a populated credential header."""
     for match in _HEADER_VALUE_RE.finditer(word):
         value = match[1]
-        if not (_SEARCH_SYNTAX_RE.search(value) and not _CREDENTIAL_RUN_RE.search(value)):
+        if not _SEARCH_SYNTAX_RE.search(value):
+            return True
+        screened = _BRACKET_EXPR_RE.sub(
+            lambda m: " " if _CLASS_SYNTAX_RE.search(m.group(0)[1:-1]) else m.group(0), value,
+        )
+        if _CREDENTIAL_RUN_RE.search(screened):
             return True
     return False
 
