@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import sys
+import threading
 import types
 
 import pytest
@@ -56,6 +57,20 @@ def test_clones_do_not_share_mutable_state():
     assert "aaaaaaaa" not in engine._store
     clone._warnings.append("w")
     assert "w" not in engine._warnings
+
+
+def test_a_clone_drops_the_bound_host_handles_the_source_keeps():
+    """``prepared_compaction`` (locks/events), ``_session_db`` and ``_persistence`` belong to the
+    bound agent: a fully bound source clones without them — the uncopyable lock must not reach
+    ``deepcopy`` — while the source keeps every handle."""
+    engine, _ = _loaded_engine()
+    engine.prepared_compaction = types.SimpleNamespace(lock=threading.Lock())
+    engine._session_db = object()
+    engine._persistence = object()
+    clone = engine.clone_for_agent()
+    for attr in ("prepared_compaction", "_session_db", "_persistence"):
+        assert getattr(clone, attr, None) is None
+        assert getattr(engine, attr) is not None
 
 
 def test_a_clone_works_as_an_engine():

@@ -422,15 +422,19 @@ def test_hermes_reads_the_match_count_of_a_rendered_search_row(cc):
     original = hp.search_files_result([(f"src/m{i}.py", i, f"def handler_{i}(): pass") for i in range(12)])
     row = rendered_row(cc, "search_files", args, original, body="src/m3.py\n  3: def handler_3(): pass")
     bare = rendered_row(cc, "search_files", args, original, with_meta=False)
-    # Generation split: the pin's ``_sum_search_files`` regex-scans the whole row and finds the
-    # meta line's ``"total_count"``; current main's ``search_stub`` parses only a whole-body JSON
-    # document or a ``<tool-result-metadata>``/``<persisted-output>`` envelope, so the rendered
-    # row's second-line meta is invisible and the count degrades to ``?``. If upstream restores a
-    # text fallback this flips back to ``12``.
-    structured = hasattr(importlib.import_module("agent.context_compressor_prune"), "_search_fields")
-    expected = "?" if structured else "12"
-    assert f"-> {expected} matches" in cc._summarize_tool_result("search_files", json.dumps(args), row)
     assert "-> ? matches" in cc._summarize_tool_result("search_files", json.dumps(args), bare)
+    # The pin's ``_sum_search_files`` regex-scans the whole row and finds the meta line's
+    # ``"total_count"``. Current main's ``search_stub``/``_search_fields`` parses only a
+    # whole-body JSON document or a ``<tool-result-metadata>``/``<persisted-output>`` envelope at
+    # the start of the content, so the rendered row's second-line meta is invisible there and the
+    # count degrades to ``?``. No render arrangement feeds it: the row contract is header-first,
+    # and ``_json_dict`` needs the whole body to be one JSON object. Whether main should regain a
+    # text fallback — or the row format should carry the count in a structured envelope — is a
+    # maintainer-scoped product decision, so the desired outcome stays asserted and the gap is an
+    # expected failure on that generation rather than codified compatibility.
+    if hasattr(importlib.import_module("agent.context_compressor_prune"), "_search_fields"):
+        pytest.xfail("main search_stub cannot read the rendered meta line (product decision pending)")
+    assert "-> 12 matches" in cc._summarize_tool_result("search_files", json.dumps(args), row)
 
 
 @pytest.mark.real_hermes
