@@ -139,7 +139,7 @@ _HEADER_CREDENTIAL_NAME_RE = (
     r"|private[-_]token|access[-_]token|auth[-_]token|api[-_]key|client[-_]secret|secret[-_]key|private[-_]key|access[-_]key|auth[-_]key"
     r"|session[-_]key|signing[-_]key|encryption[-_]key|functions[-_]key|subscription[-_]key)\s*:\s*"
 )
-_HEADER_CREDENTIAL_RE = re.compile(_HEADER_CREDENTIAL_NAME_RE + r"[^\s\"']", re.IGNORECASE)
+_HEADER_CREDENTIAL_RE = re.compile(_HEADER_CREDENTIAL_NAME_RE + r"[\"']?[^\s\"']", re.IGNORECASE)
 _HEADER_CREDENTIAL_DATA_RE = re.compile(_HEADER_CREDENTIAL_NAME_RE + r"\S", re.IGNORECASE)
 
 
