@@ -1020,6 +1020,17 @@ def test_an_escape_literal_in_the_search_dialect_keeps_its_letters_as_residue(tr
         assert "<redacted>" in text, command
 
 
+def test_fixed_string_searches_screen_regex_shaped_literals(trail):
+    for command in (
+        "rg -F 'X-API-Key:\\x41\\x42' docs/",
+        "rg --fixed-strings 'X-API-Key:[A-Za-z0-9]{32}' docs/",
+        "grep -F 'X-API-Key:\\w\\w\\w\\w' docs/",
+        "fgrep 'X-API-Key:[A-Za-z0-9]{32}' docs/",
+    ):
+        text = trail(("terminal", {"command": command}, run("")))
+        assert "<redacted>" in text, command
+
+
 def test_proven_dialect_escapes_stay_exempt_with_distinct_outcomes(trail):
     text = trail(
         ("terminal", {"command": "rg 'X-API-Key:\\d{3}-\\d{4}' docs/"}, run("miss", 1)),

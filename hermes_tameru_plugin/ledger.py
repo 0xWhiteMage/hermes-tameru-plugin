@@ -229,11 +229,11 @@ def _first_command_separator(text: str) -> int | None:
 
 def _credential_header_in(command: str) -> bool:
     words = _shell_words(command)
-    patterns, exe = _search_pattern_indexes(command, words)
+    patterns, exe, fixed_string = _search_pattern_indexes(command, words)
     letters = _SEARCH_ESCAPE_LETTERS.get(exe, frozenset())
     for index, word in enumerate(words):
         if index in patterns:
-            if _search_pattern_credential(word, letters):
+            if _search_pattern_credential(word, letters, fixed_string=fixed_string):
                 return True
             continue
         if _HEADER_CREDENTIAL_RE.search(word):
@@ -268,8 +268,8 @@ _SEARCH_VALUE_LONG = frozenset({
 })
 
 
-def _search_pattern_indexes(command: str, words: list[str]) -> tuple[set[int], str]:
-    """Indexes of the words holding the pattern operand of a leading search command, plus its tool name.
+def _search_pattern_indexes(command: str, words: list[str]) -> tuple[set[int], str, bool]:
+    """Indexes of the words holding the pattern operand of a leading search command, plus its tool and fixed-string mode.
 
     Only the first simple command's operands classify: ``_shell_words`` flattens ``;`` ``|`` ``&`` and
     redirections away, so without the boundary a later command's ``-e`` or positional could be exempted as
@@ -281,14 +281,14 @@ def _search_pattern_indexes(command: str, words: list[str]) -> tuple[set[int], s
     if cut is not None:
         first = _shell_words(command[:cut])
         if first != words[: len(first)]:
-            return set(), ""
+            return set(), "", False
         words = first
     index = 0
     while True:
         while index < len(words) and _ENV_ASSIGNMENT_RE.match(words[index]):
             index += 1
         if index >= len(words):
-            return set(), ""
+            return set(), "", False
         exe = _exe_name(words[index])
         if exe not in _COMMAND_PREFIX_TOOLS:
             break
@@ -298,12 +298,13 @@ def _search_pattern_indexes(command: str, words: list[str]) -> tuple[set[int], s
         exe = "grep"
         args_start += 1
     if exe not in _SEARCH_PATTERN_TOOLS:
-        return set(), ""
+        return set(), "", False
     value_shorts = _SEARCH_VALUE_SHORT[exe]
     patterns: set[int] = set()
     positionals: list[int] = []
     seen_pattern_option = False
     seen_file_option = False
+    fixed_string = exe == "fgrep"
     options = True
     cursor = args_start
     while cursor < len(words):
@@ -312,7 +313,9 @@ def _search_pattern_indexes(command: str, words: list[str]) -> tuple[set[int], s
             options = False
         elif options and arg.startswith("--"):
             name, has_value, _ = arg[2:].partition("=")
-            if name == "regexp":
+            if name == "fixed-strings":
+                fixed_string = True
+            elif name == "regexp":
                 seen_pattern_option = True
                 patterns.add(cursor if has_value else cursor + 1)
                 if not has_value:
@@ -327,6 +330,8 @@ def _search_pattern_indexes(command: str, words: list[str]) -> tuple[set[int], s
             cluster = 1
             while cluster < len(arg):
                 char = arg[cluster]
+                if char == "F":
+                    fixed_string = True
                 if char in value_shorts:
                     if char == "e":
                         seen_pattern_option = True
@@ -342,7 +347,7 @@ def _search_pattern_indexes(command: str, words: list[str]) -> tuple[set[int], s
         cursor += 1
     if not seen_pattern_option and not seen_file_option and positionals:
         patterns.add(positionals[0])
-    return {index for index in patterns if 0 <= index < len(words)}, exe
+    return {index for index in patterns if 0 <= index < len(words)}, exe, fixed_string
 
 
 # A pattern operand is exempt from the header scan only while its header fragment is search syntax. The
@@ -434,12 +439,14 @@ _REGEX_GROUP_PREFIX_RE = re.compile(
 _LITERAL_WORD_RE = re.compile(r"[0-9A-Za-z_]")
 
 
-def _search_pattern_credential(word: str, letters: frozenset[str] = frozenset()) -> bool:
+def _search_pattern_credential(word: str, letters: frozenset[str] = frozenset(), *, fixed_string: bool = False) -> bool:
     """Whether an exempted search-pattern word still carries a populated credential header."""
     for match in _HEADER_VALUE_RE.finditer(word):
         value = match[1]
         if not _SEARCH_SYNTAX_RE.search(value):
             return True
+        if fixed_string:
+            return _LITERAL_WORD_RE.search(value) is not None
         screened = _BRACKET_EXPR_RE.sub(
             lambda m: " " if _CLASS_SYNTAX_RE.search(m.group(0)[1:-1]) else m.group(0), value,
         )
