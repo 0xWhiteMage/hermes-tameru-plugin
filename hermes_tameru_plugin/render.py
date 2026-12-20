@@ -113,11 +113,13 @@ def parse_header(content: str) -> dict | None:
 def for_summary(content: str) -> str:
     """``content`` as the summarizer and Hermes' anchor index should read it (anything but a current row: as is).
 
-    A header-only row (its text is gone) is cut to Hermes' own one-line summary that opens it: the counts, the
-    omitted categories and the ``ref`` are bookkeeping of the prompt cache and the recovery tool, not facts a
-    summary can use, and they made every such row two to four times as long as Hermes' line. Any other rung keeps
-    its header (it says the body is partial) without the ``ref``: Hermes' anchor index reads a 16-hex ref as a
-    commit hash, so an unlabelled list of the refs of rows that are gone crowded real commit ids out of it.
+    A rendered row is cut to Hermes' own one-line summary plus whatever text the rung kept: the whole
+    ``[tameru:...]`` bracket — counts, omitted categories, note and ``ref`` — is bookkeeping of the prompt
+    cache and the recovery tool, not facts a summary can use. Its ~70 chars also pushed the kept body past
+    the head of a bounded summary record, which is how ``key=value`` facts in an old extract stopped
+    reaching the summary once upstream fed original rows to it (#127). A header-only row has no body, so
+    it is cut to the parent line alone; Hermes' anchor index then sees no 16-hex refs to crowd out real
+    commit ids.
     """
     if not isinstance(content, str) or TAMERU_TAG not in content[:HEADER_MAX_LEN + 200]:
         return content
@@ -126,7 +128,7 @@ def for_summary(content: str) -> str:
         return content
     if m["rung"] == "header" and m.end() == len(content):
         return m["parent"]
-    return content[:m.start("ref") - len(" ref=")] + "]" + content[m.end():]
+    return m["parent"] + content[m.end():]
 
 
 def header_parent(content: str) -> str | None:

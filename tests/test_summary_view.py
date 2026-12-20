@@ -1,8 +1,10 @@
 """What the summarizer and Hermes' anchor index read of a Tameru row (``render.for_summary``).
 
-A header-only row is cut to Hermes' own one-line summary; every other rung keeps its header minus the ``ref``.
-Before, each header-only row was two to four times as long as Hermes' line in the summarizer prompt, and every
-row's 16-hex ref landed in the summary's "commits:" anchor list, ahead of the session's real commit ids.
+Every rendered row is cut to Hermes' own one-line summary plus the text its rung kept; the ``[tameru:...]``
+bracket (counts, omitted categories, note, ``ref``) is bookkeeping and stays out. Before, each header-only row
+was two to four times as long as Hermes' line in the summarizer prompt, every row's 16-hex ref landed in the
+summary's "commits:" anchor list ahead of the session's real commit ids, and the bracket's ~70 chars pushed a
+kept body past the head of a bounded summary record (#127).
 """
 from __future__ import annotations
 
@@ -28,18 +30,15 @@ def test_a_header_only_row_is_cut_to_hermes_line():
     assert for_summary(HEADER_ONLY) == PARENT
 
 
-def test_a_row_with_a_body_loses_only_its_ref():
+def test_a_row_with_a_body_keeps_hermes_line_and_body_only():
     seen = for_summary(EXTRACT)
-    assert REF not in seen
-    assert seen == EXTRACT.replace(f" ref={REF}]", "]")
-    assert "[tameru:extract kept 4/17 lines (210 of 1,645 chars) omitted: text 13]" in seen
-    assert seen.endswith("\nline one\nline two")
+    assert REF not in seen and "[tameru:" not in seen
+    assert seen == f"{PARENT}\nline one\nline two"
 
 
-def test_a_superseded_header_keeps_its_note_without_the_ref():
+def test_a_superseded_header_is_cut_to_hermes_line():
     row = f"{PARENT} [tameru:superseded kept 0/17 lines (0 of 1,645 chars) superseded by msg 12 (terminal) ref={REF}]"
-    seen = for_summary(row)
-    assert "superseded by msg 12 (terminal)" in seen and REF not in seen
+    assert for_summary(row) == PARENT
 
 
 @pytest.mark.parametrize("content", [
@@ -52,9 +51,9 @@ def test_anything_else_is_returned_as_is(content):
     assert for_summary(content) is content
 
 
-def test_a_header_only_row_with_trailing_lines_is_not_cut():
+def test_a_header_only_row_with_trailing_lines_keeps_them_after_hermes_line():
     row = HEADER_ONLY + "\nstray line"
-    assert for_summary(row) == row.replace(f" ref={REF}]", "]", 1)
+    assert for_summary(row) == PARENT + "\nstray line"
 
 
 def _rendered_session(engine):
