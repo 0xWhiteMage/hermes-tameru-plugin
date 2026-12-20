@@ -124,12 +124,12 @@ _ERROR_SCAN_BUDGET = 2_000_000   # characters of original text scanned for error
 _ERROR_SCAN_MIN_CHARS = 60    # a shorter result cannot hold an error worth a line
 _LABEL_CHARS = 120
 # Credentials typed into a command line that the general secret screen has no shape for: ``-pPASS``, ``-u user:pw``,
-# ``PGPASSWORD=...``, ``*_TOKEN=...``, an ``Authorization:`` header, a ``--password`` flag.
+# ``PGPASSWORD=...``, ``*_TOKEN=...``, an ``Authorization:`` or credential-named header, a ``--password`` flag.
 _INLINE_CREDENTIAL_RE = re.compile(
     r"(?:^|\s)-p(?!\d{1,5}(?:\s|$))(?=\S*(?-i:[\dA-Z!-/:-@\[-`{-~]))\S{4,}"  # elsewhere -pSecret1 (a digit, capital or symbol), not -p2222, -print, -prune, -pedantic
     r"|(?:^|\s)-u\s*[^\s:@]+:\S{3,}"
     r"|\b\w*(?:PASS(?:WORD|WD)?|SECRET|TOKEN|API_?KEY|PRIVATE_?KEY)\s*=\s*\S{3,}"      # GITHUB_TOKEN=..., not MAX_TOKENS=4096
-    r"|\bauthorization\s*:"
+    r"|\b(?:proxy-authorization|authorization|x-[a-z0-9_-]*(?:pass(?:word|wd)?|passphrase|secret|token|key|api[-_]?key|private[-_]?key)(?=\s*:)|private[-_]token|access[-_]token|auth[-_]token|api[-_]key|client[-_]secret|secret[-_]key|private[-_]key|access[-_]key|auth[-_]key|session[-_]key|signing[-_]key|encryption[-_]key)\s*:"
     r"|--(?:password|passwd|token|secret|api-?key)(?:=|\s+\S)"                          # a flag with a value, not --token-limit
     r"|\bbearer\s+\S{8,}",
     re.IGNORECASE,

@@ -670,13 +670,20 @@ def test_text_read_from_a_repo_file_is_never_scanned_for_errors(trail, payloads)
     "PGPASSWORD=Hunter2Hunter2 psql -h db",
     "curl -u admin:Hunter2Hunter2 https://api.example/x",
     "curl -H 'Authorization: Bearer abcdef0123456789' https://api.example/x",
+    "curl -H 'X-API-Key: hunter22secret' https://api.example/x",
+    "curl -H 'PRIVATE-TOKEN: hunter22secret' https://api.example/x",
+    "curl -H 'X-Client-Secret: hunter22secret' https://api.example/x",
+    "curl -H 'X-Private-Key: hunter22secret' https://api.example/x",
+    "curl -H 'X-Access-Key: hunter22secret' https://api.example/x",
+    "curl -H 'X-Session-Key: hunter22secret' https://api.example/x",
     "export DB_PASSWORD=Hunter2Hunter2 && run",
     "mysql -u root -pHunter2Hunter2 appdb", "mysqldump -pletmeinplease appdb", "mariadb -h db -pSecretword1",
     "sshpass -pHunter2Hunter2 ssh host", "7z a -pHunter2Hunter2 out.7z src",
 ])
 def test_inline_credentials_in_a_command_are_redacted(trail, command):
     text = trail(("terminal", {"command": command}, run("")))
-    assert "Hunter2" not in text and "abcdef0123456789" not in text
+    assert "<redacted>" in text
+    assert "Hunter2" not in text and "hunter22" not in text and "abcdef0123456789" not in text
 
 
 @pytest.mark.parametrize(("command", "secret"), [
@@ -837,6 +844,9 @@ def test_failing_entries_are_the_last_to_be_left_out_when_the_room_runs_short(tr
 # ---- the filters must not eat ordinary commands and errors (found by auditing Phase A) --------------------------
 @pytest.mark.parametrize("command", [
     "ssh -p2222 deploy@host", "psql -p5432 appdb", "mysql -P3306 appdb", "npm run build --token-limit 5", "MAX_TOKENS=4096 python run.py",
+    "curl -H 'X-Request-Id: tracevalue' https://api.example/x", "curl -H 'Max-Tokens: 4096' https://api.example/x",
+    "curl -H 'X-Token-Limit: 4096' https://api.example/x",
+    "echo Generate a passphrase: preferably six random words",
     "docker run -p 8080:80 nginx", "pytest -p no:cacheprovider tests/",
     "find . -name '*.py' -print", "find . -name '*.7z' -print", "find . -name '*.mysql' -print", "find . -name \"mysql\" -print", "find src -type d -prune -o -print", "gcc -pedantic -Wall main.c", "cp -pr src dst",
     "echo zip -P not-a-command", "zip -P", "zip out.zip src # maybe -P", "docker run -p 8080:80 login", "timeout 5 zip -P",
