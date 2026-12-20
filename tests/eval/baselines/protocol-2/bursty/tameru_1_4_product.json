@@ -32,15 +32,15 @@
   "cost_cache_priced": 1503859.55,
   "cost_uncached": 5540550.0,
   "cost_ratio_vs_uncached": 0.271428,
-  "cost_auxiliary_input": 12735,
-  "total_simulated_input_cost": 1516594.55,
+  "cost_auxiliary_input": 12440,
+  "total_simulated_input_cost": 1516299.55,
   "cached_chars_total": 4714633,
   "compress_calls": 1,
   "compactions": 1,
   "compactions_shrinking": 1,
   "summary_llm_calls": 1,
   "summary_unparsed_prompts": 0,
-  "summary_prompt_chars": 12339,
+  "summary_prompt_chars": 12044,
   "prune_calls": 24,
   "prune_commits": 5,
   "prune_rows_demoted": 18,
@@ -57,25 +57,26 @@
   "gold": {
    "observed": true,
    "total": 4,
-   "retained": 2,
+   "retained": 4,
    "retained_ids": [
+    "B1",
+    "B2",
     "B3",
     "B4"
    ],
-   "retention": 0.5,
+   "retention": 1.0,
    "by_category": {
     "recall": {
      "total": 4,
-     "retained": 2,
+     "retained": 4,
      "retained_ids": [
+      "B1",
+      "B2",
       "B3",
       "B4"
      ],
-     "retention": 0.5,
-     "missing": [
-      "B1",
-      "B2"
-     ]
+     "retention": 1.0,
+     "missing": []
     },
     "artifact": {
      "total": 0,
@@ -112,13 +113,10 @@
   "refetch": {
    "observed": true,
    "needed_facts": 4,
-   "missing_needed_facts": 2,
-   "refetch_rate": 0.5,
-   "missing_ids": [
-    "B1",
-    "B2"
-   ],
-   "refetch_opportunities": 1
+   "missing_needed_facts": 0,
+   "refetch_rate": 0.0,
+   "missing_ids": [],
+   "refetch_opportunities": 0
   },
   "pairing": {
    "requests_checked": 51,
@@ -340,13 +338,13 @@
   ]
  },
  "timing": {
-  "engine_seconds": 0.474,
+  "engine_seconds": 0.594,
   "by_op": {
    "should_compress": 0.0,
-   "compress": 0.077,
-   "prune": 0.382,
-   "select_context": 0.006,
-   "on_turn_complete": 0.01
+   "compress": 0.097,
+   "prune": 0.479,
+   "select_context": 0.007,
+   "on_turn_complete": 0.012
   }
  }
 }
