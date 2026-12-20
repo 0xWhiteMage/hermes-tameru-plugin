@@ -626,6 +626,26 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
         self._chat_store = ChatStore(state) if usable(state) else None
         return self._chat_store is not None
 
+    # Host-bound runtime state a per-agent clone must not carry: ``prepared_compaction`` is attached
+    # by ``_build_context_engine`` and holds locks/events; the session store and persistence handles
+    # belong to the bound agent's session — the clone is rebound, never shares them.
+    _CLONE_HOST_STATE = frozenset({"prepared_compaction", "_session_db", "_persistence"})
+
+    def __deepcopy__(self, memo):
+        """``clone_for_agent``'s copy: engine state deep-copied, host-bound handles dropped.
+
+        The plugin system's shared instance is unbound, but a host or test may clone a bound engine;
+        ``prepared_compaction`` (locks) and the session handles are per-agent and either uncopyable
+        or wrong-owner, so the clone starts without them — ``_build_context_engine`` re-binds what it
+        needs and the class-level ``prepared_compaction = None`` covers the gap until then.
+        """
+        clone = type(self).__new__(type(self))
+        memo[id(self)] = clone
+        for key, value in vars(self).items():
+            if key not in self._CLONE_HOST_STATE:
+                setattr(clone, key, copy.deepcopy(value, memo))
+        return clone
+
     def clone_for_agent(self) -> TameruContextEngine:
         """A per-agent copy; the store, memo and telemetry copy as fresh empty objects."""
         return copy.deepcopy(self)
@@ -1557,6 +1577,12 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
         that is valid for Hermes' static seam but unbinds this plugin's instance override. Keep the
         excerpt path exactly upstream's, and route only that fallback through ``self``.
         """
+        if not isinstance(self, TameruContextEngine):
+            # Upstream's classmethod shape: an unbound call (``cls._demote_unread_at``) lands the
+            # result list in ``self``. Forward the shifted arguments to the stock classmethod exactly
+            # as received — same contract ``_demote_tool_result_at`` already keeps below.
+            extra = () if protected_skills is _PROTECTED_SKILLS_OMITTED else (protected_skills,)
+            return _base()._demote_unread_at(self, result, idx, call_id_to_tool, min_prune_chars, *extra, *rest, **kw)
         parent = getattr(super(), "_demote_unread_at", None)
         seam_rest = (protected_skills, *rest) if protected_skills is not _PROTECTED_SKILLS_OMITTED else rest
         probe_skills = protected_skills if protected_skills is not _PROTECTED_SKILLS_OMITTED else None

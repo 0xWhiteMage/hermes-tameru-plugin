@@ -396,7 +396,12 @@ def test_quoted_credential_passphrases_are_redacted():
     assert 'correct horse battery' not in _redact('aws_secret_usage = "correct horse battery"')
     assert 'correct horse battery' not in _redact('api_token_count = "correct horse battery"')
     numeric_json = _redact('{"password": 123456, "text":"keep"}')
-    assert numeric_json == '{"password": ***, "text":"keep"}'
+    # The placeholder shape follows the generation: where the host redactor masks the numeric value
+    # first it emits a quoted "***" (current main); on the pin the plugin's own assignment masker
+    # leaves a bare ***. Either way the secret is gone and the sibling key survives verbatim.
+    host_masks_numeric = "123456" not in redact_compaction_text('{"password": 123456, "text":"keep"}')
+    assert numeric_json == ('{"password": "***", "text":"keep"}' if host_masks_numeric
+                            else '{"password": ***, "text":"keep"}')
     shell_labels = (
         'printf "pass"word": "; ./restore',
         'printf pass"word"": "\n./restore "backup"',

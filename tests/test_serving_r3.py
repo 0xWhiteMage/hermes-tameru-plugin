@@ -290,6 +290,35 @@ def test_register_builds_the_engine_without_a_catalogue_lookup(monkeypatch) -> N
 
 
 # ---- the kill switch is stock Hermes ------------------------------------------------------------------
+# ``elide_middle`` can cut a stub's `` — full result:`` pointer mid-path, so the run id and the
+# archive name survive as prefixes of their full self; the patterns below fold full and cut forms.
+_REPLAY_RUN_DIR_RE = re.compile(r"\.replay-runs/[0-9a-f]+")
+_ARCHIVE_NAME_RE = re.compile(r"replay-session_[0-9A-Za-z_-]*")
+_HEX32_RE = re.compile(r"(?<![0-9a-zA-Z])[0-9a-f]{30,32}(?![0-9a-zA-Z])")
+
+
+def _canonical_final_request(messages):
+    """``final_request`` with each replay run's own identifiers folded to tokens.
+
+    Every ``run_session`` gets its own ``.replay-runs/<id>`` home and its own clock, and current
+    Hermes names each pruned original ``replay-session_<UTC stamp>_<tool>_<id>`` inside the stub's
+    `` — full result:`` pointer and the summary's anchor index (which also harvests the run id as a
+    commit-shaped token). Those values are run-scoped by construction, so the comparison is about
+    message content, not which temp home or minute archived the original.
+    """
+    def fold(value):
+        if isinstance(value, str):
+            value = _REPLAY_RUN_DIR_RE.sub(".replay-runs/<run>", value)
+            value = _ARCHIVE_NAME_RE.sub("replay-session_<archive>", value)
+            return _HEX32_RE.sub("<hex>", value)
+        if isinstance(value, list):
+            return [fold(v) for v in value]
+        if isinstance(value, dict):
+            return {k: fold(v) for k, v in value.items()}
+        return value
+    return fold(messages)
+
+
 @pytest.mark.real_hermes
 @pytest.mark.parametrize("scenario", ["default", "oncall", "refactor", "smallrows", "i18n"])
 def test_a_disabled_engine_replays_byte_identically_to_stock_hermes(scenario: str) -> None:
@@ -304,7 +333,7 @@ def test_a_disabled_engine_replays_byte_identically_to_stock_hermes(scenario: st
     for window in (32_000, 64_000):
         a = replay.run_session(stock_defaults, scenario=scenario, context_length=window, keep_final_request=True)
         b = replay.run_session(disabled, scenario=scenario, context_length=window, keep_final_request=True)
-        assert a["metrics"] == b["metrics"] and a["final_request"] == b["final_request"], (scenario, window)
+        assert a["metrics"] == b["metrics"] and _canonical_final_request(a["final_request"]) == _canonical_final_request(b["final_request"]), (scenario, window)
 
 
 # ---- many sessions in one process --------------------------------------------------------------------

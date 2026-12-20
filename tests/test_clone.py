@@ -75,6 +75,8 @@ def test_hermes_select_context_engine_clones_the_registered_instance(monkeypatch
 
     registered, _ = _loaded_engine()
     monkeypatch.setitem(sys.modules, "plugins.context_engine", types.SimpleNamespace(
+        BUILTIN_ENGINE="compressor",
+        configured_engine=lambda cfg: ((cfg.get("context") or {}).get("engine") or "compressor"),
         load_context_engine=lambda name: None))
     monkeypatch.setitem(sys.modules, "hermes_cli.plugins", types.SimpleNamespace(
         get_plugin_context_engine=lambda: registered))
