@@ -842,9 +842,11 @@ def test_the_table_covers_every_config_driven_kwarg_hermes_passes_to_the_compres
     from agent import agent_init
     real_compressor = agent_init.ContextCompressor
     captured = {}
-    def recording_compressor(*args, **kwargs):
-        captured.update(kwargs)
-        return real_compressor(*args, **kwargs)
+    class recording_compressor(real_compressor):
+        # A class, not a function: current Hermes isinstance()s the built engine against this name.
+        def __init__(self, *args, **kwargs):
+            captured.update(kwargs)
+            super().__init__(*args, **kwargs)
     monkeypatch.setattr(agent_init, 'ContextCompressor', recording_compressor)
     agent = types.SimpleNamespace(model='plain-model', provider='custom', api_mode='chat_completions',
         base_url='http://127.0.0.1:9/v1', api_key='', quiet_mode=True, max_tokens=4096, session_id='config-contract')

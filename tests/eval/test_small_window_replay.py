@@ -52,6 +52,21 @@ KNOWN_LOSSES: dict[tuple[str, str, str], str] = {
     ('dense', 'cost', 'tameru_1_4_product'): "under the trigger: the only difference is the plugin's tool schema on every request",
 }
 
+#: ``KNOWN_LOSSES`` is measured on ``HERMES_PIN``; ``_MAIN_NOW_WINS`` / ``_MAIN_ONLY`` scope entries that only
+#: hold on one Hermes generation (see ``_loss_reason``).
+_MAIN_NOW_WINS: frozenset[tuple[str, str, str]] = frozenset()
+_MAIN_ONLY: dict[tuple[str, str, str], str] = {}
+
+
+def _loss_reason(key: tuple[str, str, str]) -> str | None:
+    """The strict-xfail reason for ``key`` on the active Hermes generation, or None when the gate is met."""
+    if replay.hermes_is_pin():
+        return KNOWN_LOSSES.get(key)
+    if key in _MAIN_NOW_WINS:
+        return None
+    return KNOWN_LOSSES.get(key) or _MAIN_ONLY.get(key)
+
+
 WINDOW_48K = 48_000
 #: the same for a 48K window (``test_48k_*``): totals only (gold facts, error templates), no exact baselines.
 KNOWN_LOSSES_48K: dict[tuple[str, str], str] = {
@@ -64,6 +79,24 @@ KNOWN_LOSSES_48K: dict[tuple[str, str], str] = {
     ('rereads', 'cost'): "under the trigger: the only difference is the plugin's tool schema on every request",
     ('dense', 'cost'): "under the trigger: the only difference is the plugin's tool schema on every request",
 }
+
+#: ``KNOWN_LOSSES_48K`` is measured on ``HERMES_PIN``. On current main ``('refactor', 'cost')`` is now met, while
+#: ``('smallrows', 'gold')`` and ``('bursty', 'gold')`` are new losses upstream drift introduced (the pin still
+#: wins both).
+_48K_MAIN_NOW_WINS: frozenset[tuple[str, str]] = frozenset({('refactor', 'cost')})
+_48K_MAIN_ONLY: dict[tuple[str, str], str] = {
+    ('smallrows', 'gold'): "current main: the plugin compacts once more than stock (4 vs 3); gold and error fingerprints still meet the gate",
+    ('bursty', 'gold'): "current main: stock retains B1/B2/B4 where the plugin keeps B3/B4 — upstream's summarizer now preserves facts the extract ladder drops",
+}
+
+
+def _loss_48k(key: tuple[str, str]) -> str | None:
+    """The strict-xfail reason for ``key`` on the active Hermes generation, or None when the gate is met."""
+    if replay.hermes_is_pin():
+        return KNOWN_LOSSES_48K.get(key)
+    if key in _48K_MAIN_NOW_WINS:
+        return None
+    return KNOWN_LOSSES_48K.get(key) or _48K_MAIN_ONLY.get(key)
 
 _CACHE: dict[tuple[str, str, int], list[dict]] = {}
 
@@ -95,7 +128,7 @@ def cost_per_answered_turn(m: dict) -> float:
 def scenario_param(check: str, engine: str = "tameru_1_4_product"):
     out = []
     for scn in SCENARIOS:
-        reason = KNOWN_LOSSES.get((scn, check, engine))
+        reason = _loss_reason((scn, check, engine))
         marks = [pytest.mark.xfail(strict=True, reason=reason)] if reason else []
         out.append(pytest.param(scn, id=scn, marks=marks))
     return out
@@ -105,7 +138,7 @@ def matrix_param(check: str, engine: str = "tameru_1_4_product"):
     out = []
     for scn in SCENARIOS:
         for cat in CATEGORIES:
-            reason = KNOWN_LOSSES.get((scn, f"{check}:{cat}", engine))
+            reason = _loss_reason((scn, f"{check}:{cat}", engine))
             marks = [pytest.mark.xfail(strict=True, reason=reason)] if reason else []
             out.append(pytest.param(scn, cat, id=f"{scn}-{cat}", marks=marks))
     return out
@@ -217,8 +250,8 @@ def test_the_plugin_answers_every_turn_on_a_small_window(scenario):
 # ---- a 48K window (threshold 40,800: the fixed 48,000-token prune trigger is above it) --------------------------------
 def _param_48k(check: str):
     return [
-        pytest.param(scn, id=scn, marks=[pytest.mark.xfail(strict=True, reason=KNOWN_LOSSES_48K[(scn, check)])]
-                     if (scn, check) in KNOWN_LOSSES_48K else [])
+        pytest.param(scn, id=scn, marks=[pytest.mark.xfail(strict=True, reason=_loss_48k((scn, check)))]
+                     if _loss_48k((scn, check)) else [])
         for scn in SCENARIOS
     ]
 

@@ -186,7 +186,10 @@ def test_the_plugin_system_candidate_survives_the_clone_fallback(home, monkeypat
     from hermes_cli.config import load_config
 
     registered = build_through_agent_init()
-    monkeypatch.setitem(sys.modules, "plugins.context_engine", types.SimpleNamespace(load_context_engine=lambda n: None))
+    monkeypatch.setitem(sys.modules, "plugins.context_engine", types.SimpleNamespace(
+        BUILTIN_ENGINE="compressor",
+        configured_engine=lambda cfg: ((cfg.get("context") or {}).get("engine") or "compressor"),
+        load_context_engine=lambda n: None))
     monkeypatch.setitem(sys.modules, "hermes_cli.plugins", types.SimpleNamespace(get_plugin_context_engine=lambda: registered))
     chosen = agent_init._select_context_engine(load_config())
     assert chosen is not None and chosen is not registered and chosen.name == "tameru"

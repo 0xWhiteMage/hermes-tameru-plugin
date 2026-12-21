@@ -284,6 +284,15 @@ def test_a_credential_in_a_command_is_redacted(trail):
     assert "- `<redacted>` -> exit 1 (x2)" in text and "- `ls` -> exit 0" in text
 
 
+def test_nonsecret_key_headers_do_not_merge_command_verdicts(trail):
+    text = trail(
+        ("terminal", {"command": "curl -H 'X-Idempotency-Key: first' https://api.example/x"}, run("", exit_code=1)),
+        ("terminal", {"command": "curl -H 'X-Idempotency-Key: second' https://api.example/x"}, run("", exit_code=0)),
+    )
+    assert "- `curl -H 'X-Idempotency-Key: first' https://api.example/x` -> exit 1" in text
+    assert "- `curl -H 'X-Idempotency-Key: second' https://api.example/x` -> exit 0" in text
+
+
 def test_a_credential_in_a_path_is_redacted(trail, payloads):
     assert SECRET not in trail(("read_file", {"path": f"/tmp/{SECRET}.txt"}, payloads.read_file("x")))
 
@@ -670,13 +679,30 @@ def test_text_read_from_a_repo_file_is_never_scanned_for_errors(trail, payloads)
     "PGPASSWORD=Hunter2Hunter2 psql -h db",
     "curl -u admin:Hunter2Hunter2 https://api.example/x",
     "curl -H 'Authorization: Bearer abcdef0123456789' https://api.example/x",
+    "curl -H 'X-API-Key: hunter22secret' https://api.example/x",
+    "curl -H 'PRIVATE-TOKEN: hunter22secret' https://api.example/x",
+    "curl -H 'X-Client-Secret: hunter22secret' https://api.example/x",
+    "curl -H 'X-Private-Key: hunter22secret' https://api.example/x",
+    "curl -H 'X-Access-Key: hunter22secret' https://api.example/x",
+    "curl -H 'X-Session-Key: hunter22secret' https://api.example/x",
+    "curl -H 'X-Functions-Key: hunter22secret' https://api.example/x",
+    "curl -H 'Ocp-Apim-Subscription-Key: hunter22secret' https://api.example/x",
+    "curl -H 'X-API-Key:hunter22secret' https://api.example/x",
+    "curl -H 'X-API-Key:'hunter22secret https://api.example/x",
+    'curl -H "X-API-Key: \\"hunter22secret\\"" https://api.example/x',
+    'curl -H "X-API-Key: \'hunter22secret\'" https://api.example/x',
+    "curl --header @- https://api.example/x <<'EOF'\nX-API-Key: hunter22secret\nEOF",
+    "curl --header @- https://api.example/x <<EOF\nX-API-Key: hunter22secret",
+    "curl --header @- https://api.example/x <<EOF\nX-API-Key: \"hunter22secret\"\nEOF",
+    "echo $((1 << 3))\ncurl --header @- https://api.example/x <<EOF\nX-API-Key: hunter22secret\nEOF",
     "export DB_PASSWORD=Hunter2Hunter2 && run",
     "mysql -u root -pHunter2Hunter2 appdb", "mysqldump -pletmeinplease appdb", "mariadb -h db -pSecretword1",
     "sshpass -pHunter2Hunter2 ssh host", "7z a -pHunter2Hunter2 out.7z src",
 ])
 def test_inline_credentials_in_a_command_are_redacted(trail, command):
     text = trail(("terminal", {"command": command}, run("")))
-    assert "Hunter2" not in text and "abcdef0123456789" not in text
+    assert "<redacted>" in text
+    assert "Hunter2" not in text and "hunter22" not in text and "abcdef0123456789" not in text
 
 
 @pytest.mark.parametrize(("command", "secret"), [
@@ -837,13 +863,209 @@ def test_failing_entries_are_the_last_to_be_left_out_when_the_room_runs_short(tr
 # ---- the filters must not eat ordinary commands and errors (found by auditing Phase A) --------------------------
 @pytest.mark.parametrize("command", [
     "ssh -p2222 deploy@host", "psql -p5432 appdb", "mysql -P3306 appdb", "npm run build --token-limit 5", "MAX_TOKENS=4096 python run.py",
+    "curl -H 'X-Request-Id: tracevalue' https://api.example/x", "curl -H 'Max-Tokens: 4096' https://api.example/x",
+    "grep -R \"Ocp-Apim-Subscription-Key:\" docs/", "grep -R Ocp-Apim-Subscription-Key: docs/", "curl -H 'Ocp-Apim-Subscription-Key:' https://api.example/x",
+    'curl -H "X-API-Key: \\"\\"" https://api.example/x', "curl -H \"X-API-Key: ''\" https://api.example/x",
+    "curl -H 'X-Token-Limit: 4096' https://api.example/x",
+    "curl -H 'X-Idempotency-Key: request-123' https://api.example/x", "curl -H 'X-Cache-Key: shard-7' https://api.example/x",
+    "echo Generate a passphrase: preferably six random words",
     "docker run -p 8080:80 nginx", "pytest -p no:cacheprovider tests/",
     "find . -name '*.py' -print", "find . -name '*.7z' -print", "find . -name '*.mysql' -print", "find . -name \"mysql\" -print", "find src -type d -prune -o -print", "gcc -pedantic -Wall main.c", "cp -pr src dst",
     "echo zip -P not-a-command", "zip -P", "zip out.zip src # maybe -P", "docker run -p 8080:80 login", "timeout 5 zip -P",
     "mkdir -p build/output", "grep -rn -printf x .", "git log --pretty=oneline",
 ])
 def test_ordinary_commands_are_not_mistaken_for_credentials(trail, command):
-    assert command in trail(("terminal", {"command": command}, run("")))
+    text = trail(("terminal", {"command": command}, run("")))
+    if command.startswith('curl -H "X-API-Key:'):
+        # Real Hermes may mask even an empty quoted header value in the final compaction redactor; the
+        # plugin regression is only that the whole command must not collapse to `<redacted>`.
+        assert "<redacted>" not in text and "X-API-Key:" in text
+    else:
+        assert command in text
+
+
+def test_search_pattern_operands_that_look_like_headers_stay_visible(trail):
+    text = trail(
+        ("terminal", {"command": "grep -RE 'X-API-Key:\"?$' docs/"}, run("hits", exit_code=1)),
+        ("terminal", {"command": "grep -RE 'Authorization:\"?$' docs/"}, run("miss")),
+        ("terminal", {"command": "rg -e 'X-API-Key:\"?$' src/"}, run("hits", exit_code=2)),
+        ("terminal", {"command": "git grep 'PRIVATE-TOKEN:\"?$' -- docs/"}, run("miss")),
+    )
+    assert "<redacted>" not in text
+    assert "- `grep -RE 'X-API-Key:\"?$' docs/` -> exit 1" in text
+    assert "- `grep -RE 'Authorization:\"?$' docs/` -> exit 0" in text
+    assert "- `rg -e 'X-API-Key:\"?$' src/` -> exit 2" in text
+    assert "- `git grep 'PRIVATE-TOKEN:\"?$' -- docs/` -> exit 0" in text
+
+
+def test_a_search_path_operand_is_still_scanned_for_headers(trail):
+    text = trail(("terminal", {"command": "grep 'PAT' 'X-API-Key: hunter22secret'"}, run("")))
+    assert "<redacted>" in text and "hunter22" not in text
+
+
+def test_a_search_preprocessor_argument_is_still_scanned_for_headers(trail):
+    text = trail(("terminal", {"command": "rg --pre 'curl -H X-API-Key:k' 'PAT' docs/"}, run("")))
+    assert "<redacted>" in text
+
+
+def test_a_populated_credential_inside_a_search_pattern_is_still_redacted(trail):
+    for command in (
+        "grep -R 'X-API-Key: hunter22secret' docs/",
+        "rg -e 'Authorization: Bearer abcdef123456' src/",
+        "grep 'X-API-Key:sk-abc123def456' logs/",
+        "grep 'prefix X-API-Key:hunter22secret suffix' docs/",
+    ):
+        text = trail(("terminal", {"command": command}, run("")))
+        assert "<redacted>" in text and "hunter22" not in text and "abcdef123" not in text and "sk-abc" not in text, command
+
+
+def test_a_chained_commands_operands_cannot_join_the_search_exemption(trail):
+    text = trail(
+        ("terminal", {"command": "grep 'PAT' docs/; sed -e 's/X-API-Key:hunter22secret/x/' out"}, run("")),
+        ("terminal", {"command": "grep -e 'PAT' docs/ && rg 'X-API-Key: hunter22secret' src/"}, run("")),
+        ("terminal", {"command": "grep 'PAT' docs/ | tee 'X-API-Key: hunter22secret'"}, run("")),
+        ("terminal", {"command": "grep 'PAT' > 'X-API-Key: hunter22secret'"}, run("")),
+    )
+    # All four collapse to the same redacted label, so the trail merges them into one x4 entry.
+    assert "`<redacted>` -> exit 0 (x4)" in text
+    assert "hunter22" not in text
+
+
+def test_a_leading_search_command_keeps_its_exemption_before_a_separator(trail):
+    text = trail(
+        ("terminal", {"command": "grep 'X-API-Key:\"?$' docs/ && echo done"}, run("hits")),
+        ("terminal", {"command": "rg -e 'Authorization:\"?$' src/; wc -l out"}, run("miss")),
+    )
+    assert "<redacted>" not in text
+    assert "grep 'X-API-Key:\"?$' docs/ && echo done" in text
+    assert "rg -e 'Authorization:\"?$' src/; wc -l out" in text
+
+
+def test_a_regex_fragment_pattern_stays_exempt_but_a_token_run_does_not(trail):
+    text = trail(
+        ("terminal", {"command": "rg 'X-API-Key:[a-z]{3}-[0-9]{4}' docs/"}, run("hits")),
+        ("terminal", {"command": "rg 'X-API-Key:\\w{32}' docs/"}, run("miss")),
+        ("terminal", {"command": "rg 'X-API-Key:abcdef1234567890' docs/"}, run("", 1)),
+    )
+    # Syntax-looking patterns stay visible as their own entries; the exact amount of host-side value
+    # masking differs between Hermes and the local stand-in. A plain token run fully redacts.
+    assert "`<redacted>` -> exit 1" in text
+    assert text.count("rg 'X-API-Key:") == 2
+    assert text.count("docs/` -> exit 0") == 2
+    assert "abcdef1234567890" not in text
+
+
+def test_regex_class_ranges_in_a_pattern_do_not_collapse_distinct_searches(trail):
+    text = trail(
+        ("terminal", {"command": "grep -e 'X-Private-Key:[A-Za-z0-9]{32}' file"}, run("miss", exit_code=1)),
+        ("terminal", {"command": "grep -e 'X-Access-Key:[A-Za-z0-9]{32}' file"}, run("hit")),
+    )
+    # Range syntax inside a character class is not a credential run: the two searches keep their own
+    # labels and verdicts instead of merging under `<redacted>`.
+    assert "<redacted>" not in text
+    assert "grep -e 'X-Private-Key:[A-Za-z0-9]{32}' file` -> exit 1" in text
+    assert "grep -e 'X-Access-Key:[A-Za-z0-9]{32}' file` -> exit 0" in text
+
+
+def test_a_literal_run_inside_pattern_brackets_still_redacts(trail):
+    text = trail(("terminal", {"command": "rg 'X-API-Key:[hunter22secret]' docs/"}, run("")))
+    assert "<redacted>" in text and "hunter22" not in text
+
+
+def test_a_metacharacter_inside_pattern_credential_material_still_redacts(trail):
+    for command in (
+        "grep 'X-Private-Key:abcd$efgh' docs/",
+        "rg -e 'X-API-Key:ab$cdEf9' src/",
+        "grep 'X-API-Key:a^b$c' logs/",
+        "rg 'prefix X-Private-Key:tok.en!9' out",
+        "grep 'X-API-Key:prefix-[a-z]+' docs/",
+    ):
+        text = trail(("terminal", {"command": command}, run("")))
+        assert "<redacted>" in text, command
+    assert "abcd" not in text and "ab$cd" not in text and "a^b$c" not in text and "tok.en" not in text and "prefix-" not in text
+
+
+def test_regex_group_and_escape_constructs_in_a_pattern_stay_visible(trail):
+    text = trail(
+        ("terminal", {"command": "rg 'X-API-Key:(?i)[a-z]{3}' docs/"}, run("hits")),
+        ("terminal", {"command": "rg 'X-API-Key:\\d{3}-\\d{4}' docs/"}, run("miss")),
+    )
+    # Both stay unredacted commands; host-side masking of the regex values varies by environment.
+    assert "<redacted>" not in text
+    assert text.count("rg 'X-API-Key:") == 2
+    assert text.count("docs/` -> exit 0") == 2
+
+
+def test_posix_classes_in_a_pattern_stay_visible(trail):
+    text = trail(
+        ("terminal", {"command": "grep -RE 'X-API-Key:[[:alnum:]]+$' docs/"}, run("")),
+    )
+    assert "<redacted>" not in text
+    assert "X-API-Key:" in text
+
+
+def test_an_escape_literal_in_the_search_dialect_keeps_its_letters_as_residue(trail):
+    # `\a`…`\h` are ordinary letters to grep, `\d` is a literal `d` outside rg/PCRE, and fgrep has no
+    # escapes at all — stripping them would erase real credential text, so each family must redact.
+    for command in (
+        "grep 'X-Private-Key:\\a\\b\\c\\d\\e\\f\\g\\h' docs/",
+        "egrep 'X-API-Key:\\d+\\w' src/",
+        "fgrep 'X-API-Key:\\w\\w\\w\\w' logs/",
+        "rg 'X-API-Key:\\c\\e\\g\\h' out",
+        "rg 'X-API-Key:\\x{hunter22}' docs/",
+        "rg 'X-API-Key:\\x' docs/",
+        "rg 'X-API-Key:\\x4G' docs/",
+    ):
+        text = trail(("terminal", {"command": command}, run("")))
+        assert "<redacted>" in text, command
+
+
+def test_fixed_string_searches_screen_regex_shaped_literals(trail):
+    for command in (
+        "rg -F 'X-API-Key:\\x41\\x42' docs/",
+        "rg --fixed-strings 'X-API-Key:[A-Za-z0-9]{32}' docs/",
+        "grep -F 'X-API-Key:\\w\\w\\w\\w' docs/",
+        "fgrep 'X-API-Key:[A-Za-z0-9]{32}' docs/",
+        # GNU getopt accepts unambiguous long-option abbreviations: `--fix`, `--fixed`, … are
+        # `--fixed-strings` too, so the same literal screening must apply.
+        "grep --fix 'X-API-Key:\\w\\w\\w\\w' docs/",
+        "grep --fixed 'X-API-Key:\\x41\\x42' docs/",
+        "rg --fixed 'X-API-Key:[A-Za-z0-9]{32}' docs/",
+        "egrep --fixe 'X-API-Key:\\d{3}' out",
+        "rg -F 'X-API-Key:*** X-Private-Key:hunter22secret' docs/",
+    ):
+        text = trail(("terminal", {"command": command}, run("")))
+        assert "<redacted>" in text, command
+
+
+def test_grep_assertions_and_backreferences_stay_visible(trail):
+    text = trail(
+        ("terminal", {"command": "grep 'X-API-Key:([a-z])\\1\\B' docs/"}, run("miss", 1)),
+        ("terminal", {"command": "egrep 'X-API-Key:\\B([[:alpha:]])\\1' docs/"}, run("hit")),
+    )
+    assert "<redacted>" not in text
+    assert text.count("X-API-Key:") == 2
+    assert "docs/` -> exit 1" in text
+
+
+def test_proven_dialect_escapes_stay_exempt_with_distinct_outcomes(trail):
+    text = trail(
+        ("terminal", {"command": "rg 'X-API-Key:\\d{3}-\\d{4}' docs/"}, run("miss", 1)),
+        ("terminal", {"command": "grep 'X-API-Key:\\w+\\s' src/"}, run("hit")),
+        ("terminal", {"command": "rg 'X-API-Key:\\x41\\x42' logs/"}, run("ok")),
+    )
+    # Each stays its own visible entry with its own verdict; host-side masking of the regex values varies.
+    assert "<redacted>" not in text
+    assert text.count("X-API-Key:") == 3
+    assert "docs/` -> exit 1" in text
+
+
+def test_a_herestring_does_not_hide_a_later_header_search(trail):
+    command = "cat <<< 'done'\ngrep -R Ocp-Apim-Subscription-Key: docs/"
+    text = trail(("terminal", {"command": command}, run("", 1)))
+    assert "<redacted>" not in text
+    assert "grep -R Ocp-Apim-Subscription-Key: docs/" in text
+    assert "exit 1" in text
 
 
 def test_a_backtick_substitution_does_not_make_find_options_look_like_zip_passwords(trail):
