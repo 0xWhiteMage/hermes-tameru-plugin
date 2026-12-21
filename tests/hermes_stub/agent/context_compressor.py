@@ -369,7 +369,7 @@ class ContextCompressor(ContextEngine):
         self.last_completion_tokens = usage.get("completion_tokens", 0)
         self.last_total_tokens = usage.get("total_tokens", self.last_prompt_tokens + self.last_completion_tokens)
 
-    def should_compress(self, prompt_tokens: int = None) -> bool:
+    def should_compress(self, prompt_tokens: int = None, *, ignore_cooldown: bool = False) -> bool:
         tokens = prompt_tokens if prompt_tokens is not None else self.last_prompt_tokens
         return self.threshold_tokens > 0 and tokens >= self.threshold_tokens
 
@@ -425,6 +425,24 @@ class ContextCompressor(ContextEngine):
     # ---- the pruning seam -----------------------------------------------------------------
     @staticmethod
     def _dedupe_tool_results(result: list[dict[str, Any]]) -> int:
+        """Pass 1: keep the newest copy of identical tool results, back-reference older ones."""
+        pruned = 0
+        content_hashes: set = set()
+        for i in range(len(result) - 1, -1, -1):
+            msg = result[i]
+            content = msg.get("content") or ""
+            # Non-string/multimodal-envelope shapes can't be hashed by text.
+            if msg.get("role") != "tool" or not isinstance(content, str) or len(content) < _PRUNE_MIN_CHARS:
+                continue
+            h = hashlib.md5(content.encode("utf-8", errors="replace"), usedforsecurity=False).hexdigest()[:12]
+            if h in content_hashes:
+                result[i] = {**msg, "content": "[Duplicate tool output — same content as a more recent call]"}
+                pruned += 1
+            content_hashes.add(h)
+        return pruned
+
+    @staticmethod
+    def _dedupe_tool_results_pinned(result: list[dict[str, Any]]) -> int:
         """Pass 1: keep the newest copy of identical tool results, back-reference older ones."""
         pruned = 0
         content_hashes: set = set()
@@ -740,7 +758,7 @@ class ContextCompressor(ContextEngine):
 
     def compress(
         self, messages: List[Dict[str, Any]], current_tokens: Optional[int] = None, focus_topic: Optional[str] = None,
-        force: bool = False, memory_context: str = "", bypass_cooldown: bool = False,
+        force: bool = False, memory_context: str = "", bypass_cooldown: bool = False, fresh_summary: bool = False,
     ) -> List[Dict[str, Any]]:
         """Prune tool results (with ``protect_tail_tokens``), write a deterministic fake summary,
         return head + summary + tail. Updates ``compression_count`` and ``_previous_summary``."""
