@@ -29,6 +29,7 @@ import hashlib
 import inspect
 import json
 import re
+import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as _FutureTimeout
@@ -137,9 +138,18 @@ REREAD_GAP = 5          # a ref's re-read counts as a signal at most once per th
 # A dropped span shorter than Hermes's elision marker is kept verbatim (extract and brief alike).
 _INLINING_ELISION = InliningGapMarker(elision_marker)
 
-# Resolved lazily by ``_resolve_base``: Hermes' entry-point scan can import this module while
-# ``agent.context_compressor`` is still mid-import, where a plain ``from ... import`` fails for good.
-_Base: type | None = None
+# This module can still be imported while agent.context_compressor is mid-import (a direct
+# submodule import, or a lazy package attribute during Hermes' provider scan); binding the
+# base then would silently build the class on object. Fail loudly instead — the same import
+# after host init succeeds.
+_compressor = sys.modules.get("agent.context_compressor")
+if _compressor is not None and not hasattr(_compressor, "ContextCompressor"):
+    raise ImportError("agent.context_compressor is still initializing; import the engine after host init")
+
+try:
+    from agent.context_compressor import ContextCompressor as _Base
+except Exception:  # Hermes absent: the module stays importable, the engine cannot be built
+    _Base = None
 
 DISPLAY_NAME = "Tameru (ためる)"
 
@@ -163,40 +173,8 @@ _SPILL_PATH_RE = re.compile(r"^Full output saved to: (\S[^\n]*)$", re.MULTILINE)
 _VERSION_RE = re.compile(r"^version:\s*(\S+)", re.MULTILINE)
 
 
-def _resolve_base() -> type | None:
-    """``ContextCompressor``, imported on first use instead of at module import.
-
-    Hermes' provider scan loads enabled entry-point plugins from inside the compressor's own
-    import chain (compressor -> model_metadata -> providers -> ``ep.load()``). A ``from ...
-    import`` in that window sees a partially initialized module and fails for good; retrying on
-    each call picks the finished class up once the host completes its import. Without Hermes the
-    module still imports and every call keeps answering ``None``.
-    """
-    global _Base
-    if _Base is None:
-        try:
-            from agent.context_compressor import ContextCompressor as base
-        except Exception:  # Hermes absent, or the host module still importing: retry next call
-            base = None
-        _Base = base
-    return _Base
-
-
 def _base() -> type:
-    base = _resolve_base()
-    return base if base is not None else object
-
-
-def _rebase_engine_class() -> None:
-    """Rebind ``TameruContextEngine`` onto the real ``ContextCompressor`` when its class statement
-    ran while the host module was still importing (``_base()`` answered ``object`` then). Every
-    ``super()`` call and ``isinstance`` resolves through the MRO, so the real base must sit in
-    ``__bases__`` before the first instance exists. ``__bases__[:-1]`` drops the ``object``
-    placeholder ``_base()`` supplied, keeping the class statement's own mixin order."""
-    base = _resolve_base()
-    if base is not None and base not in TameruContextEngine.__mro__:
-        TameruContextEngine.__bases__ = TameruContextEngine.__bases__[:-1] + (base,)
-        TameruContextEngine._seam_report = None
+    return _Base if _Base is not None else object
 
 
 class _ScreenedDecline:
@@ -465,16 +443,14 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
 
     @staticmethod
     def _native_tail_property():
-        return getattr(_resolve_base(), "tail_token_budget", None)
+        return getattr(_Base, "tail_token_budget", None)
 
     def __init__(
         self, model: str = "pending", *, settings: TameruSettings | None = None,
         _placeholder_context: bool = False, **kwargs: Any,
     ) -> None:
-        base = _resolve_base()
-        if base is None:
+        if _Base is None:
             raise ImportError("hermes-tameru-plugin needs Hermes Agent (agent.context_compressor)")
-        _rebase_engine_class()
         warnings: list[str] = []
         if settings is None:
             settings, warnings = load_settings()
@@ -482,7 +458,7 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
         params: set[str] = set()
         try:
             merged, raw = read_hermes_config()
-            params = set(inspect.signature(base.__init__).parameters) - {"self"}
+            params = set(inspect.signature(_Base.__init__).parameters) - {"self"}
             configured, more = compression_kwargs(merged, raw, settings, params)
             warnings += more
             # The plugin's own prune trigger (not the user's, not an explicit argument) follows the window.
@@ -536,8 +512,8 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
             self._settings_sha = _digest(repr(settings))[:12]
             self._seams = self._probe()
             self._token_tail = (
-                "protect_tail_tokens" in inspect.signature(base._prune_old_tool_results).parameters
-                and callable(getattr(base, "_prune_boundary", None))
+                "protect_tail_tokens" in inspect.signature(_Base._prune_old_tool_results).parameters
+                and callable(getattr(_Base, "_prune_boundary", None))
             )
         except Exception as exc:  # degrade to stock behaviour
             self._settings_sha = ""
@@ -582,7 +558,7 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
         """Seed Hermes' threshold with its Codex autoraise (host-side only for the built-in engine).
 
         Also with the plugin off: ``enabled: false`` is the built-in compressor, which has the autoraise."""
-        call = inspect.signature(_resolve_base().update_model).bind(self, model, context_length, *args, **kwargs)
+        call = inspect.signature(_Base.update_model).bind(self, model, context_length, *args, **kwargs)
         supplied_reserve = call.arguments.get("max_tokens")
         before = (
             getattr(self, "model", None), getattr(self, "provider", None),
