@@ -12,13 +12,13 @@ Select it with ``context.engine: tameru`` in ``~/.hermes/config.yaml``. The engi
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .activity import registry_for_registration
 from .config import TameruSettings, load_settings
-from .engine import TameruContextEngine
 
-ExtractiveContextEngine = TameruContextEngine  # name of the 1.3.0 plugin
+if TYPE_CHECKING:
+    from .engine import TameruContextEngine
 
 __all__ = ["ExtractiveContextEngine", "TameruContextEngine", "register"]
 
@@ -41,13 +41,33 @@ RECOVERY_NOTE = (
 _PLACEHOLDER_CONTEXT_LENGTH = 128_000
 
 
+def _engine_class() -> type[TameruContextEngine]:
+    """``engine.py`` on first use, not at package import.
+
+    Hermes' provider scan ``ep.load()``s this package from inside
+    ``agent.context_compressor``'s own import chain; an eager ``from .engine
+    import`` there would run the engine module while its compressor base is
+    still mid-import. The scan never calls ``register()`` — PluginManager does,
+    after host init — so the class is created with its real base."""
+    from .engine import TameruContextEngine
+    return TameruContextEngine
+
+
+def __getattr__(name: str) -> Any:
+    # ``ExtractiveContextEngine`` is the 1.3.0 plugin's name for the same class.
+    if name in ("TameruContextEngine", "ExtractiveContextEngine"):
+        return _engine_class()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
 def _build_engine(settings: TameruSettings) -> TameruContextEngine:
     """The engine for ``settings``, built without a model catalogue lookup when this Hermes allows it."""
+    cls = _engine_class()
     try:
-        return TameruContextEngine(settings=settings, config_context_length=_PLACEHOLDER_CONTEXT_LENGTH,
-                                   _placeholder_context=True)
+        return cls(settings=settings, config_context_length=_PLACEHOLDER_CONTEXT_LENGTH,
+                   _placeholder_context=True)
     except TypeError:   # a Hermes whose compressor takes no such argument
-        return TameruContextEngine(settings=settings, _placeholder_context=True)
+        return cls(settings=settings, _placeholder_context=True)
 
 
 def register(ctx: Any) -> None:
