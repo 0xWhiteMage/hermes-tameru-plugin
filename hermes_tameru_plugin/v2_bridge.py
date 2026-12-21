@@ -28,6 +28,7 @@ _REQUIRED_V2_SYMBOLS = (
     "MemoryStore",
     "PolicySnapshot",
     "ScopeKey",
+    "AuthContext",
 )
 
 # ``tameru.storage.port.STORAGE_RIGHTS`` — the closed rights vocabulary the
@@ -106,6 +107,7 @@ class HermesV2Bridge:
         budget_tokens: int = 8192,
         tenant: str = "hermes",
         branch: str = "main",
+        session_id: str = "default",
         capabilities: tuple[str, ...] = ("cache_state",),
         api_module: Any | None = None,
     ) -> None:
@@ -125,6 +127,7 @@ class HermesV2Bridge:
                     budget_tokens=budget_tokens,
                     tenant=tenant,
                     branch=branch,
+                    session_id=session_id,
                     capabilities=capabilities,
                 )
             except Exception:
@@ -147,11 +150,12 @@ class HermesV2Bridge:
         budget_tokens: int,
         tenant: str,
         branch: str,
+        session_id: str,
         capabilities: tuple[str, ...],
     ) -> None:
         store = api.MemoryStore()
         policy = api.PolicySnapshot(strategy="extract", budget_tokens=budget_tokens, pin_count=0)
-        scope = api.ScopeKey(tenant=tenant, branch=branch)
+        scope = api.ScopeKey(tenant=tenant, branch=branch, session=session_id)
         rights = getattr(api, "STORAGE_RIGHTS", None) or _STORAGE_RIGHTS
         auth = api.AuthContext(
             principal="hermes-v2-bridge",
@@ -160,7 +164,8 @@ class HermesV2Bridge:
             epoch=1,
             tenant=tenant,
         )
-        session = api.ContextSession(store, auth, policy, scope=scope)
+        session = api.ContextSession(
+            store, auth, policy, scope=scope, session_id=session_id)
         generation = api.LifecycleGeneration(
             generation_id=1,
             provider=provider,
