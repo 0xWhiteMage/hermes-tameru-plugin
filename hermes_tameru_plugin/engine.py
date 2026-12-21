@@ -29,6 +29,7 @@ import hashlib
 import inspect
 import json
 import re
+import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as _FutureTimeout
@@ -136,6 +137,14 @@ REREAD_GAP = 5          # a ref's re-read counts as a signal at most once per th
 
 # A dropped span shorter than Hermes's elision marker is kept verbatim (extract and brief alike).
 _INLINING_ELISION = InliningGapMarker(elision_marker)
+
+# This module can still be imported while agent.context_compressor is mid-import (a direct
+# submodule import, or a lazy package attribute during Hermes' provider scan); binding the
+# base then would silently build the class on object. Fail loudly instead — the same import
+# after host init succeeds.
+_compressor = sys.modules.get("agent.context_compressor")
+if _compressor is not None and not hasattr(_compressor, "ContextCompressor"):
+    raise ImportError("agent.context_compressor is still initializing; import the engine after host init")
 
 try:
     from agent.context_compressor import ContextCompressor as _Base
