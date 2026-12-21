@@ -290,6 +290,81 @@ def test_register_builds_the_engine_without_a_catalogue_lookup(monkeypatch) -> N
 
 
 # ---- the kill switch is stock Hermes ------------------------------------------------------------------
+# ``elide_middle`` can cut a stub's `` — full result:`` pointer mid-path, so the run id and the
+# archive name survive as prefixes of their full self; the patterns below fold full and cut forms.
+_REPLAY_RUN_DIR_RE = re.compile(r"\.replay-runs/([0-9a-f]+)")
+# The run home id is ``uuid4().hex`` — 32 chars. ``elide_middle`` cuts ``.replay-runs/<id>`` paths
+# to arbitrary prefixes inside summaries; those cut forms are covered by the path fold above, so
+# only full-length ids are collected for bare-occurrence folding (a 1-char "id" would match list
+# numbers).
+_RUN_ID_RE = re.compile(r"\.replay-runs/([0-9a-f]{32})(?![0-9a-f])")
+_ARCHIVE_NAME_RE = re.compile(r"replay-session_[0-9A-Za-z_-]*")
+
+
+def _run_ids(value) -> set:
+    """Every full ``.replay-runs/<id>`` value in the payload — the only run-scoped ids the fold may touch."""
+    found = set()
+
+    def walk(node):
+        if isinstance(node, str):
+            found.update(_RUN_ID_RE.findall(node))
+        elif isinstance(node, list):
+            for item in node:
+                walk(item)
+        elif isinstance(node, dict):
+            for item in node.values():
+                walk(item)
+
+    walk(value)
+    return found
+
+
+def _canonical_final_request(messages):
+    """``final_request`` with each replay run's own identifiers folded to tokens.
+
+    Every ``run_session`` gets its own ``.replay-runs/<id>`` home and its own clock, and current
+    Hermes names each pruned original ``replay-session_<UTC stamp>_<tool>_<id>`` inside the stub's
+    `` — full result:`` pointer and the summary's anchor index (which also harvests the run id as a
+    commit-shaped token). Those values are run-scoped by construction, so the comparison is about
+    message content, not which temp home or minute archived the original. Only ids collected from
+    ``.replay-runs/`` paths fold: any other hash-looking content still compares byte for byte.
+    """
+    id_res = [
+        re.compile(r"(?<![0-9a-zA-Z])" + re.escape(run_id) + r"(?![0-9a-zA-Z])")
+        for run_id in _run_ids(messages)
+    ]
+
+    def fold(value):
+        if isinstance(value, str):
+            value = _REPLAY_RUN_DIR_RE.sub(".replay-runs/<run>", value)
+            value = _ARCHIVE_NAME_RE.sub("replay-session_<archive>", value)
+            for pattern in id_res:
+                value = pattern.sub("<run-id>", value)
+            return value
+        if isinstance(value, list):
+            return [fold(v) for v in value]
+        if isinstance(value, dict):
+            return {k: fold(v) for k, v in value.items()}
+        return value
+    return fold(messages)
+
+
+def test_the_canonicalizer_folds_only_collected_run_ids():
+    """Run ids fold wherever they leak; other hash-looking content must still differ."""
+    run_a, run_b = "a" * 32, "b" * 32                     # 32-char lowercase hex, as uuid4().hex
+    foreign_a, foreign_b = "fedcba9876543210fedcba9876543210", "00112233445566778899aabbccddeeff"
+    pa = [{"role": "user", "content": f"log .replay-runs/{run_a}/s.db commit {run_a} digest {foreign_a}"}]
+    pb = [{"role": "user", "content": f"log .replay-runs/{run_b}/s.db commit {run_b} digest {foreign_a}"}]
+    qc = [{"role": "user", "content": f"log .replay-runs/{run_a}/s.db commit {run_a} digest {foreign_b}"}]
+    assert _canonical_final_request(pa) == _canonical_final_request(pb)
+    assert _canonical_final_request(pa) != _canonical_final_request(qc)
+    # An elision-cut ``.replay-runs/<prefix>`` is not an id: the path folds, the digits stay.
+    cut = [{"role": "user", "content": "stub .replay-runs/4f9dd4 end\n4. first item"}]
+    assert _canonical_final_request(cut) == [
+        {"role": "user", "content": "stub .replay-runs/<run> end\n4. first item"}
+    ]
+
+
 @pytest.mark.real_hermes
 @pytest.mark.parametrize("scenario", ["default", "oncall", "refactor", "smallrows", "i18n"])
 def test_a_disabled_engine_replays_byte_identically_to_stock_hermes(scenario: str) -> None:
@@ -304,7 +379,7 @@ def test_a_disabled_engine_replays_byte_identically_to_stock_hermes(scenario: st
     for window in (32_000, 64_000):
         a = replay.run_session(stock_defaults, scenario=scenario, context_length=window, keep_final_request=True)
         b = replay.run_session(disabled, scenario=scenario, context_length=window, keep_final_request=True)
-        assert a["metrics"] == b["metrics"] and a["final_request"] == b["final_request"], (scenario, window)
+        assert a["metrics"] == b["metrics"] and _canonical_final_request(a["final_request"]) == _canonical_final_request(b["final_request"]), (scenario, window)
 
 
 # ---- many sessions in one process --------------------------------------------------------------------

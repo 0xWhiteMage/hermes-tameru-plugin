@@ -113,6 +113,8 @@ def _verbatim_copy_name(name: str, real_mods) -> str:
         return "_pending_tool_round_pinned" if "display_kind" in real else "_pending_tool_round"
     if name == "_demote_tool_result_at":
         return "_demote_tool_result_at" if "_is_demotable_text" in real else "_demote_tool_result_at_pinned"
+    if name == "_dedupe_tool_results":
+        return "_dedupe_tool_results" if "usedforsecurity" in real else "_dedupe_tool_results_pinned"
     return name
 
 
@@ -393,7 +395,10 @@ def test_parity_marker_module(real_mods, stub_mods):
 @pytest.mark.real_hermes
 def test_parity_payload_builders_match_hermes_shapes(payloads):
     """conftest's Hermes-shaped payload builders serialize exactly what Hermes' tools emit."""
-    from tools.file_operations_common import ReadResult, SearchMatch, SearchResult
+    try:
+        from tools.file_operations_common import ReadResult, SearchMatch, SearchResult
+    except ModuleNotFoundError:  # current main moved the file-tool models under tools/builtin/files
+        from tools.builtin.files.models import ReadResult, SearchMatch, SearchResult
 
     text = "alpha\nbeta\ngamma\n"
     read = ReadResult(content="1|alpha\n2|beta\n3|gamma", total_lines=3, file_size=len(text))

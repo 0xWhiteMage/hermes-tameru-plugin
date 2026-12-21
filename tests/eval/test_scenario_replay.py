@@ -62,6 +62,22 @@ KNOWN_LOSSES: dict[tuple[str, str, str], str] = {
     ('dense', 'cost', 'tameru_1_4'): "under the trigger: the only difference is the plugin's tool schema on every request",
 }
 
+#: ``KNOWN_LOSSES`` is measured on ``HERMES_PIN``. On current main ``('oncall', 'cost', 'tameru_1_4')`` is now
+#: met — upstream's summarizer improvements cost stock more than they save the plugin — so it is a strict pass
+#: there. ``_MAIN_ONLY`` is the slot for losses first seen on current main (the pin still wins them).
+_MAIN_NOW_WINS: frozenset[tuple[str, str, str]] = frozenset({('oncall', 'cost', 'tameru_1_4')})
+_MAIN_ONLY: dict[tuple[str, str, str], str] = {}
+
+
+def _loss_reason(key: tuple[str, str, str]) -> str | None:
+    """The strict-xfail reason for ``key`` on the active Hermes generation, or None when the gate is met."""
+    if replay.hermes_is_pin():
+        return KNOWN_LOSSES.get(key)
+    if key in _MAIN_NOW_WINS:
+        return None
+    return KNOWN_LOSSES.get(key) or _MAIN_ONLY.get(key)
+
+
 _CACHE: dict[tuple[str, str], list[dict]] = {}
 
 
@@ -84,7 +100,7 @@ def matrix_param(check: str, engine: str):
     out = []
     for scn in SCENARIOS:
         for cat in CATEGORIES:
-            reason = KNOWN_LOSSES.get((scn, f"{check}:{cat}", engine))
+            reason = _loss_reason((scn, f"{check}:{cat}", engine))
             marks = [pytest.mark.xfail(strict=True, reason=reason)] if reason else []
             out.append(pytest.param(scn, cat, id=f"{scn}-{cat}", marks=marks))
     return out
@@ -94,7 +110,7 @@ def scenario_param(check: str, engine: str):
     """``pytest.param`` per scenario, strict-xfailed when the plugin is known to lose ``check`` there."""
     out = []
     for scn in SCENARIOS:
-        reason = KNOWN_LOSSES.get((scn, check, engine))
+        reason = _loss_reason((scn, check, engine))
         marks = [pytest.mark.xfail(strict=True, reason=reason)] if reason else []
         out.append(pytest.param(scn, id=scn, marks=marks))
     return out

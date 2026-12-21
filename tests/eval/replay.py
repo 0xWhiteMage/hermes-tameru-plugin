@@ -1153,6 +1153,26 @@ def _hermes_source() -> dict:
     return {"hermes_pin": revision, "hermes_source_dirty": bool(status.strip())}
 
 
+_PIN_GENERATION: bool | None = None
+
+
+def hermes_is_pin() -> bool:
+    """True when the imported Hermes checkout is exactly ``HERMES_PIN``, the recorded baseline generation.
+
+    The ``KNOWN_LOSSES`` tables are measured on the pin; current main drifts, so the replay tests resolve
+    strict ``xfail`` marks per generation through this.
+    """
+    global _PIN_GENERATION
+    if _PIN_GENERATION is None:
+        revision = _hermes_source().get("hermes_pin")
+        marker = Path(__file__).resolve().parents[2] / "HERMES_PIN"
+        try:
+            _PIN_GENERATION = bool(revision) and marker.read_text(encoding="utf-8").strip() == revision
+        except OSError:
+            _PIN_GENERATION = False
+    return _PIN_GENERATION
+
+
 def _result(
     sess: _Session, summarizer: FakeSummarizer, final: list[dict] | None, script: Scenario, engine: Any, turns: int, seed: int,
     context_length: int, scenario: str, realistic: bool, seconds_per_request: float, keep_final_request: bool,
