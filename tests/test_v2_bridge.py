@@ -2,12 +2,14 @@
 
 Three layers: the default vendored v1.10.x engine must fall back inertly; a
 self-contained fake ``tameru.api`` module (always runs) proves the bridge wires
-events and adoption reports correctly; and — when the sibling engine v2
-worktree is checked out — the REAL ``tameru.api`` runs the full lifecycle
-end to end.
+events and adoption reports correctly; and — when ``TAMERU_V2_ENGINE_SRC``
+names a v2 engine ``src`` directory — the REAL ``tameru.api`` runs the full
+lifecycle end to end.
 """
 from __future__ import annotations
 
+import importlib
+import os
 import types
 from pathlib import Path
 from types import SimpleNamespace
@@ -15,8 +17,6 @@ from types import SimpleNamespace
 import pytest
 
 from hermes_tameru_plugin import v2_bridge
-
-V2_ENGINE_SRC = Path(r"C:\Users\User\.devin\plans\worktrees\p1-01b\src")
 
 
 # ------------------------------------------------------------------ v1 fallback
@@ -43,7 +43,7 @@ def test_detect_v2_api_returns_none_for_the_vendored_v1_package():
 
 def test_detect_v2_api_rejects_a_module_missing_symbols():
     partial = types.ModuleType("partial.api")
-    partial.ContextSession = object  # only one of the nine required symbols
+    partial.ContextSession = object  # only one of the required symbols
     assert v2_bridge.detect_v2_api(partial) is None
 
 
@@ -105,11 +105,16 @@ class _FakeAdapter:
 
 
 class _FakeSession:
-    def __init__(self, storage, auth, policy, *, scope=None, **_kw):
+    def __init__(self, storage, auth, policy, *, scope=None, session_id, **_kw):
+        # same contract as the real engine: session_id must be a
+        # non-empty host identity
+        if not session_id or not session_id.strip():
+            raise ValueError("session_id must be a non-empty host identity")
         self.storage = storage
         self.auth = auth
         self.policy = policy
         self.scope = scope
+        self.session_id = session_id
         self.revision = 0
 
     def state(self):
@@ -135,10 +140,15 @@ def _fake_api() -> types.ModuleType:
 
 def test_bridge_wires_the_v2_surface_when_present():
     api = _fake_api()
-    bridge = v2_bridge.HermesV2Bridge(api_module=api, budget_tokens=4096, tenant="t1", branch="b1")
+    bridge = v2_bridge.HermesV2Bridge(
+        api_module=api, budget_tokens=4096, tenant="t1", branch="b1",
+        session_id="chat-17")
     status = bridge.status()
     assert status.available is True and status.mode == "v2_native"
     assert status.generation_id == 1 and status.pending_proposals == 0
+    # the session identity binds scope and session to the same id
+    assert (bridge._session.session_id
+            == bridge._session.scope.session == "chat-17")
 
     outcome = bridge.emit_event(
         "evt-1", "request_preparation",
@@ -209,14 +219,27 @@ def test_a_broken_v2_surface_falls_back_instead_of_raising():
     assert bridge.emit_event("e", "request_preparation") is None
 
 
+def test_blank_session_id_falls_back_without_raising():
+    # the engine rejects a blank session identity; the bridge must fail
+    # open to v1_fallback rather than change what the host would send
+    api = _fake_api()
+    bridge = v2_bridge.HermesV2Bridge(api_module=api, session_id=" ")
+    assert bridge.status().mode == "v1_fallback"
+    assert bridge.emit_event("e", "request_preparation") is None
+
+
 # ------------------------------------------------------------------ real v2 engine
 
 
 def test_real_v2_engine_end_to_end(monkeypatch):
-    if not (V2_ENGINE_SRC / "tameru" / "api.py").is_file():
-        pytest.skip("sibling engine v2 worktree is not checked out")
-    monkeypatch.syspath_prepend(str(V2_ENGINE_SRC))
-    api = pytest.importorskip("tameru.api")
+    where = os.environ.get("TAMERU_V2_ENGINE_SRC", "").strip()
+    if not where:
+        pytest.skip("set TAMERU_V2_ENGINE_SRC to a v2 engine src directory")
+    src = Path(where).resolve()
+    assert (src / "tameru" / "api.py").is_file()
+    monkeypatch.syspath_prepend(str(src))
+    api = importlib.import_module("tameru.api")
+    assert Path(api.__file__).resolve() == src / "tameru" / "api.py"
 
     bridge = v2_bridge.HermesV2Bridge(api_module=api)
     status = bridge.status()
@@ -261,3 +284,7 @@ def test_real_v2_engine_end_to_end(monkeypatch):
     end = bridge.emit_event("evt-6", "session_end")
     assert end is not None and end.reason == "session_closed"
     assert bridge._adapter.closed is True
+
+    # invalid session identity fails open against the real engine too
+    assert (v2_bridge.HermesV2Bridge(api_module=api, session_id=" ").mode
+            == "v1_fallback")
