@@ -48,9 +48,9 @@ class TameruSettings:
     enabled: bool = True                       # kill switch -> pure stock ContextCompressor behaviour
     policy_mode: str = "adaptive"             # adaptive | legacy | plan
     price_profile: str = "anthropic-sonnet-5.5-5m"   # engine prices.json profile the ``plan`` policy's EV check prices with
-    plan_forecast: bool = True                  # off: under ``policy_mode: plan`` the forecast exception does not run — proactive checkpoints delegate to the native pass (TAMERU_PLAN_FORECAST=off)
-    plan_replace_compaction: bool = False       # on: under ``policy_mode: plan`` a trigger plan may replace a compaction with one deep prune when it alone leaves the runway (TAMERU_PLAN_REPLACE_COMPACTION=on)
-    plan_replace_margin_steps: int = 12         # runway steps the replacing prune must leave past the trigger (TAMERU_PLAN_REPLACE_MARGIN_STEPS=12)
+    plan_forecast: bool = True                  # off: under ``policy_mode: plan`` the forecast exception does not run — proactive checkpoints delegate to the native pass (TAMERU_HERMES_PLAN_FORECAST=off)
+    plan_replace_compaction: bool = False       # on: under ``policy_mode: plan`` a trigger plan may replace a compaction with one deep prune when it alone leaves the runway (TAMERU_HERMES_PLAN_REPLACE_COMPACTION=on)
+    plan_replace_margin_steps: int = 12         # runway steps the replacing prune must leave past the trigger (TAMERU_HERMES_PLAN_REPLACE_MARGIN_STEPS=12)
     # policy_mode="plan": at a compaction also demote the protected tail's older tool results
     # (everything except the most recent step's pending round) through the same plan allocation.
     plan_deep_tail: bool = False
@@ -85,7 +85,7 @@ class TameruSettings:
     store_max_entries: int = 512
     store_max_chars: int = 32_000_000
     pass_char_budget: int = 4_000_000          # inner chars Tameru may process per pass; beyond -> parent_line
-    pass_wall_ms: int = 6000                   # wall-clock bound per pass (the never-block bound); past it the extract/brief rungs are skipped (TAMERU_PASS_WALL_MS)
+    pass_wall_ms: int = 6000                   # wall-clock bound per pass (the never-block bound); past it the extract/brief rungs are skipped (TAMERU_HERMES_PASS_WALL_MS)
     retained_extract_budget_chars: int = 6000  # bodies (extract/brief) the newest rendered rows may keep in all (the floor)
     retained_extract_budget_ratio: float = 0.10  # ...at least this many chars per token of Hermes' compaction threshold; 0 = fixed
     retained_error_budget_chars: int = 8000    # "errors" rows (header + one line per error template) kept in all
