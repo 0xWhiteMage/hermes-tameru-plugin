@@ -120,7 +120,7 @@ plugins:
 | `min_savings` | `0.10` | An extract must be at most `(1 - min_savings)` of the original |
 | `max_risk` | `high` | Highest `compression_risk` an extract may carry |
 
-Measured behaviour and the full knob list: [CHANGELOG.md](CHANGELOG.md) · [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)
+Measured behaviour: [CHANGELOG.md](CHANGELOG.md) · [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) · feature switches: [docs/RUNBOOKS.md](docs/RUNBOOKS.md) · every knob and its default: `TameruSettings` in [config.py](hermes_tameru_plugin/config.py)
 
 ## See it work
 
