@@ -31,7 +31,7 @@ from collections import Counter
 from dataclasses import dataclass
 from typing import Literal
 
-from .hermes_compat import is_untrusted_tool, wrap_untrusted, wrapped_intact
+from .hermes_compat import ARCHIVE_POINTER_RE, is_untrusted_tool, wrap_untrusted, wrapped_intact
 from .tameru.compress_context import classify_line
 
 TAMERU_TAG = " [tameru:"
@@ -126,9 +126,10 @@ def for_summary(content: str) -> str:
     m = _ROW_RE.match(content)
     if m is None:
         return content
-    if m["rung"] == "header" and m.end() == len(content):
+    rest = content[m.end():]
+    if m["rung"] == "header" and (not rest or ARCHIVE_POINTER_RE.fullmatch(rest)):
         return m["parent"]
-    return m["parent"] + content[m.end():]
+    return m["parent"] + rest
 
 
 def header_parent(content: str) -> str | None:
@@ -301,23 +302,27 @@ def _parent_of(content_or_parent_line: str) -> str:
     return _one_line(content_or_parent_line.split("\n", 1)[0])
 
 
-def header_only(content_or_parent_line: str, stats: RenderStats, ref: str) -> str:
+def header_only(
+    content_or_parent_line: str, stats: RenderStats, ref: str, *, max_len: int = HEADER_MAX_LEN,
+) -> str:
     """A body-less row for ``stats``: just the header.
 
-    Takes a parent line, or a rendered row whose parent line is reused.
+    Takes a parent line, or a rendered row whose parent line is reused. ``max_len`` budgets the
+    header line itself, leaving room for a trailing `` — full result:`` archive pointer.
     """
-    return build_header(_parent_of(content_or_parent_line), stats, ref)
+    return build_header(_parent_of(content_or_parent_line), stats, ref, max_len=max_len)
 
 
-def retarget_rung(content: str, rung: str) -> str | None:
+def retarget_rung(content: str, rung: str, *, max_len: int = HEADER_MAX_LEN) -> str | None:
     """A rendered row cut down to its header, relabelled ``rung`` (stats, notes and ref unchanged).
 
     None when ``content`` is not a current row or ``rung`` is unknown (legacy rows have no header
-    to keep; the engine builds theirs from the parent line).
+    to keep; the engine builds theirs from the parent line). ``max_len`` budgets the header line
+    itself, leaving room for a trailing `` — full result:`` archive pointer.
     """
     if rung not in RUNGS or not isinstance(content, str):
         return None
     m = _ROW_RE.match(content)
     if m is None:
         return None
-    return _compose(m["parent"], rung, m["counts"], [m["extra"].strip()], m["ref"], HEADER_MAX_LEN)
+    return _compose(m["parent"], rung, m["counts"], [m["extra"].strip()], m["ref"], max_len)
