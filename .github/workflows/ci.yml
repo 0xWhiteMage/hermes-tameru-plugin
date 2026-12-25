@@ -2,6 +2,7 @@ name: ci
 
 on:
   push:
+    branches: [main]   # post-merge signal only; pull_request already covers every PR head
   pull_request:
   schedule:
     - cron: "17 4 * * *"   # nightly: the plugin hooks private Hermes seams, so watch Hermes main
