@@ -115,6 +115,8 @@ def _verbatim_copy_name(name: str, real_mods) -> str:
         return "_demote_tool_result_at" if "_is_demotable_text" in real else "_demote_tool_result_at_pinned"
     if name == "_dedupe_tool_results":
         return "_dedupe_tool_results" if "usedforsecurity" in real else "_dedupe_tool_results_pinned"
+    if name == "_json_dict":
+        return "_json_dict" if "RecursionError" in real else "_json_dict_pinned"
     return name
 
 

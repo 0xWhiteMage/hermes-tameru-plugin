@@ -144,6 +144,15 @@ def _tool_calls_by_id(messages: list[dict[str, Any]]) -> dict[str, tuple]:
 
 
 def _json_dict(text: Any) -> dict:
+    """Parse ``text`` as a JSON object; ``{}`` for empty, invalid, non-object, too-deep or oversized-integer input."""
+    try:
+        parsed = json.loads(text) if text else {}
+    except (ValueError, TypeError, RecursionError):
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _json_dict_pinned(text: Any) -> dict:
     """Parse ``text`` as a JSON object; ``{}`` for empty, invalid, or non-object input."""
     try:
         parsed = json.loads(text) if text else {}
