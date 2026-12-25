@@ -140,7 +140,7 @@ Measured behaviour: [CHANGELOG.md](CHANGELOG.md) · [docs/DEVELOPMENT.md](docs/D
 
 | I want to… | Go to |
 |---|---|
-| Every setting and its default | [the settings table](#settings) |
+| Every setting and its default | `TameruSettings` in [config.py](hermes_tameru_plugin/config.py); quick list: [the settings table](#settings) |
 | Version history + replay numbers | [CHANGELOG.md](CHANGELOG.md) |
 | Which Hermes / engine / Python / tools this works with | [docs/compatibility.md](docs/compatibility.md) |
 | What the shared plugin bar looks like | [engine PLUGIN-UI spec](https://github.com/0xWhiteMage/tameru-compaction-system/blob/v1.10.0/docs/PLUGIN-UI.md) |
