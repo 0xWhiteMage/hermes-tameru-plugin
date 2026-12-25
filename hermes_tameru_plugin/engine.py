@@ -2183,7 +2183,7 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
             pl = parse_payload(content)
             ref = make_ref(msg, content)
             line = summarize_tool_result(tool, raw_args, content)
-            new = self._header_row(line, pl, ref, "header")
+            new = self._header_row(line, pl, ref, "header", max_len=HEADER_MAX_LEN - len(archive))
             self._working_store().put(ref, pl.inner, tool=tool, meta=pl.meta)
             original = pl.inner
         elif "\n" in content:
