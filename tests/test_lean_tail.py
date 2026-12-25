@@ -11,7 +11,9 @@ from fixtures import hermes_payloads as hp
 from hermes_tameru_plugin.config import TameruSettings
 from hermes_tameru_plugin.hermes_compat import ARCHIVE_POINTER_RE, LEAN_STUB_RE
 from hermes_tameru_plugin.recovery import expand
-from hermes_tameru_plugin.render import classify_render, parse_header
+from hermes_tameru_plugin.render import (
+    RenderStats, build_header, classify_render, for_summary, header_parent, parse_header,
+)
 
 ROUNDS = 9   # Hermes keeps the newest few rounds whole; the older ones are demoted
 
@@ -84,6 +86,83 @@ def test_the_header_keeps_hermes_archive_pointer(monkeypatch):
     except ImportError:   # the stub and Hermes at the pin have no pointer reader
         return
     assert has_archive_pointer(row)   # Hermes still treats the row as archived: no re-archive, no re-summary
+
+
+def _rendered_with_pointer(engine):
+    """``(msg, raw_row, pointer)``: a brief rendered row and Hermes' end-of-row archive pointer."""
+    messages, first = _tail(server_log(0), args={"command": "tail -n 450 app.log"})
+    _, rendered = demote(engine, messages, first)
+    row = rendered[first]["content"]
+    assert "\n" in row and parse_header(row)["rung"] == "brief"
+    return rendered[first], row, " — full result: ~/.hermes/cache/pruned/s1-call_0.txt"
+
+
+def test_a_retargeted_header_keeps_the_archive_pointer_at_the_end():
+    """A rendered row cut down to its header keeps the pointer after the closing bracket, inside the
+    380-char budget, where Hermes' ``has_archive_pointer`` still finds it."""
+    engine = _lean(make_engine(TameruSettings(brief_chars=2400)))
+    msg, row, pointer = _rendered_with_pointer(engine)
+    archived = row + pointer
+    result = [{**msg, "content": archived}]
+    assert engine._demote_rendered(result, 0, archived, "v1", "terminal", "{}")
+    cut = result[0]["content"]
+    header = parse_header(cut)
+    assert header and header["rung"] == "header" and "\n" not in cut
+    assert len(cut) <= 380 and cut.endswith(pointer)
+    assert for_summary(cut) == header_parent(archived)
+    try:
+        from tools.tool_result_storage import has_archive_pointer
+    except ImportError:   # the stub and Hermes at the pin have no pointer reader
+        return
+    assert has_archive_pointer(cut)
+
+
+def test_a_retargeted_header_rescues_a_pointer_kept_inside_the_brackets():
+    """Rows committed while the pointer sat inside the ``[tameru:...]`` note still hand it to the
+    end-of-row form when they are cut down."""
+    engine = _lean(make_engine(TameruSettings(brief_chars=2400)))
+    msg, row, pointer = _rendered_with_pointer(engine)
+    ref = parse_header(row)["ref"]
+    inner = pointer.strip()   # the old in-bracket note piece: ``— full result: <path>``
+    old_row = build_header(
+        header_parent(row),
+        RenderStats(0, 17, 0, 1645, (), "extract", inner), ref,
+    ) + "\nkept body line"
+    result = [{**msg, "content": old_row}]
+    assert engine._demote_rendered(result, 0, old_row, "v1", "terminal", "{}")
+    cut = result[0]["content"]
+    assert parse_header(cut)["ref"] == ref and parse_header(cut)["rung"] == "header"
+    assert len(cut) <= 380 and cut.endswith(pointer) and pointer not in cut[: -len(pointer)]
+    try:
+        from tools.tool_result_storage import has_archive_pointer
+    except ImportError:   # the stub and Hermes at the pin have no pointer reader
+        return
+    assert has_archive_pointer(cut)
+
+
+def test_a_demoted_legacy_row_keeps_its_archive_pointer_inside_the_budget():
+    """A legacy (1.3.0) row cut down to a header keeps the end-of-row pointer within 380 chars."""
+    engine = _lean(make_engine())
+    legacy = "\n[…]\n".join(
+        "\n".join(f"line {j} of block {i} " * 5 for j in range(8)) for i in range(3)
+    )
+    pointer = " — full result: ~/.hermes/cache/pruned/s1-call_0.txt"
+    content = legacy + pointer
+    assert classify_render(content) == "legacy"
+    msg = {"role": "tool", "tool_call_id": "call_0", "content": content}
+    result = [dict(msg)]
+    # A long read_file path makes the parent line fill the header, so the appended pointer
+    # would push the row past 380 chars without the budget.
+    args = json.dumps({"path": "/very/long/" + "x" * 300 + "/app.log"})
+    assert engine._demote_rendered(result, 0, content, "legacy", "read_file", args)
+    cut = result[0]["content"]
+    assert parse_header(cut)["rung"] == "header" and "\n" not in cut
+    assert len(cut) <= 380 and cut.endswith(pointer)
+    try:
+        from tools.tool_result_storage import has_archive_pointer
+    except ImportError:   # the stub and Hermes at the pin have no pointer reader
+        return
+    assert has_archive_pointer(cut)
 
 
 def test_a_rendered_row_keeps_its_ref():

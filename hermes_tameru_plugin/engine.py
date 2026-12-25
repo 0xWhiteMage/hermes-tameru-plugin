@@ -103,6 +103,7 @@ from .recovery import (
     session_lookup_factory,
 )
 from .render import (
+    HEADER_MAX_LEN,
     TAMERU_TAG,
     RenderStats,
     build_header,
@@ -1934,6 +1935,7 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
     @staticmethod
     def _header_row(
         parent_line: str, pl: HermesPayload, ref: str, rung: str, note: str = "",
+        max_len: int = HEADER_MAX_LEN,
     ) -> str:
         """A body-less row for ``pl``: Hermes' line plus the Tameru tag."""
         # Hermes' line can span lines (a heredoc command); ``header_only`` would keep only the first,
@@ -1942,7 +1944,7 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
         stats = RenderStats(
             0, _line_count(pl.inner), 0, len(pl.inner), omitted_categories(pl.inner, ""), rung, note,
         )
-        return header_only(parent_line, stats, ref)
+        return header_only(parent_line, stats, ref, max_len=max_len)
 
     def _compress(
         self, inner: str, query: list[str], hint: str | None, ratio: float | None,
@@ -2174,11 +2176,14 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
         """Cut an already rendered row down to its header (pressure pass or retained budget)."""
         msg = result[idx]
         original = None
+        archive_at = content.rfind(" — full result: ")
+        found = _ARCHIVE_POINTER_LINE_RE.search(content[archive_at:]) if archive_at >= 0 else None
+        archive = found.group(0) if found else ""
         if kind == "legacy":
             pl = parse_payload(content)
             ref = make_ref(msg, content)
             line = summarize_tool_result(tool, raw_args, content)
-            new = self._header_row(line, pl, ref, "header")
+            new = self._header_row(line, pl, ref, "header", max_len=HEADER_MAX_LEN - len(archive))
             self._working_store().put(ref, pl.inner, tool=tool, meta=pl.meta)
             original = pl.inner
         elif "\n" in content:
@@ -2188,16 +2193,17 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
                 return False   # already the smallest row that keeps the errors; only its own budget retires it
             new = self._demoted_errors_row(content, header, scope) if header and header["rung"] != "errors" else None
             if new is None:
-                new = retarget_rung(content, "header")
+                new = retarget_rung(content, "header", max_len=HEADER_MAX_LEN - len(archive))
                 if scope is not None and header is not None:
                     scope.gone.append(header["ref"])
         else:
             return False   # already header-only
         if new is None or new == content:
             return False
-        archive_at = content.rfind(" — full result: ")
-        archive = content[archive_at:].split("\n", 1)[0] if archive_at >= 0 else ""
-        if _ARCHIVE_POINTER_LINE_RE.fullmatch(archive) and archive not in new:
+        if archive:
+            inside = new.rfind(archive)
+            if inside >= 0:   # a pointer kept inside the brackets moves to the row's end
+                new = new[:inside] + new[inside + len(archive):]
             new += archive
         row = {**msg, "content": new}
         drop_stale_api_content(row)
@@ -2263,10 +2269,12 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
                 else:
                     pl = parse_payload(content)
                     ref = make_ref(before, content)
+                    archive = _archive_note(stub)
+                    suffix = f" {archive}" if archive else ""
                     new = self._header_row(
                         self._terminal_line(summarize_tool_result(tool, raw_args, content), pl), pl, ref, "header",
-                        _archive_note(stub),
-                    )
+                        max_len=HEADER_MAX_LEN - len(suffix),
+                    ) + suffix
                     self._working_store().put(ref, pl.inner, tool=tool, meta=pl.meta)
                     original = pl.inner
                 if new is None:

@@ -56,6 +56,12 @@ def test_a_header_only_row_with_trailing_lines_keeps_them_after_hermes_line():
     assert for_summary(row) == PARENT + "\nstray line"
 
 
+def test_a_header_only_row_drops_a_trailing_archive_pointer():
+    """The `` — full result: <path>`` suffix after the closing bracket is archive bookkeeping too."""
+    row = HEADER_ONLY + " — full result: /tmp/hermes home/cache/pruned/s1_row.json"
+    assert for_summary(row) == PARENT
+
+
 def _rendered_session(engine):
     chat = Chat("why did the payment gateway time out?")
     idxs = [chat.tool("terminal", {"command": f"tail -n {400 + i} app.log"}, server_log(i)) for i in range(4)]
