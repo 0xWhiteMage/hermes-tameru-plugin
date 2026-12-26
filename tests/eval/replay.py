@@ -85,7 +85,8 @@ OVERFLOW_RETRY_PAUSE_SECONDS = 2.0  # ``time.sleep(2)`` in agent/turn_overflow.p
 _CLOCK_MONOTONIC_START = 100_000.0  # fixed bases keep the virtual clock (and so every baseline) deterministic
 _CLOCK_WALL_START = 1_900_000_000.0
 #: module-name prefixes of Hermes' compression code whose ``time`` the virtual clock replaces
-_CLOCKED_MODULE_PREFIXES = ("agent.context_compressor", "agent.conversation_compression", "agent.compression")
+_CLOCKED_MODULE_PREFIXES = ("agent.context_compressor", "agent.conversation_compression", "agent.compression",
+                            "agent.compaction")
 WIRE_KEYS = ("role", "content", "name", "tool_calls", "tool_call_id")  # what reaches the provider
 
 
@@ -454,8 +455,13 @@ def _clocked_modules() -> list[Any]:
     """Hermes' compression modules that did ``import time`` (found by name prefix, so a new helper module is covered)."""
     import importlib
 
+    # ``agent.compaction.*`` is the same compression code after upstream's package move (8da85669);
+    # the legacy ``agent.*`` names still cover older pins — each fails silently on the other layout.
     for name in ("agent.context_compressor", "agent.context_compressor_prellm", "agent.context_compressor_summary",
-                 "agent.conversation_compression", "agent.conversation_compression_telemetry"):
+                 "agent.conversation_compression", "agent.conversation_compression_telemetry",
+                 "agent.compaction.summary_input", "agent.compaction.conversation_compression_telemetry",
+                 "agent.compaction.compression_facade", "agent.compaction.replay_cleanup",
+                 "agent.compaction.turn_context_compaction"):
         try:
             importlib.import_module(name)
         except ImportError:

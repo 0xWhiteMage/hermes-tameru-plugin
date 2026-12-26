@@ -953,6 +953,25 @@ def test_simulated_clock_patches_only_the_time_name_of_compression_modules_and_r
         del sys.modules[mod.__name__], sys.modules[other.__name__]
 
 
+def test_simulated_clock_covers_the_agent_compaction_package():
+    """Upstream 8da85669+ moved compression code under ``agent.compaction``; its ``time`` must be clocked."""
+    probe = types.ModuleType("agent.compaction.unit_probe")  # matches the compaction-package prefix
+    probe.time = time
+    sys.modules[probe.__name__] = probe
+    try:
+        clock = VirtualClock(20)
+        with simulated_clock(clock):
+            assert probe.time.monotonic() == clock.monotonic() and probe.time.time() == clock.time()
+            summary_input = sys.modules.get("agent.compaction.summary_input")
+            if summary_input is not None:  # present only on the post-move layout; seeded by _clocked_modules
+                assert getattr(summary_input, "time", None) is not time
+                assert summary_input.time.time() == clock.time()
+        assert probe.time is time
+    finally:
+        sys.modules.pop(probe.__name__, None)
+        probe.time = time
+
+
 class _BackoffEngine(_SpyEngine):
     """Hermes-shaped gate: ``_automatic_compression_blocked`` is true until the (virtual) clock passes ``until``."""
 
