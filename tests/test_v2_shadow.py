@@ -337,6 +337,23 @@ def test_an_image_block_is_counted_unpriced(tmp_path):
 # ---------------------------------------------------------------- warm cache: keep_now and re-offer
 
 
+def test_a_json_envelope_is_unwrapped_and_the_users_question_reaches_v2(tmp_path):
+    """Hermes tools answer in JSON; v2 leaves a raw JSON row whole, so the text inside is what it must get."""
+    rows = [f"{i}|2026-12-27T00:00:{i % 60:02d}Z INFO shard-0 worker-{i % 7} heartbeat ok seq={i:05d}" for i in range(220)]
+    rows[90] = "91|2026-12-27T00:01:30Z ERROR shard-0 worker-3 connection refused by db-7 seq=00090"
+    original = json.dumps({"content": chr(10).join(rows), "total_lines": 220, "truncated": False})
+    msgs = _chat(original, [{"role": "assistant", "content": "read it"}])
+    msgs[1]["content"] = "report any ERROR lines"
+    shadow = _shadow(_log(tmp_path))
+    shadow.submit(session_id="s1", messages=msgs, model="m", provider="p")
+    shadow.flush()
+    (record,) = _records(_log(tmp_path))
+    assert (record["decision"], record["adopted"], record["refused"]) == ("compact", 1, 0)
+    assert record["v2_tokens"] < record["full_tokens"] // 2
+    short = shadow._sessions["s1"].rows["call_1"].short
+    assert rows[90] in short and short.endswith('{"total_lines":220,"truncated":false}')
+
+
 def test_warm_cache_small_gain_long_suffix_keeps_now_and_reoffers(tmp_path):
     """v2's planner declines a marginal change on a warm cache; the row is offered again next request."""
     log = _log(tmp_path)

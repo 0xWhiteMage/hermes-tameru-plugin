@@ -24,6 +24,8 @@ from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Any
 
+from .payload import meta_line, parse_payload
+from .query import usable_query
 from .render import is_tameru_rendered
 from .telemetry import Telemetry, safe_log_path
 from .v2_bridge import HermesV2Bridge
@@ -33,6 +35,7 @@ MIN_CHARS = 400                 # as ``min_tool_chars``: Hermes' own summary stu
 MAX_CHARS = 1_000_000           # one result; longer ones stay whole and are counted
 BUDGET_S = 1.0                  # v2 work per request; results past it wait for the next request
 MAX_SESSIONS = 4                # each holds its own in-memory v2 store (16 MB at most)
+QUERY_CHARS = 1000              # of the user's first and latest message, as v2's question
 _QUEUE = 4
 
 
@@ -48,7 +51,7 @@ def _texts(content: Any) -> str | None:
 def request_parts(messages: Any) -> list[tuple[str, str, str | None]]:
     """``(kind, id, text)`` in request order for Chat Completions, Anthropic Messages and Responses rows.
 
-    ``kind`` is ``tool`` (a result, ``id`` is its call id), ``assistant`` or ``other``; ``text`` is None when unpriceable.
+    ``kind`` is ``tool`` (a result, ``id`` is its call id), ``assistant``, ``user`` or ``other``; ``text`` is None when unpriceable.
     """
     parts: list[tuple[str, str, str | None]] = []
     for msg in messages if isinstance(messages, list) else ():
@@ -61,7 +64,7 @@ def request_parts(messages: Any) -> list[tuple[str, str, str | None]]:
         if msg.get("type") == "function_call_output":
             parts.append(("tool", str(msg.get("call_id") or ""), _texts(msg.get("output"))))
             continue
-        kind = "assistant" if role == "assistant" or msg.get("type") == "function_call" else "other"
+        kind = "assistant" if role == "assistant" or msg.get("type") == "function_call" else "user" if role == "user" else "other"
         if isinstance(msg.get("arguments"), str):
             parts.append((kind, "", msg["arguments"]))
         for block in content if isinstance(content, list) else [content]:
@@ -206,12 +209,26 @@ class V2Shadow:
         counts = [self._count(t, d) for t, d in zip(texts, digests)]
         return sum(counts), sum(counts[:same]), digests
 
+    @staticmethod
+    def _shorten(session: _Session, original: str, asked: list[str]) -> str | None:
+        """v2's version of one result, given what the live engine gets: the text inside its JSON envelope and the user's
+        latest and first words. The envelope's status fields stay, on a line of their own."""
+        payload = parse_payload(original)
+        words = usable_query([text for text in dict.fromkeys([*asked[-1:], *asked[:1]]) if text], payload.inner)
+        short = session.bridge.shorten(payload.inner, "\n".join(words))
+        if short is None:
+            return None
+        meta = meta_line(payload.meta) if payload.wrapped else ""
+        short = f"{short}\n{meta}" if meta else short
+        return short if len(short) < len(original) else None
+
     def _observe(self, item: _Item) -> None:
         started = time.perf_counter()
         session = self._session(item)
         if session is None:
             return
         priced = [p for p in item.parts if p[2] is not None]
+        asked = [p[2][:QUERY_CHARS] for p in priced if p[0] == "user"]
         present = {p[1] for p in priced if p[0] == "tool"}
         session.rows = {k: row for k, row in session.rows.items() if k in present}      # Hermes dropped the rest
         last_answer = max((i for i, p in enumerate(priced) if p[0] == "assistant"), default=-1)
@@ -235,7 +252,7 @@ class V2Shadow:
                     tally["waiting"] += 1
                     continue
                 row.tried = True
-                row.short = session.bridge.shorten(row.original)
+                row.short = self._shorten(session, row.original, asked)
             if row.short is not None:
                 pending.append(row)
             else:

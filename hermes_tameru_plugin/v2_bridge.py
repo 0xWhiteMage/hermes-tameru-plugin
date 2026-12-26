@@ -238,13 +238,13 @@ class HermesV2Bridge:
         except Exception:
             return None
 
-    def shorten(self, text: str) -> str | None:
-        """``text`` as v2 would show it, led by a line naming the stored original; None when v2 declines, when the
+    def shorten(self, text: str, query: str = "") -> str | None:
+        """``text`` as v2 would show it for ``query``, led by a line naming the stored original; None when v2 declines, when the
         result is not smaller, or when the exact original cannot be read back."""
         if self._session is None:
             return None
         try:
-            decision = self._session.step(lossy_compress=True, original_input=text)
+            decision = self._session.step(lossy_compress=True, original_input=text, query=query)
             if decision.projection is None or decision.blob_ref is None:
                 return None
             stored = self._session.restore(decision.blob_ref)
