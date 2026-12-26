@@ -51,7 +51,7 @@ import hashlib
 import json
 import logging
 import re
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, Iterator, List, Optional
 
 from agent.context_engine import ContextEngine
 
@@ -118,6 +118,14 @@ def without_skill_safety_rule(content: str) -> str:
     return content
 
 
+def is_outcome_stub(content: str) -> bool:
+    """Recognize our short verdicts even when the backend omitted an archive pointer."""
+    content = content.partition(" — full result: ")[0]
+    return content.startswith("[") and "] " in content and len(content) < 400 and (
+        content.endswith((" FAILED", ", not run", " INTERRUPTED, did not complete", "effect unknown; check before repeating"))
+        or " BLOCKED, not run; the user did NOT consent" in content)
+
+
 def _is_summary_stub_main(content: str) -> bool:
     """``_is_summary_stub`` as on the pinned Hermes version (also true for lean demotion stubs)."""
     return (s := without_skill_safety_rule(content)).startswith("[") and " chars)" in s and len(s) < 400 or is_demoted_stub(s)
@@ -125,7 +133,10 @@ def _is_summary_stub_main(content: str) -> bool:
 
 def _is_summary_stub_archive(content: str) -> bool:
     """``_is_summary_stub`` as on current Hermes main (also true for prune/archive result stubs)."""
-    return (s := without_skill_safety_rule(content)).startswith("[") and (" chars)" in s or " chars result)" in s) and len(s) < 400 or is_demoted_stub(s)
+    s = without_skill_safety_rule(content)
+    return is_outcome_stub(s) or is_demoted_stub(s) or (
+        s.startswith("[") and len(s) < 400 and (" chars)" in s or " chars result)" in s)
+    )
 def _tc_get(obj: Any, key: str, default: Any = "") -> Any:
     """Field of a dict- or object-shaped tool call (or its ``function`` sub-object)."""
     return obj.get(key, default) if isinstance(obj, dict) else getattr(obj, key, default)
@@ -245,7 +256,26 @@ def _pending_tool_round_pinned(messages: list[dict[str, Any]]) -> range:
     return range(start, end)
 
 
+def _skill_view_calls(messages: list[dict[str, Any]]) -> Iterator[tuple[int, str, str]]:
+    """Yield ``(message_index, tool_call_id, skill_name)`` for every ``skill_view`` call that names a skill."""
+    for i, msg in enumerate(messages):
+        if msg.get("role") != "assistant":
+            continue
+        for tc in msg.get("tool_calls") or []:
+            fn = _tc_get(tc, "function", {})
+            if _tc_get(fn, "name") != "skill_view":
+                continue
+            skill = _json_dict(_tc_get(fn, "arguments")).get("name")
+            if isinstance(skill, str) and skill:
+                yield i, str(_tc_get(tc, "id") or ""), skill
+
+
 def _skill_view_call_sites(messages: list[dict[str, Any]]) -> list[tuple[int, str]]:
+    """``(message_index, skill_name)`` for every ``skill_view`` tool call, in transcript order."""
+    return [(i, skill) for i, _, skill in _skill_view_calls(messages)]
+
+
+def _skill_view_call_sites_pinned(messages: list[dict[str, Any]]) -> list[tuple[int, str]]:
     """Yield ``(message_index, skill_name)`` for every skill_view tool call."""
     sites: list[tuple[int, str]] = []
     for i, msg in enumerate(messages):
@@ -281,7 +311,7 @@ def _collect_protected_skill_names(messages: list[dict[str, Any]], prune_boundar
     }
 
 
-def _summarize_tool_result(tool_name: str, tool_args: Any, tool_content: str) -> str:
+def _summarize_tool_result(tool_name: str, tool_args: Any, tool_content: str, disposition: Optional[str] = None) -> str:
     """Simplified 1-line summary ``[tool] args-brief (N chars)`` (Hermes' real one is per-tool)."""
     brief = str(tool_args or "").replace("\n", " ")
     brief = brief if len(brief) <= 80 else brief[:77] + "..."
@@ -490,7 +520,7 @@ class ContextCompressor(ContextEngine):
         tool_name, tool_args = call_id_to_tool.get(msg.get("tool_call_id", ""), ("unknown", ""))
         if _is_protected_skill_row(tool_name, tool_args, protected_skills):
             return False
-        result[idx] = {**msg, "content": _summarize_tool_result(tool_name, tool_args, content)}
+        result[idx] = {**msg, "content": _summarize_tool_result(tool_name, tool_args, content, msg.get("effect_disposition"))}
         return True
 
     @staticmethod
@@ -617,10 +647,13 @@ class ContextCompressor(ContextEngine):
 
     def prune_tool_results_only(
         self, messages: List[Dict[str, Any]], current_tokens: int | None = None, *, cold_cache: bool = False,
-        turn_start: int | None = None,
+        turn_start: int | None = None, accept: Optional[Callable[[List[Dict[str, Any]]], bool]] = None,
+        account_as_cold: Optional[bool] = None,
     ) -> tuple[List[Dict[str, Any]], int]:
         """Deterministic, no-LLM tool-result prune. ``cold_cache`` bypasses the warm trigger;
-        ``turn_start`` keeps the in-progress user turn whole. A warm commit breaks the prompt cache,
+        ``turn_start`` keeps the in-progress user turn whole; ``accept`` sees the candidate before the
+        durable commit (``False`` returns the input untouched); ``account_as_cold`` (default ``cold_cache``)
+        picks the post-commit runway. A warm commit breaks the prompt cache,
         so it requires ``proactive_prune_min_reclaim_tokens``; otherwise returns the INPUT object."""
         if not cold_cache and (self.proactive_prune_tokens <= 0 or (
             current_tokens is not None and current_tokens < self.proactive_prune_tokens
@@ -658,8 +691,13 @@ class ContextCompressor(ContextEngine):
         reclaimed = max(0, before - after)
         if reclaimed < self.proactive_prune_min_reclaim_tokens:
             return messages, 0
-        runway = max(reclaimed, self.proactive_prune_tokens, self.proactive_prune_min_reclaim_tokens)
-        next_rearm_tokens = after + runway
+        if accept is not None and not accept(pruned_msgs):
+            return messages, 0
+        if cold_cache if account_as_cold is None else account_as_cold:
+            # A cold commit leaves the warm runway alone (Hermes also banks a cold credit; the stub has no ledger).
+            next_rearm_tokens = self._proactive_prune_rearm_tokens
+        else:
+            next_rearm_tokens = after + max(reclaimed, self.proactive_prune_tokens, self.proactive_prune_min_reclaim_tokens)
         if session_db and session_id:
             try:
                 session_db.archive_and_compact(
