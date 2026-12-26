@@ -104,7 +104,8 @@ jobs:
         env:
           HERMES_REPO_ROOT: ${{ github.workspace }}/hermes-agent
 
-  # The vendored engine must be the engine repository's source at the commit hermes_tameru_plugin/tameru/__init__.py records.
+  # Each vendored engine tree must be the engine repository's source at the commit its own
+  # __init__.py records: hermes_tameru_plugin/tameru (live) and tameru_v2 (shadow).
   vendored:
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
@@ -118,10 +119,19 @@ jobs:
           ref: ${{ steps.vendored.outputs.sha }}
           path: engine
           fetch-depth: 0
+      - id: vendored-v2
+        run: echo "sha=$(grep -oP '^VENDORED_FROM = "\K[0-9a-f]{40}' hermes_tameru_plugin/tameru_v2/__init__.py)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: 0xWhiteMage/tameru-compaction-system
+          ref: ${{ steps.vendored-v2.outputs.sha }}
+          path: engine-v2
+          fetch-depth: 0
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
       - run: python scripts/check_vendored.py engine
+      - run: python scripts/check_vendored.py engine-v2 --vendor-dir hermes_tameru_plugin/tameru_v2
 
   # The Desktop panel (plain JavaScript run in jsdom with React) has its own tests. The runner's Node runs them; the three
   # packages they load are installed next to the job, at the versions the tests were written against.
