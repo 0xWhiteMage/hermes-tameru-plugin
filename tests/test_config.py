@@ -62,7 +62,7 @@ def test_defaults_match_the_contract():
         "policy_mode": "adaptive", "price_profile": "anthropic-sonnet-5.5-5m", "plan_forecast": True, "plan_replace_compaction": False, "plan_replace_margin_steps": 12, "plan_deep_tail": False, "plan_native_warm_prunes": True, "autotune": True, "manifest": True, "edits": True, "pins": True, "lazy_tool": False, "net_estimate": False, "stats_ledger": False, "preference": "balanced", "activation": "auto", "recent_protection": "auto",
         "input_budget_tokens": None, "output_reserve_tokens": None,
         "pass_char_budget": 4_000_000, "pass_wall_ms": 6000, "retained_extract_budget_chars": 6000, "retained_extract_budget_ratio": 0.10, "retained_error_budget_chars": 8000, "small_window_threshold_tokens": 54_400, "errors_row_chars": 1600, "prune_tail": "tokens",
-        "supersession": True, "ledger": True, "telemetry_log": "", "default_proactive_prune_tokens": 48_000, "default_proactive_prune_ratio": 0.75, "small_window_prune_ratio": 0.60,
+        "supersession": True, "ledger": True, "telemetry_log": "", "v2_shadow_log": "", "default_proactive_prune_tokens": 48_000, "default_proactive_prune_ratio": 0.75, "small_window_prune_ratio": 0.60,
         "default_proactive_prune_min_result_chars": 8000, "reprune_target_ratio": 0.30, "prune_regrowth_ratio": 0.20,
     }
 
@@ -122,6 +122,7 @@ ENV_SAMPLES = {
     "supersession": ("0", False),
     "ledger": ("YES", True),
     "telemetry_log": ("/tmp/t.jsonl", "/tmp/t.jsonl"),
+    "v2_shadow_log": ("/tmp/v2.jsonl", "/tmp/v2.jsonl"),
     "default_proactive_prune_tokens": ("0", 0),
     "default_proactive_prune_ratio": ("0.5", 0.5),
     "small_window_prune_ratio": ("0.4", 0.4),
@@ -331,7 +332,8 @@ BAD_FILE = [
     ("enabled", 2), ("enabled", "perhaps"), ("min_tool_chars", True), ("min_tool_chars", 12.5),
     ("min_tool_chars", [1]), ("min_savings", True), ("min_savings", 1), ("max_risk", 3), ("prune_tail", True),
     ("exempt_tools", 5), ("exempt_tools", ["a", 2]), ("protect_patterns", ["["]), ("telemetry_log", 5),
-    ("telemetry_log", ["a"]), ("retained_extract_budget_ratio", True), ("retained_extract_budget_ratio", 1),
+    ("telemetry_log", ["a"]), ("v2_shadow_log", 5), ("v2_shadow_log", ["a"]),
+    ("retained_extract_budget_ratio", True), ("retained_extract_budget_ratio", 1),
     ("retained_extract_budget_ratio", [0.1]),
 ]
 

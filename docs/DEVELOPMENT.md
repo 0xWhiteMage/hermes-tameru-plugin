@@ -41,10 +41,29 @@ after a Hermes bump, a seam moved.
 
 `python scripts/check_vendored.py PATH_TO_ENGINE_CLONE` (or `TAMERU_ENGINE_REPO=... python -m pytest tests/test_vendored_engine.py`) compares
 every module of `hermes_tameru_plugin/tameru/` with the engine repository's `src/tameru` at the commit `VENDORED_FROM` records, ignoring line
-endings. CI runs it in the `vendored` job against the engine's public repository, so the engine commit must be pushed before the plugin that
+endings. `hermes_tameru_plugin/tameru_v2/` is the unreleased v2 engine vendored the same way at its own recorded commit;
+`scripts/check_vendored.py PATH_TO_ENGINE_CLONE --vendor-dir hermes_tameru_plugin/tameru_v2` checks it (CI's `vendored` job does both).
+CI runs it in the `vendored` job against the engine's public repository, so the engine commit must be pushed before the plugin that
 names it. The Desktop panel tests run in the `desktop-panel` job; locally: `TAMERU_UI_TEST_DEPS=<a node_modules with jsdom, react and react-dom>
 node --experimental-vm-modules --test tests/desktop/activity.test.mjs` (since Hermes 0.23.1 those packages are in
 `hermes-agent/apps/desktop/node_modules`). Both jobs ran green on GitHub's runners for 1.9.1.
+
+## V2 shadow mode
+
+`v2_shadow_log` (or `TAMERU_HERMES_V2_SHADOW_LOG`) opts in to recording what the vendored v2 engine
+would have sent for each request Hermes makes. With it empty — the default — no `tameru_v2` module is
+imported and nothing changes. With it set, `observe_request` hands a content-free copy of each request to
+one daemon thread (`hermes_tameru_plugin/v2_shadow.py`): it prices three transcripts per request — what
+Hermes sent, what it would send with every tool result this process saw whole restored, and what v2's
+planner would send once it accepts a shortening — and appends one JSONL record per request. The request
+itself is never touched: a full queue drops the observation, never the request, and a broken or slow v2
+engine can only cost the record, not the chat. At most four sessions are tracked (~64 MB of v2 stores).
+
+Read a log with `python scripts/v2_shadow_report.py LOG [LOG ...]` (`scripts/v2_shadow_report.py`'s own
+docstring has the cost model). The figures are the engine's token estimate: `*_reused` is the leading part
+a transcript shares with the previous request — a best case for what a prompt cache could serve — and
+nothing in the log says whether answers stay as good. `tests/test_v2_shadow.py` exercises the recorder
+against the real vendored engine.
 
 ## Looking at the holdouts
 

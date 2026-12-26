@@ -60,7 +60,6 @@ hermes_tameru_plugin = ["plugin.yaml", "desktop/*.js", "tameru/*.json"]
     "storage/conformance/*.json",
     "transcript/conformance/*.json",
 ]
-"hermes_tameru_plugin.tameru_v2.context_planner.v1" = ["*.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

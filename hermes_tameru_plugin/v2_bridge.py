@@ -114,6 +114,7 @@ class HermesV2Bridge:
         self._api: Any | None = None
         self._session: Any | None = None
         self._adapter: Any | None = None
+        self._auth: Any | None = None
         self._candidate_outcome: Any | None = None
         api = detect_v2_api(api_module)
         if api is not None:
@@ -181,6 +182,7 @@ class HermesV2Bridge:
         self._api = api
         self._session = session
         self._adapter = adapter
+        self._auth = auth
         self._candidate_outcome = _candidate_outcome_cls(api)
 
     @property
@@ -233,6 +235,55 @@ class HermesV2Bridge:
                 new_tokenizer_id=new_tokenizer_id,
             )
             return self._adapter.handle_event(event)
+        except Exception:
+            return None
+
+    def shorten(self, text: str) -> str | None:
+        """``text`` as v2 would show it, led by a line naming the stored original; None when v2 declines, when the
+        result is not smaller, or when the exact original cannot be read back."""
+        if self._session is None:
+            return None
+        try:
+            decision = self._session.step(lossy_compress=True, original_input=text)
+            if decision.projection is None or decision.blob_ref is None:
+                return None
+            stored = self._session.restore(decision.blob_ref)
+            if not isinstance(stored, tuple) or stored[0] != text.encode("utf-8", "surrogatepass"):
+                return None
+            body = "".join(m.text for m in decision.projection.messages
+                           if any(p.meta("tameru.step_result") == "1" for p in m.parts))
+            short = f"[tameru:v2 ref={decision.blob_ref}]\n{body}"
+            return short if body and len(short) < len(text) else None
+        except Exception:
+            return None
+
+    def plan_request(self, event_id: str, *, cache_state: str, keep: tuple[str, int, int],
+                     compact: tuple[str, int, int]) -> str | None:
+        """``keep_now`` or ``compact``: v2's planner choosing between two whole transcripts, each given as
+        ``(digest, tokens, leading tokens shared with the previous request)``. None on any failure. The proposal is
+        reported back as not applied: nothing here ever changes the chat."""
+        if self._api is None or self._session is None or self._adapter is None:
+            return None
+        try:
+            api = self._api
+            keep_now, shorter = (
+                api.HostTransaction(action=action, content_digest=digest, rendered_tokens=tokens,
+                                    verified_prefix_tokens=shared)
+                for action, (digest, tokens, shared) in (("keep_now", keep), ("compact", compact)))
+            outcome = self._adapter.handle_event(api.LifecycleEvent(
+                event_id=event_id,
+                event_type="request_preparation",
+                generation_id=self._adapter.generation.generation_id,
+                provenance="unknown" if cache_state == "unknown" else "observed",
+                committed_revision=self._session.state().revision,
+                cache_state=cache_state,
+            ), auth_context=self._auth, transactions=(keep_now, shorter))
+            if not outcome.accepted or outcome.transaction is None:
+                return None
+            if outcome.proposal_digest is not None:
+                self.confirm_adoption(outcome.proposal_digest, candidate_id=outcome.transaction.action,
+                                      applied=False, reason_code="shadow_only")
+            return outcome.transaction.action
         except Exception:
             return None
 

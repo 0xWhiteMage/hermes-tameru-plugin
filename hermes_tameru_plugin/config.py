@@ -95,6 +95,7 @@ class TameruSettings:
     supersession: bool = True
     ledger: bool = True
     telemetry_log: str = ""                    # JSONL path; "" = off
+    v2_shadow_log: str = ""                    # JSONL path for the v2 shadow recorder; "" = off
     default_proactive_prune_tokens: int = 48_000          # only if compression.proactive_prune_tokens is not set
     default_proactive_prune_ratio: float = 0.75           # ...then at least this share of Hermes' compaction threshold
     small_window_prune_ratio: float = 0.60                # ...but where that fixed trigger is not below the threshold (a window under ~57K) this share of it; 0 = the fixed trigger
@@ -295,6 +296,7 @@ _SETTING_PARSERS: dict[str, Callable[[Any], Any]] = {
     "supersession": _parse_bool,
     "ledger": _parse_bool,
     "telemetry_log": _parse_str,
+    "v2_shadow_log": _parse_str,
     "default_proactive_prune_tokens": _min_int(0),
     "default_proactive_prune_ratio": _parse_savings,
     "small_window_prune_ratio": _parse_savings,
