@@ -32,6 +32,12 @@ REPO = Path(__file__).resolve().parents[1]
 SCHEMA = "tameru.hermes-v2-shadow/1"
 
 
+@pytest.fixture
+def tmp_path(log_root):
+    """Logs may only live under HERMES_HOME or the temp folder, and real Hermes moves the latter away from pytest's own."""
+    return log_root
+
+
 def _log(tmp_path: Path, name: str = "shadow.jsonl") -> Path:
     return tmp_path / name
 
