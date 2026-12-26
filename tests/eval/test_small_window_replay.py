@@ -81,8 +81,8 @@ KNOWN_LOSSES_48K: dict[tuple[str, str], str] = {
 }
 
 #: ``KNOWN_LOSSES_48K`` is measured on ``HERMES_PIN``. On current main ``('refactor', 'cost')`` is now met and
-#: ``('bursty', 'gold')`` wins again — upstream's summarizer preserves the facts the extract ladder drops — while
-#: ``('smallrows', 'gold')`` remains a new loss upstream drift introduced (the pin still wins it).
+#: ``('bursty', 'gold')`` wins again, while ``('smallrows', 'gold')`` remains a new loss upstream drift
+#: introduced (the pin still wins it).
 _48K_MAIN_NOW_WINS: frozenset[tuple[str, str]] = frozenset({('refactor', 'cost')})
 _48K_MAIN_ONLY: dict[tuple[str, str], str] = {
     ('smallrows', 'gold'): "current main: the plugin compacts once more than stock (4 vs 3); gold and error fingerprints still meet the gate",
