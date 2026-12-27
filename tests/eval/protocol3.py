@@ -336,7 +336,7 @@ def measure(arm: str, scenario: str, window: int, seed: int = 0, *, summarizer: 
     # as the stand-in) on top of the text that comes back; and a finder that does not know the answer may need several tries
     row_prompt = metrics["input_chars_total"] / max(1, metrics["requests"])
     per_request = replay.CACHE_READ * row_prompt
-    question = script.turns[-1].user if script.turns else ""
+    question = script.final_question
     extra_real = extra_finder = 0.0
     finder_found: list[str] = []
     # read-back terms for repricing, in the order they are added: ``[k, R1, W1, R2, W2]`` costs ``k*(r*R1 + w*W1) + r*R2 + w*W2``

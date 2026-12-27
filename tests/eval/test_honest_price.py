@@ -13,6 +13,22 @@ def test_the_finder_greps_the_questions_words_only():
     assert "primary" in pattern and "windows" in pattern and "3" not in pattern.split("|")
 
 
+def test_the_finder_is_given_the_final_question_not_the_last_intermediate_turn(monkeypatch):
+    asked = []
+    real = protocol3._weak_find
+
+    def spy(engine, text, refs, tool, question, needle):
+        asked.append(question)
+        return real(engine, text, refs, tool, question, needle)
+
+    monkeypatch.setattr(protocol3, "_weak_find", spy)
+    row = protocol3.measure("tameru_1_4_product", "oncall", 128_000, 0)
+    spec = scenario_registry.get_spec("oncall")
+    script = spec.build(0, spec.turns)
+    assert row["recoverable"] > 0 and asked              # the spy really was exercised
+    assert set(asked) == {script.final_question}
+
+
 def test_dependent_missing_counts_only_the_three_requests_after_the_first_that_carried_it():
     def log(*texts):
         return [{"messages": [{"role": "user", "content": t}]} for t in texts]
