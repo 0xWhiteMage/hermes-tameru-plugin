@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 
+import pytest
+
 import matrix
 import protocol3
 import scenario_registry
@@ -13,6 +15,7 @@ def test_the_finder_greps_the_questions_words_only():
     assert "primary" in pattern and "windows" in pattern and "3" not in pattern.split("|")
 
 
+@pytest.mark.real_hermes
 def test_the_finder_is_given_the_final_question_not_the_last_intermediate_turn(monkeypatch):
     asked = []
     real = protocol3._weak_find
