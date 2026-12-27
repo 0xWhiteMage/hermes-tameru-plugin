@@ -251,7 +251,11 @@ def test_refused_summary_fallback_is_pinned(compat, tool, args, content, expecte
 @pytest.mark.real_hermes
 @pytest.mark.parametrize(("tool", "args", "content", "expected"), _REFUSED)
 def test_refused_summary_fallback_equals_hermes(compat, cc, tool, args, content, expected):
-    assert cc._summarize_refused_tool_result(tool, args, content) == expected
+    # Current main moved the helper into agent.compaction.stubs; the pin keeps it on cc.
+    real = getattr(cc, "_summarize_refused_tool_result", None) or importlib.import_module(
+        "agent.compaction.stubs"
+    )._summarize_refused_tool_result
+    assert real(tool, args, content) == expected
     assert compat._local_refused_summary(tool, args, content) == expected
 
 
