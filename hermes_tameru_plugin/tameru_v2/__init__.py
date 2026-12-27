@@ -10,4 +10,4 @@ harness-owned like ``tameru``'s.
 """
 
 # Upstream commit this directory was synced from (scripts/sync_to_harness.py).
-VENDORED_FROM = "a3ff653b7c13072b5986939c09bd74dac576b419"
+VENDORED_FROM = "5ff4171eeb69f37e9920d8a461f921a779bf4bd0"

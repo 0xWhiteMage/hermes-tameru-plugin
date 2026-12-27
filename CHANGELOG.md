@@ -27,6 +27,7 @@ All notable changes to this project are documented here. The format follows
 - **Opt-in v2 shadow recorder.** Setting `v2_shadow_log` (or `TAMERU_HERMES_V2_SHADOW_LOG`) to a JSONL path records, in a background thread and without changing any request, what the vendored v2 engine would have sent for each request — three token-priced transcripts per request plus the planner's decision — readable with `python scripts/v2_shadow_report.py LOG`. With the setting empty nothing changes and no v2 module loads; a slow, full or broken v2 engine costs only the record, never the chat.
 
 ### Changed
+- **The shadow v2 engine pin tracks v2 through `5ff4171e`.** The copy picks up the experimental `FitSession` prototype and the faster recoverable-original store; it remains shadow-mode material only, and nothing in the live chat path imports it.
 - **The vendored engine tracks the current 1.10.0-line source.** `VENDORED_FROM` records the exact commit. Since the `v0.1.0` tag (`d37fd43`, the engine release commit) the copy has picked up the post-release pin/ANSI alignment fixes, huge-input sampling hardening and dense-log performance work. The plugin version is unchanged because this line has not been released; `/tameru stats` continues to report engine `1.10.0` plus the vendored commit.
 
 ### Fixed
