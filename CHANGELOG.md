@@ -7,6 +7,13 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **Shortened rows keep Hermes' archive pointer at the row's end.** Hermes' archive-pointer check
+  anchors ` — full result: <path>` to the end of the content, but header rows carried it inside the
+  `[tameru:...]` bracket, so Hermes treated the row as unarchived: the compress-window offload could
+  rewrite it to `[Tool output archived]` and the row lost its file route back to the original. The
+  pointer is now emitted after the header's closing bracket, a pointer kept inside older brackets
+  moves to the row's end on retarget, and the header line is budgeted so the row stays within its
+  length bound.
 - **Credential-named HTTP headers are redacted in Artifact Trail commands.** The inline credential screen recognized an `Authorization:` header but not equally explicit key-only names such as `X-Private-Key:`, `X-Access-Key:`, `X-Session-Key:` or Azure `X-Functions-Key:`/`Ocp-Apim-Subscription-Key:`, so a terminal command using one of those headers could be copied into the post-compaction trail verbatim. Credential-bearing header names now mark the command `<redacted>`; ordinary `X-Request-Id:`, `X-Idempotency-Key:`/`X-Cache-Key:` and plural `Max-Tokens:` headers remain visible.
 - **Hidden Unicode in Artifact Trail labels is shown instead of carried invisibly.** Terminal controls, format characters and default-ignorable characters in command or path labels used to reach later summaries unchanged, where a control sequence or zero-width text could make the recorded action read differently from what really ran. The same visible `⟦U+XXXX⟧` rendering used by original views now applies to those labels; the stored original is untouched.
 - **Container objects named `logs` no longer masquerade as log output.** `kubectl get pods logs`, `kubectl describe pod logs` and `docker inspect logs` used to receive the log content hint merely because the object name appeared in the first arguments, so tables, descriptions or JSON could be routed through log compression. Only real `logs` subcommands (including the usual global-option, `container` and Compose spellings) receive the hint; unknown global options fail closed to generic detection.
