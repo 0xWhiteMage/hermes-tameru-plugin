@@ -80,13 +80,12 @@ KNOWN_LOSSES_48K: dict[tuple[str, str], str] = {
     ('dense', 'cost'): "under the trigger: the only difference is the plugin's tool schema on every request",
 }
 
-#: ``KNOWN_LOSSES_48K`` is measured on ``HERMES_PIN``. On current main ``('refactor', 'cost')`` is now met, while
-#: ``('smallrows', 'gold')`` and ``('bursty', 'gold')`` are new losses upstream drift introduced (the pin still
-#: wins both).
+#: ``KNOWN_LOSSES_48K`` is measured on ``HERMES_PIN``. On current main ``('refactor', 'cost')`` is now met and
+#: ``('bursty', 'gold')`` wins again, while ``('smallrows', 'gold')`` remains a new loss upstream drift
+#: introduced (the pin still wins it).
 _48K_MAIN_NOW_WINS: frozenset[tuple[str, str]] = frozenset({('refactor', 'cost')})
 _48K_MAIN_ONLY: dict[tuple[str, str], str] = {
     ('smallrows', 'gold'): "current main: the plugin compacts once more than stock (4 vs 3); gold and error fingerprints still meet the gate",
-    ('bursty', 'gold'): "current main: stock retains B1/B2/B4 where the plugin keeps B3/B4 — upstream's summarizer now preserves facts the extract ladder drops",
 }
 
 
