@@ -347,9 +347,12 @@ def refused_summary(tool_name: str, args: dict, content: str) -> str | None:
     if not isinstance(content, str):
         return None
     args = args if isinstance(args, dict) else {}
-    summarize = _prefer(
-        "agent.context_compressor", "_summarize_refused_tool_result", _local_refused_summary,
-    )
+    summarize = _hermes("agent.compaction.stubs", "_summarize_refused_tool_result")
+    if not callable(summarize):
+        # Hermes before the compaction split kept the helper in agent.context_compressor.
+        summarize = _prefer(
+            "agent.context_compressor", "_summarize_refused_tool_result", _local_refused_summary,
+        )
     try:
         return summarize(tool_name, args, content)
     except Exception:  # Hermes' JSON probe is unguarded (a 5,000-digit "number" raises)

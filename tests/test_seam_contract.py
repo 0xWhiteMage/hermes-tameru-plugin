@@ -75,14 +75,35 @@ def _real_tail_module():
     return module
 
 
+def _real_media_module():
+    """``agent.compaction.media`` of the REAL host revision only — never an ambient copy.
+
+    Current main moved the image-part helpers into the ``agent.compaction`` package; same strict
+    ``HERMES_REPO_ROOT`` loading as ``_real_tail_module`` so a pinned checkout on ``sys.path``
+    cannot impersonate the host.
+    """
+    if HERMES_REPO_ROOT is None:
+        return None
+    media_file = HERMES_REPO_ROOT / "agent" / "compaction" / "media.py"
+    if not media_file.is_file():
+        return None
+    spec = importlib.util.spec_from_file_location("agent.compaction.media", media_file)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
 def _real_attr(real_mods, name):
-    """``name`` from Hermes' context_compressor, else from agent.context_compressor_tail (current main moved the lean-tail helpers there)."""
+    """``name`` from Hermes' context_compressor, else from the module current main moved it to
+    (``context_compressor_tail`` for the lean-tail helpers, ``compaction.media`` for image parts)."""
     if hasattr(real_mods.cc, name):
         return getattr(real_mods.cc, name)
-    tail = _real_tail_module()
-    if tail is None or not hasattr(tail, name):
-        return getattr(real_mods.cc, name)
-    return getattr(tail, name)
+    for loader in (_real_tail_module, _real_media_module):
+        module = loader()
+        if module is not None and hasattr(module, name):
+            return getattr(module, name)
+    return getattr(real_mods.cc, name)
 
 
 def _real_has_demoted_stub() -> bool:
