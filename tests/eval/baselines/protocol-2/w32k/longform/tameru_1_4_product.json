@@ -7,7 +7,7 @@
   "engine_name": "tameru",
   "seed": 0,
   "turns": 26,
-  "hermes_pin": "3b421578588243f920886e6fe79a6faa87ea026e",
+  "hermes_pin": "d8778557d325ba4ad5c7da02ec9717c7e7b72e66",
   "hermes_source_dirty": false,
   "realistic": true,
   "seconds_per_request": 20.0,
@@ -301,13 +301,13 @@
   "events": []
  },
  "timing": {
-  "engine_seconds": 0.015,
+  "engine_seconds": 0.02,
   "by_op": {
    "should_compress": 0.0,
    "compress": 0.0,
-   "prune": 0.005,
-   "select_context": 0.0,
-   "on_turn_complete": 0.01
+   "prune": 0.01,
+   "select_context": 0.001,
+   "on_turn_complete": 0.009
   }
  }
 }

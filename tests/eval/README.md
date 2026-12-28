@@ -23,7 +23,7 @@ gaps* (profiles `interactive`, `mixed`, `slow`), a selectable tool-block size (`
 summarizers (extractive, and one written independently from the interface alone) and *grown* holdouts that really compact. The README's headline
 tables come from it; reproduce them with the command in [docs/DEVELOPMENT.md](../../docs/DEVELOPMENT.md#cost-tables). `TAMERU_ORACLE_COLD=1` is a
 measurement-only switch for the cache-cold pruning ceiling (see [docs/COST-TUNING-2026-11-10.md](../../docs/COST-TUNING-2026-11-10.md)); it is off in
-every saved baseline. The baselines are recorded on the commit in `HERMES_PIN` (Hermes v0.23.1); timing keys change on every run and are not compared.
+every saved baseline. The baselines are recorded on the commit in `HERMES_PIN` (Hermes v1.1.2); timing keys change on every run and are not compared.
 Everything here is deterministic offline code, so the cost and retention numbers do not depend on the machine it runs on.
 
 ## Run it
