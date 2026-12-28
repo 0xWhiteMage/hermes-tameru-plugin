@@ -7,7 +7,7 @@
   "engine_name": "compressor",
   "seed": 0,
   "turns": 26,
-  "hermes_pin": "3b421578588243f920886e6fe79a6faa87ea026e",
+  "hermes_pin": "d8778557d325ba4ad5c7da02ec9717c7e7b72e66",
   "hermes_source_dirty": false,
   "realistic": true,
   "seconds_per_request": 20.0,

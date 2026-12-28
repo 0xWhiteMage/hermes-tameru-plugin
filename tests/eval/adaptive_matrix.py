@@ -107,7 +107,11 @@ def worker(args, manifest):
     for key in list(os.environ):
         if key.startswith(("TAMERU_", "HERMES_")):
             del os.environ[key]
-    with tempfile.TemporaryDirectory(prefix="tameru-matrix-") as home:
+    try:
+        matrix_home = tempfile.TemporaryDirectory(prefix="tameru-matrix-", dir=Path.home())
+    except (OSError, RuntimeError):
+        matrix_home = tempfile.TemporaryDirectory(prefix="tameru-matrix-")
+    with matrix_home as home:
         os.environ["HERMES_HOME"] = home
         os.environ["HERMES_REPO_ROOT"] = manifest["hermes_root"]
         plugin_root = Path(manifest["frozen_root"]) if args.arm == "frozen" else ROOT

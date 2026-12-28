@@ -31,7 +31,11 @@ for p in (str(ROOT / "tests"), str(ROOT), str(HERE)):
 if os.environ.get("HERMES_REPO_ROOT"):
     sys.path.insert(0, str(Path(os.environ["HERMES_REPO_ROOT"]).expanduser().resolve()))
     if os.environ.get("TAMERU_EVAL_KEEP_HERMES_HOME") != "1":
-        os.environ["HERMES_HOME"] = tempfile.mkdtemp(prefix="tameru-eval-home-")
+        try:
+            _eval_home = tempfile.mkdtemp(prefix="tameru-eval-home-", dir=Path.home())
+        except (OSError, RuntimeError):
+            _eval_home = tempfile.mkdtemp(prefix="tameru-eval-home-")
+        os.environ["HERMES_HOME"] = _eval_home
 else:
     sys.path.insert(0, str(ROOT / "tests" / "hermes_stub"))
 

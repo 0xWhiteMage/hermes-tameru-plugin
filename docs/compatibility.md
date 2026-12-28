@@ -33,7 +33,7 @@ published tags and are never relabelled or moved.
 
 ## Host contract
 
-- `requires_hermes: ">=0.23.0"` in `plugin.yaml`; the README documents the tested host (`0.23.1`).
+- `requires_hermes: ">=0.23.0"` in `plugin.yaml`; the README documents the tested host (`v1.1.2`).
 - `HERMES_PIN` at the repository root is the exact Hermes Agent commit the `real-hermes` CI leg
   checks out and the saved replay baselines were recorded on (`tests/test_hermes_pin.py` checks
   it). Bump it deliberately, together with the baselines and `tests/test_seam_contract.py` when a

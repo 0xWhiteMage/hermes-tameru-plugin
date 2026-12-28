@@ -71,8 +71,8 @@ WINDOW_48K = 48_000
 #: the same for a 48K window (``test_48k_*``): totals only (gold facts, error templates), no exact baselines.
 KNOWN_LOSSES_48K: dict[tuple[str, str], str] = {
     # Why each check is lost. The measured numbers are in known_loss_numbers.json (test_known_loss_numbers.py keeps them current).
-    ('refactor', 'cost'): 'more prune commits, each a cache break, than the compactions they replace',
     ('smallrows', 'cost'): 'the trail overhead in the summaries; nothing is prunable',
+    ('smallrows', 'gold'): 'the plugin compacts once more than stock (4 vs 3); gold and error fingerprints still meet the gate',
     ('longform', 'cost'): "under the trigger: the only difference is the plugin's tool schema on every request",
     ('mixedlang', 'cost'): "under the trigger: the only difference is the plugin's tool schema on every request",
     ('diagnostics', 'cost'): "under the trigger: the only difference is the plugin's tool schema on every request",
@@ -80,13 +80,12 @@ KNOWN_LOSSES_48K: dict[tuple[str, str], str] = {
     ('dense', 'cost'): "under the trigger: the only difference is the plugin's tool schema on every request",
 }
 
-#: ``KNOWN_LOSSES_48K`` is measured on ``HERMES_PIN``. On current main ``('refactor', 'cost')`` is now met and
-#: ``('bursty', 'gold')`` wins again, while ``('smallrows', 'gold')`` remains a new loss upstream drift
-#: introduced (the pin still wins it).
-_48K_MAIN_NOW_WINS: frozenset[tuple[str, str]] = frozenset({('refactor', 'cost')})
-_48K_MAIN_ONLY: dict[tuple[str, str], str] = {
-    ('smallrows', 'gold'): "current main: the plugin compacts once more than stock (4 vs 3); gold and error fingerprints still meet the gate",
-}
+#: ``KNOWN_LOSSES_48K`` is measured on ``HERMES_PIN``; ``_48K_MAIN_NOW_WINS`` / ``_48K_MAIN_ONLY`` scope entries
+#: that hold on only one Hermes generation (see ``_loss_48k``). Both are empty: ``('smallrows', 'gold')`` moved
+#: into ``KNOWN_LOSSES_48K`` when the v1.1.2 pin started losing it too, and ``('refactor', 'cost')`` is won on
+#: both generations.
+_48K_MAIN_NOW_WINS: frozenset[tuple[str, str]] = frozenset()
+_48K_MAIN_ONLY: dict[tuple[str, str], str] = {}
 
 
 def _loss_48k(key: tuple[str, str]) -> str | None:
