@@ -67,8 +67,10 @@ export HERMES_REPO_ROOT=$PWD/hermes-agent
 ```
 
 Bump the pin deliberately, together with `tests/test_seam_contract.py` if a seam changed, and re-record the
-baselines (below; `tests/test_hermes_pin.py` checks that every saved baseline names the pinned commit). The last bump (v0.23.0 to v0.23.1)
-changed only timing keys in the baselines.
+baselines (below; `tests/test_hermes_pin.py` checks that every saved baseline names the pinned commit). The last bump (v0.23.1 to v1.1.2)
+re-recorded every baseline and moved expected losses both ways: `('oncall', 'cost', 'tameru_1_4')` and
+`('refactor', 'cost')` at 48K are won on the pin now, while `('smallrows', 'gold')` at 48K and the
+default-session gold R4 loss joined it from current main.
 
 ## Replay harness and baselines
 

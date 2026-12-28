@@ -3,7 +3,9 @@
 Self-contained on purpose: it does not depend on ``tests/conftest.py``.
 
 * When ``HERMES_REPO_ROOT`` is set, that checkout is put on ``sys.path`` (first) so ``agent.*`` resolves
-  to real Hermes. ``HERMES_HOME`` falls back to a throwaway directory so nothing touches ``~/.hermes``.
+  to real Hermes. ``HERMES_HOME`` is always a throwaway directory under the user home so nothing touches
+  ``~/.hermes`` and replayed path strings stay machine-independent (opt-outs: ``TAMERU_EVAL_HERMES_HOME``,
+  ``TAMERU_EVAL_KEEP_HERMES_HOME=1``).
 * Tests carrying the ``real_hermes`` marker are skipped when ``HERMES_REPO_ROOT`` is not set (stub mode). When
   it IS set, a checkout that cannot be imported, or that lacks the module's own ``call_llm`` seam, FAILS those
   tests: a required real-Hermes CI job must never go green by skipping everything.
@@ -35,8 +37,23 @@ if _hermes_root:
     if _root not in sys.path:
         sys.path.insert(0, _root)
 
-if not os.environ.get("HERMES_HOME"):
-    _home = tempfile.mkdtemp(prefix="tameru-eval-home-")
+# Always a throwaway HERMES_HOME under the user home, even when one is set in the environment: replays
+# write state (memory, sessions, plugin store), and a developer's shell often exports their real home.
+# ``display_hermes_home()`` renders it as ``~/tameru-eval-home-...`` on every OS; a temp-dir or inherited
+# home displays differently (``~/AppData/...`` on Windows, an absolute ``/tmp/...`` path on Linux CI), and
+# those path strings are measured request content, so baselines would drift. Opt-outs mirror
+# tests/eval/compare.py: TAMERU_EVAL_HERMES_HOME=<dir> picks the directory,
+# TAMERU_EVAL_KEEP_HERMES_HOME=1 keeps $HERMES_HOME.
+_chosen_home = os.environ.get("TAMERU_EVAL_HERMES_HOME", "").strip()
+if _chosen_home:
+    os.environ["HERMES_HOME"] = _chosen_home
+elif os.environ.get("TAMERU_EVAL_KEEP_HERMES_HOME", "").strip() == "1" and os.environ.get("HERMES_HOME"):
+    pass
+else:
+    try:
+        _home = tempfile.mkdtemp(prefix="tameru-eval-home-", dir=Path.home())
+    except (OSError, RuntimeError):
+        _home = tempfile.mkdtemp(prefix="tameru-eval-home-")
     os.environ["HERMES_HOME"] = _home
     atexit.register(shutil.rmtree, _home, ignore_errors=True)
 

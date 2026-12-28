@@ -35,7 +35,10 @@ def _bootstrap() -> None:
     elif os.environ.get("TAMERU_EVAL_KEEP_HERMES_HOME", "").strip() == "1" and os.environ.get("HERMES_HOME"):
         pass
     else:
-        home = tempfile.mkdtemp(prefix="tameru-eval-home-")
+        try:
+            home = tempfile.mkdtemp(prefix="tameru-eval-home-", dir=Path.home())
+        except (OSError, RuntimeError):
+            home = tempfile.mkdtemp(prefix="tameru-eval-home-")
         os.environ["HERMES_HOME"] = home
         atexit.register(shutil.rmtree, home, ignore_errors=True)
     for p in (str(ROOT), str(HERE), str(Path(root).expanduser().resolve())):
