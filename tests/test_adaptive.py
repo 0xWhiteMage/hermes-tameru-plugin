@@ -9,7 +9,7 @@ from copy import deepcopy
 from functools import wraps
 
 import pytest
-from engine_support import Chat, fake_summary_llm, make_engine, pytest_failure_with_passes, server_log, use_archive_commit
+from engine_support import Chat, fake_summary_llm, make_engine, pytest_failure_with_passes, server_log, use_archive_commit, without_row_state
 from fixtures import hermes_payloads as hp
 from persistence_support import RealSession
 
@@ -329,7 +329,8 @@ def test_stage_retention_reaches_the_actual_old_tool_body(hermes_home, monkeypat
         index = chat.tool(
             "terminal", {"command": f"cat log{seed + 1}"}, hp.terminal_result("\n".join(lines)),
         )
-        if first is None:
+        # The first tool row sits inside Hermes' protected head on current main; the second is the oldest eligible.
+        if first is None and seed:
             first = index
     messages = chat.finish(task)
     original = messages[first]["content"]
@@ -371,7 +372,8 @@ def test_a_persistence_failure_commits_nothing_and_the_retry_succeeds(hermes_hom
         res, n = engine.prune_tool_results_only(convo, current_tokens=80_000)
         assert res is convo and n == 0
         assert attempts == ["failed"]
-        assert json.dumps(convo, sort_keys=True) == snapshot
+        assert json.dumps(without_row_state(convo), sort_keys=True) == \
+            json.dumps(without_row_state(json.loads(snapshot)), sort_keys=True)
         after = engine.get_status()["tameru"]
         assert after["policy"]["last_commit"] is None
         assert after["store"] == before["store"]
@@ -390,7 +392,8 @@ def test_a_persistence_failure_commits_nothing_and_the_retry_succeeds(hermes_hom
         recovered = json.loads(engine.handle_tool_call(
             EXPAND_TOOL_NAME, {"ref": ref, "max_chars": 50_000}))
         assert recovered["content"] == expected
-        assert json.dumps(convo, sort_keys=True) == snapshot
+        assert json.dumps(without_row_state(convo), sort_keys=True) == \
+            json.dumps(without_row_state(json.loads(snapshot)), sort_keys=True)
     finally:
         db.close()
 

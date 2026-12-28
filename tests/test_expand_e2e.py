@@ -28,6 +28,7 @@ CONFIG = """\
 context:
   engine: tameru
 compression:
+  protect_first_n: 0
   protect_last_n: 4
   proactive_prune_tokens: 1000
   proactive_prune_min_result_chars: 200
