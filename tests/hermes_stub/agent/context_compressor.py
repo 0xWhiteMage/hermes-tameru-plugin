@@ -198,7 +198,30 @@ def _replace_image_parts(parts: Any, placeholder: str) -> Optional[list[Any]]:
     return [{"type": "text", "text": placeholder} if _is_image_part(p) else p for p in parts]
 
 
+def _rebuilt_row_parts(content: Any) -> Optional[list[tuple[str, Any]]]:
+    """Parts of a tool row rebuilt from the session DB as text whose images ``agent.image_replay``
+    re-attaches on the wire; ``None`` for any other content."""
+    if not isinstance(content, str) or "[screenshot" not in content:
+        return None
+    from agent.image_replay import _split_rebuilt_row
+    return _split_rebuilt_row(content)
+
+
 def _strip_images_from_tool_msg(msg: dict[str, Any]) -> Optional[dict[str, Any]]:
+    """Copy of a tool message with image payloads replaced (stale ``api_content`` dropped); ``None`` if nothing to strip."""
+    content = msg.get("content")
+    if isinstance(content, dict) and content.get("_multimodal"):
+        summary = content.get("text_summary") or "[screenshot removed to save context]"
+        return _rewritten(msg, f"[screenshot removed] {str(summary)[:200]}")
+    if (rebuilt := _rebuilt_row_parts(content)) is not None:
+        # Without its marker line the saved path no longer pairs, so later turns leave the row as text.
+        return _rewritten(msg, "\n".join(
+            value if kind == "text" else "[screenshot removed to save context]" for kind, value in rebuilt))
+    stripped = _replace_image_parts(content, "[screenshot removed to save context]")
+    return None if stripped is None else _rewritten(msg, stripped)
+
+
+def _strip_images_from_tool_msg_pinned(msg: dict[str, Any]) -> Optional[dict[str, Any]]:
     """Copy of a tool message with image payloads replaced (stale ``api_content`` dropped); ``None`` if nothing to strip."""
     content = msg.get("content")
     if isinstance(content, dict) and content.get("_multimodal"):
