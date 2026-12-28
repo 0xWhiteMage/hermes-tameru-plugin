@@ -899,8 +899,19 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
             return True
         if prepared.tail_user_mutable and expected:
             cut = len(expected) - 1
-            return (len(messages) > cut and isinstance(messages[cut], dict) and messages[cut].get('role') == 'user'
-                    and message_signatures(messages[:cut]) == expected[:cut])
+            if not (len(messages) > cut and isinstance(messages[cut], dict)
+                    and messages[cut].get('role') == 'user'):
+                return False
+            if cut == 0:
+                # A one-row candidate is all mutable tail, so its immutable prefix is empty and a
+                # discarded candidate would match any installed history opening with a user row.
+                # Require the installed head to differ from the row this pass compressed away.
+                source = prepared.scope.messages
+                head = message_signatures(messages[:1])
+                source_head = (message_signatures(source[:1])
+                               if isinstance(source, list) else None)
+                return bool(source_head) and head != source_head
+            return message_signatures(messages[:cut]) == expected[:cut]
         return False
 
     def _accept_prepared(self, prepared: _Prepared, messages: list[dict]) -> int:
