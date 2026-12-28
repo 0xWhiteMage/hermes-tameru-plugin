@@ -1461,10 +1461,12 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
                    for change in final_scope.changes.values())
         ):
             expected = message_signatures(result)
+            # Current Hermes may return a one-row candidate (the summary alone): it is all tail, so
+            # its last user row stays mutable while the single row must differ from the input's first.
             tail_user_mutable = bool(
-                len(result) > 1 and expected is not None
-                and isinstance(result[-1], dict) and result[-1].get("role") == "user"
-                and expected[:-1] != message_signatures(messages[:len(result) - 1])
+                expected is not None and isinstance(result[-1], dict) and result[-1].get("role") == "user"
+                and (expected[:-1] != message_signatures(messages[:len(result) - 1])
+                     if len(result) > 1 else expected != message_signatures(messages[:1]))
             )
             with self._activity.lifecycle_lock:
                 if (expected is not None and expected != message_signatures(messages)
