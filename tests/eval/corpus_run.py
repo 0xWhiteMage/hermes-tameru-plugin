@@ -38,7 +38,10 @@ def setup() -> None:
     root = os.environ.get("HERMES_REPO_ROOT", "").strip()
     if not root or not (Path(root) / "agent" / "context_compressor.py").is_file():
         raise SystemExit("set HERMES_REPO_ROOT to a Hermes Agent checkout")
-    home = tempfile.mkdtemp(prefix="tameru-corpus-home-")
+    try:
+        home = tempfile.mkdtemp(prefix="tameru-corpus-home-", dir=Path.home())
+    except (OSError, RuntimeError):
+        home = tempfile.mkdtemp(prefix="tameru-corpus-home-")
     os.environ["HERMES_HOME"] = home
     os.environ["HERMES_DISABLE_LAZY_INSTALLS"] = "1"
     import atexit
