@@ -294,13 +294,13 @@
   "events": []
  },
  "timing": {
-  "engine_seconds": 0.02,
+  "engine_seconds": 0.025,
   "by_op": {
    "should_compress": 0.0,
    "compress": 0.0,
-   "prune": 0.009,
+   "prune": 0.008,
    "select_context": 0.001,
-   "on_turn_complete": 0.01
+   "on_turn_complete": 0.016
   }
  }
 }

@@ -231,8 +231,8 @@
   "reference": 7430.7
  },
  "scenario_64k/refactor/64000/cost/tameru_1_4": {
-  "plugin": 51006.1,
-  "reference": 47553.0
+  "plugin": 50959.1,
+  "reference": 47468.9
  },
  "scenario_64k/rereads/64000/cost/tameru_1_4": {
   "plugin": 6657.1,
@@ -243,12 +243,12 @@
   "reference": 6339.8
  },
  "scenario_64k/smallrows/64000/cost/tameru_1_4": {
-  "plugin": 57215.7,
-  "reference": 55341.9
+  "plugin": 57227.0,
+  "reference": 54835.4
  },
  "scenario_64k/smallrows/64000/cost/tameru_1_4_product": {
-  "plugin": 57215.7,
-  "reference": 55341.9
+  "plugin": 57227.0,
+  "reference": 54835.4
  },
  "scenario_64k/smallrows/64000/gold:decision/tameru_1_4": {
   "plugin": 3,
@@ -279,12 +279,12 @@
   "reference": 6339.8
  },
  "small_32k/smallrows/32000/compactions/tameru_1_4_product": {
-  "plugin": 11,
+  "plugin": 10,
   "reference": 8
  },
  "small_32k/smallrows/32000/cost/tameru_1_4_product": {
-  "plugin": 66120.5,
-  "reference": 55806.7
+  "plugin": 63136.7,
+  "reference": 54739.5
  },
  "small_48k/dense/48000/cost/tameru_1_4_product": {
   "plugin": 6568.8,
@@ -307,8 +307,8 @@
   "reference": 6339.8
  },
  "small_48k/smallrows/48000/cost/tameru_1_4_product": {
-  "plugin": 58223.5,
-  "reference": 53785.0
+  "plugin": 57793.7,
+  "reference": 53187.8
  },
  "small_48k/smallrows/48000/gold/tameru_1_4_product": {
   "plugin": [

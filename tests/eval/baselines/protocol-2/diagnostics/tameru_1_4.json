@@ -300,13 +300,13 @@
   "events": []
  },
  "timing": {
-  "engine_seconds": 0.024,
+  "engine_seconds": 0.023,
   "by_op": {
    "should_compress": 0.0,
    "compress": 0.0,
-   "prune": 0.006,
-   "select_context": 0.001,
-   "on_turn_complete": 0.017
+   "prune": 0.004,
+   "select_context": 0.0,
+   "on_turn_complete": 0.018
   }
  }
 }

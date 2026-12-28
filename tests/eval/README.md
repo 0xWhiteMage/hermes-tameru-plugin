@@ -24,7 +24,10 @@ summarizers (extractive, and one written independently from the interface alone)
 tables come from it; reproduce them with the command in [docs/DEVELOPMENT.md](../../docs/DEVELOPMENT.md#cost-tables). `TAMERU_ORACLE_COLD=1` is a
 measurement-only switch for the cache-cold pruning ceiling (see [docs/COST-TUNING-2026-11-10.md](../../docs/COST-TUNING-2026-11-10.md)); it is off in
 every saved baseline. The baselines are recorded on the commit in `HERMES_PIN` (Hermes v1.1.2); timing keys change on every run and are not compared.
-Everything here is deterministic offline code, so the cost and retention numbers do not depend on the machine it runs on.
+Everything here is deterministic offline code, so the cost and retention numbers do not depend on the machine it runs on. That invariant rests on one
+non-obvious detail: Hermes embeds `display_hermes_home()` paths in archived tool results (` — full result: ~/…/cache/pruned/…`), and those strings are
+measured request content. The harness therefore always gives replays a throwaway `HERMES_HOME` under the user home (`~/tameru-eval-home-…` on every OS);
+a system-temp or inherited home displays differently per platform and silently shifts every char-count metric.
 
 ## Run it
 
