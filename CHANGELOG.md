@@ -7,6 +7,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **Summaries for refused and unfinished tool calls match Hermes again on current Hermes.** The
+  compaction split moved `_summarize_refused_tool_result` to `agent.compaction.stubs` and dropped
+  the `agent.context_compressor` re-export, so the plugin's lookup silently fell back to a local
+  mirror that predates upstream's unfinished-outcome and `stub_arguments` fallbacks. The lookup
+  now prefers the new location and keeps the old one for pinned and older Hermes.
 - **Shortened rows keep Hermes' archive pointer at the row's end.** Hermes' archive-pointer check
   anchors ` — full result: <path>` to the end of the content, but header rows carried it inside the
   `[tameru:...]` bracket, so Hermes treated the row as unarchived: the compress-window offload could
