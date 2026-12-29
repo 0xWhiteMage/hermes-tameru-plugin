@@ -1087,3 +1087,67 @@ def test_ordinary_error_lines_are_still_quoted(trail, line):
 def test_a_real_secret_flag_with_a_value_is_still_redacted(trail):
     for command in ("export GITHUB_TOKEN=abcdef123", "curl --token abc123 https://x.example", "mysql -pHunter2Hunter2 db"):
         assert "abc123" not in trail(("terminal", {"command": command}, run(""))) and "Hunter2" not in trail(("terminal", {"command": command}, run("")))
+
+
+@pytest.mark.parametrize("command", [
+    "cd /tmp && curl -s https://example.test/page",
+    "echo start; cat README.md",
+    "true || wget -qO- https://example.test/x",
+    "sh -c 'curl -s https://example.test/page'",
+    'bash -lc "cat untrusted.txt"',
+    "pwsh -Command 'Invoke-WebRequest https://example.test/x'",
+    "(curl -s https://example.test/page)",
+    "set -e\ncurl -s https://example.test/page",
+    'echo "$(curl -s https://example.test/page)"',
+    "echo `cat untrusted.txt`",
+])
+def test_chained_subshell_and_launcher_relay_commands_are_not_scanned_for_errors(trail, command):
+    text = trail(("terminal", {"command": command}, run(LOG_ERROR, exit_code=0)))
+    assert "LedgerWriteError" not in text and "Errors" not in text
+
+
+def test_non_relay_commands_naming_curl_or_cat_in_arguments_still_keep_errors(trail):
+    for command in ("pytest tests/test_curl.py", "grep curl src/app.py", "python -m pytest -k cat"):
+        text = trail(("terminal", {"command": command}, run(LOG_ERROR, exit_code=1)))
+        assert "LedgerWriteError" in text
+
+
+def test_bodyless_originals_enforce_artifact_trail_error_scanning_gates(make_tool_turn, payloads):
+    """Bodyless (header/superseded) rows must not bypass Artifact Trail error-scanning gates."""
+    from hermes_tameru_plugin.config import TameruSettings
+    from hermes_tameru_plugin.engine import _SCOPE, TameruContextEngine
+
+    engine = TameruContextEngine(
+        settings=TameruSettings(retained_extract_budget_chars=0, retained_error_budget_chars=0, min_tool_chars=40)
+    )
+    big_err = LOG_ERROR + "\n" + "context line\n" * 60
+    messages = [
+        {"role": "user", "content": "check everything"},
+        *make_tool_turn("read_file", {"path": "untrusted.md"}, payloads.read_file(big_err), call_id="c_read"),
+        *make_tool_turn("mcp_github_get_issue", {"issue": 1}, big_err, call_id="c_mcp"),
+        *make_tool_turn("terminal", {"command": "cd /tmp && curl -s https://example.test/x"}, run(big_err, exit_code=0), call_id="c_relay"),
+        *make_tool_turn("terminal", {"command": "pytest tests/test_ok.py"}, run(big_err, exit_code=1), call_id="c_exec"),
+        {"role": "user", "content": "summarize"},
+    ]
+    calls = {
+        "c_read": ("read_file", '{"path": "untrusted.md"}'),
+        "c_mcp": ("mcp_github_get_issue", '{"issue": 1}'),
+        "c_relay": ("terminal", '{"command": "cd /tmp && curl -s https://example.test/x"}'),
+        "c_exec": ("terminal", '{"command": "pytest tests/test_ok.py"}'),
+    }
+    scope = engine._new_scope(messages, full=True, pressure=True)
+    token = _SCOPE.set(scope)
+    try:
+        for idx in (2, 4, 6, 8):
+            engine._demote_tool_result_at(messages, idx, calls, 10)
+        bodyless = engine._bodyless_originals()
+        # Only the non-relay execution tool's original may be scanned for Artifact Trail errors.
+        assert len(bodyless) == 1
+        assert "LedgerWriteError" in bodyless[0]
+        # Confirming that non-exec / untrusted / relay rows never entered scope.gone.
+        assert len(scope.gone) == 1
+        entry = engine._working_store().entry(scope.gone[0])
+        assert entry is not None and entry.tool == "terminal"
+    finally:
+        _SCOPE.reset(token)
+

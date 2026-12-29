@@ -807,16 +807,63 @@ def _original_text(content: str, store: OriginalStore | None, *, rendered: bool 
     return kept if kept is not None else content
 
 
-def _is_relay_command(command: Any) -> bool:
-    """True when ``command`` (its first pipeline segment) only prints content fetched from the web or read from a file."""
-    if not isinstance(command, str):
-        return False
-    segment = re.split(r"[|;&]", command.strip(), maxsplit=1)[0]
-    for word in segment.split():
-        if _ENV_ASSIGNMENT_RE.match(word) or word.lower() in _COMMAND_PREFIXES or word.startswith("-"):
-            continue
-        return word.replace("\\", "/").rsplit("/", 1)[-1].lower().removesuffix(".exe") in _RELAY_COMMANDS
+_SHELL_LAUNCHERS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "ash", "fish", "pwsh", "powershell", "cmd"})
+_SHELL_SCRIPT_FLAGS = frozenset({"-c", "-lc", "-cl", "/c", "-command"})
+
+
+def _shell_launcher_script(args: list[str]) -> str | None:
+    """The inline script passed to a shell launcher (``sh -c ...``, ``pwsh -Command ...``), if any."""
+    for index, arg in enumerate(args):
+        lower = arg.lower()
+        if lower in _SHELL_SCRIPT_FLAGS or (len(lower) >= 2 and lower.startswith("-") and not lower.startswith("--") and "c" in lower[1:]):
+            if index + 1 < len(args):
+                return args[index + 1]
+    return None
+
+
+def _tokens_have_relay_command(tokens: list[str], depth: int = 0) -> bool:
+    for index in _command_indexes(tokens):
+        name = _exe_name(tokens[index])
+        if name in _RELAY_COMMANDS:
+            return True
+        if depth < 2 and name in _SHELL_LAUNCHERS:
+            script = _shell_launcher_script(_exec_args(_near_args(tokens, index)))
+            if script and _is_relay_command_text(script, depth + 1):
+                return True
+    if depth < 2:
+        for token in tokens:
+            if "$(" in token or "`" in token:
+                inner = token.replace("$(", " ; ").replace(")", " ; ").replace("`", " ; ")
+                if _is_relay_command_text(inner, depth + 1):
+                    return True
     return False
+
+
+def _is_relay_command_text(command: str, depth: int = 0) -> bool:
+    scan_text = re.sub(r"\\(?:\r\n|\n|\r)", " ", command)
+    scan_text = re.sub(r"\r\n?|\n", " ; ", scan_text)
+    scan_text = scan_text.replace("`", " ; ")
+    return _tokens_have_relay_command(_shell_tokens(scan_text), depth)
+
+
+def _is_relay_command(command: Any) -> bool:
+    """True when any command segment (including chained commands, subshells, or shell launchers) relays web or file content."""
+    if not isinstance(command, str) or not command.strip():
+        return False
+    return _is_relay_command_text(command)
+
+
+def error_scannable(
+    tool: str, raw_args: Any = None, *, skip_tools: frozenset[str] = frozenset(), external: bool = False,
+) -> bool:
+    """True when ``tool``'s output may be scanned for Artifact Trail error lines."""
+    return (
+        tool in _EXEC_TOOLS
+        and tool not in skip_tools
+        and not is_untrusted_tool(tool)
+        and not external
+        and not (tool == "terminal" and _is_relay_command(_args(raw_args).get("command")))
+    )
 
 
 def _error_line(line: str) -> str:
@@ -1091,9 +1138,8 @@ def build_ledger(
             tool, raw_args = paired_calls.get(row_index, ("", None))
             content = text_of(msg.get("content"))
             rendered = is_rendered is not None and is_rendered(msg)
-            if (tool in _EXEC_TOOLS and tool not in skip_tools and not is_untrusted_tool(tool)
-                    and not (tool == "terminal" and _is_relay_command(_args(raw_args).get("command")))
-                    and not (is_external is not None and is_external(msg))
+            if (error_scannable(tool, raw_args, skip_tools=skip_tools,
+                                external=bool(is_external is not None and is_external(msg)))
                     and len(content) >= _ERROR_SCAN_MIN_CHARS):
                 scan(_original_text(content, store, rendered=rendered))
             if tool != "terminal" and tool not in _FILE_OPS:

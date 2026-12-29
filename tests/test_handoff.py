@@ -555,3 +555,30 @@ def test_empty_username_curl_credential_is_redacted():
     from hermes_tameru_plugin.handoff import _redact
     out = _redact("curl -u :pass12345 https://x")
     assert "pass12345" not in out and ":***" in out
+
+
+def test_handoff_artifact_trail_redacts_error_line_credentials():
+    from hermes_tameru_plugin.handoff import HandoffOptions, render_handoff
+
+    output = (
+        "starting deploy...\n"
+        + "checking step...\n" * 10
+        + "ERROR: failed auth header Authorization: Digest username=admin, response=deadbeef0123456789abcdef\n"
+        + 'ERROR: failed login password: "my secret passphrase" rejected\n'
+    )
+    rows = [
+        {"i": 0, "id": 1, "role": "user", "content": "run deploy", "timestamp": 1700000000, "active": True},
+        {"i": 1, "id": 2, "role": "assistant", "content": "",
+         "tool_calls": [{"id": "c1", "function": {"name": "terminal", "arguments": '{"command": "./deploy.sh"}'}}],
+         "timestamp": 1700000001, "active": True},
+        {"i": 2, "id": 3, "role": "tool", "tool_call_id": "c1", "tool_name": "terminal",
+         "content": json.dumps({"output": output, "exit_code": 1}),
+         "timestamp": 1700000002, "active": True},
+    ]
+    handoff = render_handoff({"id": "s1"}, rows, rows, 0, HandoffOptions(), "digest.txt")
+    trail = handoff.split("## Artifact Trail")[1].split("## Recent Tail")[0]
+    assert "deadbeef0123456789abcdef" not in trail
+    assert "my secret passphrase" not in trail
+    assert "Authorization: ***" in trail
+    assert 'password: "***"' in trail
+
