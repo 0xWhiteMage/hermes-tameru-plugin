@@ -281,6 +281,79 @@ def test_cancel_drops_what_has_not_started_but_not_what_is_running():
     assert engine._edits_overlay(out) is not None
 
 
+def test_cancel_persists_removal_of_a_pending_keep_across_restart():
+    db = _MetaDB()
+    engine, out, idx, ref, original = _shortened(db)
+    engine.edit_change("keep", ref)
+    assert engine.edit_change("cancel")["message"] == "Cancelled 1 pending change."
+    assert engine._edits.pins() == []
+    db.get_messages = lambda session_id, include_compacted=False, **kw: [engine._archive_row]
+    restarted = _build(db)
+    assert restarted._edits.pins() == []
+    _turn(restarted)
+    assert restarted.select_context(out, conversation_messages=out) is None
+
+
+def test_cancel_preserves_started_keep_and_drops_pending_keep_across_restart():
+    db = _MetaDB()
+    engine = _build(db)
+    engine.threshold_tokens = 1_000_000
+    chat = Chat("two tool outputs")
+    idx1 = chat.tool("terminal", {"command": "pytest -q a"}, pytest_failure_with_passes())
+    idx2 = chat.tool("terminal", {"command": "pytest -q b"}, pytest_failure_with_passes())
+    messages = chat.finish()
+    changed, out = demote(engine, messages, idx1)
+    assert changed
+    changed, out = demote(engine, out, idx2)
+    assert changed
+    engine._observe_activity(out)
+    ref1, ref2 = [item["ref"] for item in engine.activity_snapshot()["items"]]
+
+    engine.edit_change("keep", ref1)
+    _turn(engine)
+    engine.edit_change("keep", ref2)
+    assert engine.edit_change("cancel")["message"] == "Cancelled 1 pending change."
+    assert engine._edits.pins() == [ref1]
+
+    restarted = _build(db)
+    assert restarted._edits.pins() == [ref1]
+
+
+def test_cancel_does_not_delete_or_miscount_expired_restores():
+    engine, out, idx, ref, original = _shortened()
+    engine.edit_change("restore", ref)
+    for _ in range(RESTORE_TURNS + 1):
+        _turn(engine)
+    assert engine.activity_snapshot()["edits"][ref]["state"] == "expired"
+    assert engine.edit_change("cancel")["message"] == "Cancelled 0 pending changes."
+    assert engine.activity_snapshot()["edits"][ref] == {
+        "kind": "restore",
+        "state": "expired",
+        "reason": "Restore ended",
+    }
+
+
+def test_edit_state_cancel_only_drops_unstarted_pending_entries():
+    state = EditState()
+    state.request("a" * 16, "restore", 10)
+    for _ in range(RESTORE_TURNS + 1):
+        state.begin_turn()
+    assert state.entries["a" * 16]["state"] == "expired"
+    assert state.entries["a" * 16]["begun"] is None
+
+    state.request("b" * 16, "restore", 10)
+    state.fail("b" * 16, "Not in this chat's history")
+    state.request("c" * 16, "restore", 10)
+    state.begin_turn()
+    state.request("d" * 16, "keep", 10)
+
+    assert state.cancel() == 1
+    assert set(state.entries) == {"a" * 16, "b" * 16, "c" * 16}
+    assert state.entries["a" * 16]["state"] == "expired"
+    assert state.entries["b" * 16]["state"] == "failed"
+    assert state.entries["c" * 16]["state"] == "pending"
+
+
 def test_a_keep_outranks_a_restore_of_the_same_output():
     state = EditState()
     state.request("a" * 16, "keep", 10)
