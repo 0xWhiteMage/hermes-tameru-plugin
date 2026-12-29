@@ -104,3 +104,31 @@ def test_refused_verbs_are_counted_without_content():
     before = getattr(registry, "refused_verbs", 0)
     _run(engine, f"view {ref}", platform="telegram", source=object())
     assert registry.refused_verbs == before + 1
+
+
+@pytest.mark.parametrize("raw_args", [
+    "--json view deadbeef",
+    "--json handoff --db /tmp/state.db",
+    "--json bogus_subcommand",
+])
+@pytest.mark.parametrize("platform", ["slack", "telegram", "discord", "unknown-messenger"])
+def test_non_interactive_json_errors_omit_session_and_lifecycle_ids(raw_args, platform):
+    """Error JSON responses on non-interactive surfaces must not leak internal session_id or lifecycle_id."""
+    engine, _ref = _engine_and_ref()
+    out = json.loads(engine._activity_registry.command(
+        raw_args, session_id="s1", platform=platform, source=object(),
+    ))
+    assert out["ok"] is False
+    assert "session_id" not in out
+    assert "lifecycle_id" not in out
+
+    # Also when no live engine is registered for the session.
+    from hermes_tameru_plugin.activity import SessionRegistry
+    empty_registry = SessionRegistry()
+    out_empty = json.loads(empty_registry.command(
+        raw_args, session_id="private-session-42", platform=platform, source=object(),
+    ))
+    assert out_empty["ok"] is False
+    assert "session_id" not in out_empty
+    assert "lifecycle_id" not in out_empty
+
