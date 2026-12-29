@@ -485,7 +485,7 @@ _ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 _PREFIX_VALUE_OPTIONS = {
     "sudo": frozenset({"-u", "-g", "-h", "-p", "-C", "-T", "-R"}),
     "doas": frozenset({"-u"}),
-    "env": frozenset({"-u", "-C", "-S"}),
+    "env": frozenset({"-u", "--unset", "-C", "--chdir", "-S", "--split-string"}),
     "command": frozenset(),
     "xargs": frozenset({"-I", "-L", "-n", "-P", "-s", "-d", "-E"}),
     "nohup": frozenset(),
@@ -554,9 +554,10 @@ def _exec_args(args: list[str]) -> list[str]:
     return out
 
 
-def _command_indexes(tokens: list[str]) -> list[int]:
-    """Best-effort simple-command executable positions in a shell token stream."""
-    positions = []
+def _command_and_prefixes(tokens: list[str]) -> tuple[list[int], list[tuple[int, str]]]:
+    """Best-effort simple-command executable and prefix-tool positions in a shell token stream."""
+    positions: list[int] = []
+    prefixes: list[tuple[int, str]] = []
     expect_command = True
     for index, token in enumerate(tokens):
         if _is_command_separator(token):
@@ -579,6 +580,7 @@ def _command_indexes(tokens: list[str]) -> list[int]:
             name = _exe_name(current)
             if name not in _COMMAND_PREFIX_TOOLS:
                 break
+            prefixes.append((cursor, name))
             cursor += 1
             value_options = _PREFIX_VALUE_OPTIONS[name]
             while cursor < len(tokens) and not _is_command_separator(tokens[cursor]):
@@ -592,7 +594,12 @@ def _command_indexes(tokens: list[str]) -> list[int]:
         if cursor < len(tokens) and not _is_command_separator(tokens[cursor]):
             positions.append(cursor)
         expect_command = False
-    return positions
+    return positions, prefixes
+
+
+def _command_indexes(tokens: list[str]) -> list[int]:
+    """Best-effort simple-command executable positions in a shell token stream."""
+    return _command_and_prefixes(tokens)[0]
 
 
 def _near_args(tokens: list[str], index: int) -> list[str]:
@@ -839,8 +846,60 @@ def _shell_launcher_script(args: list[str], launcher: str = "") -> str | None:
     return None
 
 
+_ENV_VALUE_SHORT = frozenset({"u", "C"})
+_ENV_VALUE_LONG = frozenset({"--unset", "--chdir"})
+
+
+def _env_split_strings(args: list[str]) -> list[str]:
+    """Inline command strings passed to ``env -S`` / ``env --split-string``."""
+    strings: list[str] = []
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        if arg == "--":
+            break
+        if _ASSIGNMENT_RE.match(arg):
+            index += 1
+            continue
+        if not arg.startswith("-") or arg == "-":
+            break
+        if arg == "--split-string":
+            if index + 1 < len(args):
+                strings.append(args[index + 1])
+                index += 2
+                continue
+            break
+        if arg.startswith("--split-string="):
+            strings.append(arg.split("=", 1)[1])
+            index += 1
+            continue
+        if arg in _ENV_VALUE_LONG:
+            index += 2
+            continue
+        if arg.startswith("--"):
+            index += 1
+            continue
+        consumed_next = False
+        for pos, ch in enumerate(arg[1:], 1):
+            if ch == "S":
+                rest = arg[pos + 1:]
+                if rest:
+                    strings.append(rest)
+                elif index + 1 < len(args):
+                    strings.append(args[index + 1])
+                    consumed_next = True
+                break
+            if ch in _ENV_VALUE_SHORT:
+                if pos == len(arg) - 1:
+                    consumed_next = True
+                break
+        index += 2 if consumed_next else 1
+    return strings
+
+
 def _tokens_have_relay_command(tokens: list[str], depth: int = 0) -> bool:
-    for index in _command_indexes(tokens):
+    command_positions, prefix_positions = _command_and_prefixes(tokens)
+    for index in command_positions:
         name = _exe_name(tokens[index])
         if name in _RELAY_COMMANDS:
             return True
@@ -851,28 +910,15 @@ def _tokens_have_relay_command(tokens: list[str], depth: int = 0) -> bool:
             if script and _is_relay_command_text(script, depth + 1):
                 return True
     if depth < 2:
-        expect_command = True
-        for index, token in enumerate(tokens):
-            if _is_command_separator(token):
-                expect_command = True
-                continue
-            if expect_command:
-                prefix = _exe_name(token)
-                if prefix == "eval":
-                    args = _near_args(tokens, index)
-                    if args and _is_relay_command_text(" ".join(args), depth + 1):
+        for index, prefix in prefix_positions:
+            if prefix == "eval":
+                args = _near_args(tokens, index)
+                if args and _is_relay_command_text(" ".join(args), depth + 1):
+                    return True
+            elif prefix == "env":
+                for split_str in _env_split_strings(_exec_args(_near_args(tokens, index))):
+                    if _is_relay_command_text(split_str, depth + 1):
                         return True
-                elif prefix == "env":
-                    args = _near_args(tokens, index)
-                    for i, arg in enumerate(args):
-                        if arg in ("-S", "--split-string") and i + 1 < len(args):
-                            if _is_relay_command_text(args[i + 1], depth + 1):
-                                return True
-                        elif arg.startswith("--split-string="):
-                            if _is_relay_command_text(arg.split("=", 1)[1], depth + 1):
-                                return True
-                if not _ASSIGNMENT_RE.match(token) and prefix not in _COMMAND_PREFIX_TOOLS:
-                    expect_command = False
         for token in tokens:
             if "$(" in token or "`" in token:
                 inner = token.replace("$(", " ; ").replace(")", " ; ").replace("`", " ; ")
