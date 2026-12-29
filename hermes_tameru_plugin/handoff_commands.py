@@ -5,9 +5,17 @@ from pathlib import Path
 
 from .handoff import HandoffOptions, export_handoff
 from .session_policy import PolicyError
+from .telemetry import safe_log_path
 
 USAGE = ("Use /tameru handoff [SESSION_ID] [--db PATH] [--out DIR] [--tail-rows N]. "
          "The export is read-only and writes handoff.md plus digest.txt in a new directory.")
+
+
+def _confine_path(flag: str, raw: str) -> Path:
+    path = safe_log_path(raw)
+    if path is None:
+        raise PolicyError(f"{flag} must resolve inside HERMES_HOME or the system temp directory.")
+    return path
 
 
 def _parse(parts: list[str], current_session: str) -> tuple[str, Path | None, Path | None, int]:
@@ -24,9 +32,9 @@ def _parse(parts: list[str], current_session: str) -> tuple[str, Path | None, Pa
                 raise PolicyError(USAGE)
             value = parts[index + 1]
             if part == "--db":
-                db = Path(value).expanduser()
+                db = _confine_path("--db", value)
             elif part == "--out":
-                out = Path(value).expanduser()
+                out = _confine_path("--out", value)
             else:
                 try:
                     tail_rows = int(value)

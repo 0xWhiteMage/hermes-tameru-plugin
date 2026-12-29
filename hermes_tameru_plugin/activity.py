@@ -40,14 +40,14 @@ _KEPT_CAP = 3000
 
 # Verbs that show raw tool output or change how Tameru behaves. They run only where one person owns the chat.
 # Hermes passes no sender id to a command, so any member of a shared messaging chat could otherwise use them.
-LOCAL_PLATFORMS = frozenset({"local", "cli", "tui", "desktop", "acp", "webui"})
+LOCAL_PLATFORMS = frozenset({"local", "cli", "tui", "desktop", "acp", "webui", "oneshot"})
 MESSAGING_PLATFORMS = frozenset({
     "telegram", "discord", "slack", "whatsapp", "signal", "matrix", "mattermost", "sms", "email", "teams",
     "line", "wechat", "wecom", "feishu", "dingtalk", "api_server", "webhook", "homeassistant", "bluebubbles",
     "imessage", "irc", "twitter", "weixin", "qq", "rocketchat", "zulip", "twilio", "googlechat",
 })
-GATED_VERBS = frozenset({"view", "show", "policy", "bias", "pause", "resume", "keep", "unkeep", "restore", "cancel",
-                         "pin", "unpin", "pins", "reset", "handoff"})
+GATED_VERBS = frozenset({"view", "show", "changes", "ask", "policy", "bias", "pause", "resume", "keep", "unkeep",
+                         "restore", "cancel", "pin", "unpin", "pins", "reset", "handoff"})
 SURFACE_REFUSAL = "This command works in the Desktop app, CLI or TUI, not in a shared chat."
 
 
@@ -56,12 +56,12 @@ def is_interactive_surface(platform: Any = None, source: Any = None) -> bool:
 
     The Desktop app reaches a command through the gateway path with a ``SessionSource`` whose platform is
     ``local`` (observed live); the CLI and TUI pass ``source=None`` with ``cli``/``tui``. Those names mean "this
-    machine's own client". A messaging platform name is refused whatever else is passed. For any other label, a
-    gateway ``source`` means messaging and is refused; only a bare call without one is allowed."""
+    machine's own client". Any messaging platform or unrecognized non-empty platform name is refused (fail
+    closed); only a bare call with no platform name and no gateway ``source`` is allowed."""
     name = str(platform or "").strip().lower()
     if name in LOCAL_PLATFORMS:
         return True
-    if name in MESSAGING_PLATFORMS:
+    if name in MESSAGING_PLATFORMS or name:
         return False
     return source is None
 
