@@ -809,14 +809,32 @@ def _original_text(content: str, store: OriginalStore | None, *, rendered: bool 
 
 
 _SHELL_LAUNCHERS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "ash", "fish", "pwsh", "powershell", "cmd"})
-_SHELL_SCRIPT_FLAGS = frozenset({"-c", "-lc", "-cl", "/c", "-command"})
+_PWSH_LAUNCHERS = frozenset({"pwsh", "powershell"})
+_PWSH_SCRIPT_FLAGS = frozenset({"-c", "-command", "-encodedcommand", "-ec", "-enc"})
+_CMD_SCRIPT_FLAGS = frozenset({"/c", "/k"})
+_POSIX_SCRIPT_FLAGS = frozenset({"-c", "-lc", "-cl"})
 
 
-def _shell_launcher_script(args: list[str]) -> str | None:
+def _shell_launcher_script(args: list[str], launcher: str = "") -> str | None:
     """The inline script passed to a shell launcher (``sh -c ...``, ``pwsh -Command ...``), if any."""
+    if launcher == "cmd":
+        for index, arg in enumerate(args):
+            if arg.lower() in _CMD_SCRIPT_FLAGS and index + 1 < len(args):
+                return " ".join(args[index + 1:])
+        return None
+    if launcher in _PWSH_LAUNCHERS:
+        for index, arg in enumerate(args):
+            if arg.lower() in _PWSH_SCRIPT_FLAGS and index + 1 < len(args):
+                return " ".join(args[index + 1:])
+        return None
     for index, arg in enumerate(args):
-        lower = arg.lower()
-        if lower in _SHELL_SCRIPT_FLAGS or (len(lower) >= 2 and lower.startswith("-") and not lower.startswith("--") and "c" in lower[1:]):
+        if arg == "--":
+            break
+        if arg == "--command" and index + 1 < len(args):
+            return args[index + 1]
+        if arg.startswith("--command="):
+            return arg.split("=", 1)[1]
+        if arg in _POSIX_SCRIPT_FLAGS or (len(arg) >= 2 and arg.startswith("-") and not arg.startswith("--") and "c" in arg[1:]):
             if index + 1 < len(args):
                 return args[index + 1]
     return None
@@ -827,11 +845,35 @@ def _tokens_have_relay_command(tokens: list[str], depth: int = 0) -> bool:
         name = _exe_name(tokens[index])
         if name in _RELAY_COMMANDS:
             return True
+        if depth < 2 and any(ch.isspace() for ch in tokens[index]) and _is_relay_command_text(tokens[index], depth + 1):
+            return True
         if depth < 2 and name in _SHELL_LAUNCHERS:
-            script = _shell_launcher_script(_exec_args(_near_args(tokens, index)))
+            script = _shell_launcher_script(_exec_args(_near_args(tokens, index)), name)
             if script and _is_relay_command_text(script, depth + 1):
                 return True
     if depth < 2:
+        expect_command = True
+        for index, token in enumerate(tokens):
+            if _is_command_separator(token):
+                expect_command = True
+                continue
+            if expect_command:
+                prefix = _exe_name(token)
+                if prefix == "eval":
+                    args = _near_args(tokens, index)
+                    if args and _is_relay_command_text(" ".join(args), depth + 1):
+                        return True
+                elif prefix == "env":
+                    args = _near_args(tokens, index)
+                    for i, arg in enumerate(args):
+                        if arg in ("-S", "--split-string") and i + 1 < len(args):
+                            if _is_relay_command_text(args[i + 1], depth + 1):
+                                return True
+                        elif arg.startswith("--split-string="):
+                            if _is_relay_command_text(arg.split("=", 1)[1], depth + 1):
+                                return True
+                if not _ASSIGNMENT_RE.match(token) and prefix not in _COMMAND_PREFIX_TOOLS:
+                    expect_command = False
         for token in tokens:
             if "$(" in token or "`" in token:
                 inner = token.replace("$(", " ; ").replace(")", " ; ").replace("`", " ; ")
