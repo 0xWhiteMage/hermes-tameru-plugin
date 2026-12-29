@@ -58,6 +58,39 @@ def test_a_messaging_platform_can_still_read_the_summary_only():
     assert _run(engine, f"ask {ref}", platform="telegram", source=object())["ok"] is False
 
 
+@pytest.mark.parametrize("arg", ["", "status"])
+def test_messaging_json_activity_strips_gated_details(arg):
+    engine, ref = _engine_and_ref()
+    pin_secret = "never deploy on friday"
+    life = engine._activity.lifecycle_id
+    pinned = _run(engine, f'pin "{pin_secret}" --lifecycle {life}', platform="desktop", source=None)
+    assert pinned["ok"] is True
+
+    raw = engine._activity_registry.command("--json " + arg, session_id="s1", platform="telegram", source=object())
+    out = json.loads(raw)
+    assert out["ok"] is True
+    assert out["kind"] == "activity"
+    assert isinstance(out.get("progress"), dict)
+    for gated_key in ("items", "pins", "policy", "edits", "capabilities", "lifecycle_id", "session_id"):
+        assert gated_key not in out
+    for event in out["progress"].get("timeline", []):
+        assert "tools" not in event
+        assert "refs" not in event
+    assert ref not in raw
+    assert pin_secret not in raw
+
+    plain = engine._activity_registry.command(arg, session_id="s1", platform="telegram", source=object())
+    assert "Tameru" in plain
+    assert ref not in plain
+    assert pin_secret not in plain
+
+    desktop = _run(engine, "", platform="desktop", source=None)
+    assert desktop["ok"] is True
+    assert desktop["items"] and desktop["items"][0]["ref"] == ref
+    assert desktop["pins"] == [pin_secret]
+    assert desktop["lifecycle_id"]
+
+
 def test_desktop_cli_and_tui_can_view_an_original():
     engine, ref = _engine_and_ref()
     for platform in ("desktop", "cli", "tui"):
