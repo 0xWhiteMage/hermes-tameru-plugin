@@ -484,17 +484,25 @@ _COMMAND_PREFIX_TOOLS = frozenset({"sudo", "doas", "env", "command", "xargs", "n
 _PASSWORD_TOOL_MARKERS = ("sshpass", "7z", "zip", "openssl", "mysql", "mariadb", "docker", "podman")
 _ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 _PREFIX_VALUE_OPTIONS = {
-    "sudo": frozenset({"-u", "-g", "-h", "-p", "-C", "-T", "-R"}),
-    "doas": frozenset({"-u"}),
-    "env": frozenset({"-u", "--unset", "-C", "--chdir", "-S", "--split-string"}),
+    "sudo": frozenset({
+        "-u", "--user", "-g", "--group", "-h", "--host", "-p", "--prompt",
+        "-C", "--close-from", "-T", "--command-timeout", "-R", "--chroot",
+        "-D", "--chdir", "-U", "--other-user", "-r", "--role", "-t", "--type",
+        "-c", "--login-class",
+    }),
+    "doas": frozenset({"-u", "-C"}),
+    "env": frozenset({"-u", "--unset", "-C", "--chdir", "-S", "--split-string", "-a", "--argv0", "-P"}),
     "command": frozenset(),
-    "xargs": frozenset({"-I", "-L", "-n", "-P", "-s", "-d", "-E"}),
+    "xargs": frozenset({
+        "-I", "-L", "-n", "--max-args", "-P", "--max-procs", "-s", "--max-chars",
+        "-d", "--delimiter", "-E", "-a", "--arg-file", "--process-slot-var",
+    }),
     "nohup": frozenset(),
     "eval": frozenset(),
-    "exec": frozenset(),
+    "exec": frozenset({"-a"}),
     "timeout": frozenset({"-s", "--signal", "-k", "--kill-after"}),
     "nice": frozenset({"-n", "--adjustment"}),
-    "stdbuf": frozenset({"-i", "-o", "-e"}),
+    "stdbuf": frozenset({"-i", "--input", "-o", "--output", "-e", "--error"}),
     "watch": frozenset({"-n", "--interval"}),
 }
 _PREFIX_POSITIONAL_SKIPS = {"timeout": 1}
@@ -555,6 +563,18 @@ def _exec_args(args: list[str]) -> list[str]:
     return out
 
 
+def _prefix_option_consumes_next(token: str, value_options: frozenset[str]) -> bool:
+    """True when ``token`` is a prefix-tool option whose value is the next token."""
+    if token in value_options:
+        return True
+    if len(token) > 2 and token.startswith("-") and not token.startswith("--"):
+        short_value_chars = {opt[1] for opt in value_options if len(opt) == 2 and opt.startswith("-")}
+        for pos, ch in enumerate(token[1:], 1):
+            if ch in short_value_chars:
+                return pos == len(token) - 1
+    return False
+
+
 def _command_and_prefixes(tokens: list[str]) -> tuple[list[int], list[tuple[int, str]]]:
     """Best-effort simple-command executable and prefix-tool positions in a shell token stream."""
     positions: list[int] = []
@@ -585,7 +605,10 @@ def _command_and_prefixes(tokens: list[str]) -> tuple[list[int], list[tuple[int,
             cursor += 1
             value_options = _PREFIX_VALUE_OPTIONS[name]
             while cursor < len(tokens) and not _is_command_separator(tokens[cursor]):
-                if tokens[cursor] in value_options:
+                if tokens[cursor] == "--":
+                    cursor += 1
+                    break
+                if _prefix_option_consumes_next(tokens[cursor], value_options):
                     cursor += 2
                 elif tokens[cursor].startswith("-"):
                     cursor += 1
@@ -847,8 +870,8 @@ def _shell_launcher_script(args: list[str], launcher: str = "") -> str | None:
     return None
 
 
-_ENV_VALUE_SHORT = frozenset({"u", "C"})
-_ENV_VALUE_LONG = frozenset({"--unset", "--chdir"})
+_ENV_VALUE_SHORT = frozenset({"u", "C", "a", "P"})
+_ENV_VALUE_LONG = frozenset({"--unset", "--chdir", "--argv0"})
 
 
 def _env_split_strings(args: list[str]) -> list[str]:
