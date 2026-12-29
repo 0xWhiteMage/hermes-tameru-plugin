@@ -1113,6 +1113,8 @@ def render_handoff(session: dict[str, Any], rows: list[dict[str, Any]], tail: li
     ledger = build_ledger(_conversation(rows), max_chars=4_000)
     if ledger.startswith("## "):
         ledger = ledger.split("\n", 1)[1] if "\n" in ledger else ""
+    if ledger:
+        ledger = _redact(ledger)
     safe_session = {key: _inline(value) if isinstance(value, str) else value for key, value in session.items()}
     lines = [
         "# Hermes Session Handoff",
