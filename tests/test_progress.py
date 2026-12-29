@@ -120,8 +120,10 @@ def test_changes_keeps_the_table():
 
 def test_bias_pause_and_resume_change_the_tuner_through_the_command():
     engine = _bound()
-    assert "Saved. Tameru is" in _cmd(engine, "bias detail")
+    assert "Saved. Tameru is keeping more detail" in _cmd(engine, "bias detail")
     assert engine._policy.tuner.bias == 1.0
+    assert "Saved. Tameru is cleaning up earlier" in _cmd(engine, "bias save")
+    assert engine._policy.tuner.bias == -1.0
     assert "Paused" in _cmd(engine, "pause") and engine._policy.paused is True
     assert build_snapshot(engine)["state"] == "paused"
     assert "Saved" in _cmd(engine, "resume") and engine._policy.paused is False
