@@ -133,19 +133,21 @@ def _prune_shadow_boundary(engine, result, scope) -> int:
     return boundary
 
 
-def _restored_rows(engine, result, scope) -> frozenset:
+def _restored_rows(engine, messages, scope) -> frozenset:
     """Rows the incumbent pass puts back whole after the demote seam — savings the shadow must not
     claim. Mirrors ``prune_tool_results_only`` on hosts that restore the protected head, the
     running turn (``turn_start``) and the signed-replay span; a compress window restores only its
-    head. Anything unreadable yields no exclusions: the candidate's runway check is the backstop."""
+    head. ``messages`` is the transcript the incumbent reads (``_view``), not the deduped working
+    copy: dedupe can shrink a head under the window that the original rows exceed. Anything
+    unreadable yields no exclusions: the candidate's runway check is the backstop."""
     restored: set = set()
     try:
         head_fn = getattr(engine, "_protect_head_size", None)
         if callable(head_fn) and callable(getattr(engine, "_prune_outside_protected_head", None)):
-            head = head_fn(result)
+            head = head_fn(messages)
             if scope.full:
                 exceeds = getattr(engine, "_head_exceeds_window", None)
-                if callable(exceeds) and exceeds(result, range(head)):
+                if callable(exceeds) and exceeds(messages, range(head)):
                     head = 0
             restored.update(range(head))
     except Exception:
@@ -155,14 +157,14 @@ def _restored_rows(engine, result, scope) -> frozenset:
             span = _hermes("agent.compaction.stubs", "signed_replay_span") or _hermes(
                 "agent.context_compressor", "signed_replay_span")
             if callable(span):
-                restored.update(span(result))
+                restored.update(span(messages))
         except Exception:
             pass
         turn_start = getattr(scope, "turn_start", None)
-        if (isinstance(turn_start, int) and 0 <= turn_start < len(result)
-                and isinstance(result[turn_start], dict)
-                and result[turn_start].get("role") == "user"):
-            restored.update(range(turn_start, len(result)))
+        if (isinstance(turn_start, int) and 0 <= turn_start < len(messages)
+                and isinstance(messages[turn_start], dict)
+                and messages[turn_start].get("role") == "user"):
+            restored.update(range(turn_start, len(messages)))
     return frozenset(restored)
 
 
@@ -201,7 +203,7 @@ def plan_rows(engine, result, call_id_to_tool, min_prune_chars, rest, kw, scope)
 
     items: list[PlanItem] = []
     demote_chars = 0
-    restored = _restored_rows(engine, result, scope)
+    restored = _restored_rows(engine, view, scope)
     for idx, msg in enumerate(result):
         content = msg.get("content")
         chars = len(content) if isinstance(content, str) else 0

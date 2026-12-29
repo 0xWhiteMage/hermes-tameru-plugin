@@ -494,6 +494,85 @@ def test_protected_head_rows_do_not_fund_plan_savings():
     assert demoted and 3 not in demoted, "the head row funds no projected savings"
 
 
+def test_deduped_head_still_measures_the_original_window():
+    """A duplicate inside the protected head shrinks the working copy under the window while the
+    original head exceeds it; the incumbent's oversized-head check reads the original rows, so a
+    unique tool row in that head stays a demote item instead of a protected keep."""
+    if not callable(getattr(TameruContextEngine, "_prune_outside_protected_head", None)):
+        pytest.skip("this Hermes does not restore the protected head after a prune")
+    engine = plan_engine(protect_first_n=5, config_context_length=1_000)
+    chat = Chat()
+    big = terminal_payload("x" * 8_000)
+    chat.tool("terminal", {"command": "dump bundle"}, big)              # tool row 3: duplicated below
+    chat.tool("terminal", {"command": "tail metrics"}, terminal_payload("y" * 800))  # tool row 5: unique
+    for i in range(PROTECT_LAST_N + 2):
+        chat.tool("terminal", {"command": f"tail app{i}.log"}, server_log(seed=40 + i))
+    chat.tool("terminal", {"command": "dump bundle again"}, big)       # the newer copy dedupe keeps
+    messages = chat.finish()
+    assert engine._protect_head_size(messages) > 5, "fixture: both tool rows sit inside the head"
+    scope = _planned_scope(engine, messages, full=True)
+    assert scope is not None and scope.plan_input is not None
+    items = {int(i.id): i for i in scope.plan_input.items}
+    assert items[3].stock_action == "keep", "fixture: dedupe stubbed the duplicated head row"
+    assert items[5].stock_action == "demote" and not items[5].protected, (
+        "an oversized original head is not restored: its rows stay demotable")
+
+
+def test_signed_replay_rows_do_not_fund_plan_savings():
+    """Rows inside ``signed_replay_span`` are replayed verbatim against signed reasoning, so the
+    incumbent warm prune restores them whole; the shadow must keep them out of the demote set."""
+    from hermes_tameru_plugin.hermes_compat import _hermes
+    span = _hermes("agent.compaction.stubs", "signed_replay_span") or _hermes(
+        "agent.context_compressor", "signed_replay_span")
+    if not callable(span):
+        pytest.skip("this Hermes does not restore the signed-replay span after a prune")
+    engine = plan_engine()
+    chat = Chat()
+    for i in range(3):
+        chat.tool("terminal", {"command": f"tail old{i}.log"}, server_log(seed=30 + i))
+    chat.user("follow up")
+    inside = chat.tool("terminal", {"command": "tail live.log"}, server_log(seed=40))
+    after = chat.tool("terminal", {"command": "tail signed.log"}, server_log(seed=41))
+    chat.messages[after - 1]["codex_reasoning_items"] = [
+        {"type": "reasoning", "encrypted_content": "opaque"}]
+    for i in range(PROTECT_LAST_N + 2):
+        chat.tool("terminal", {"command": f"tail app{i}.log"}, server_log(seed=50 + i))
+    messages = chat.messages
+    last_user = max(i for i, m in enumerate(messages) if m.get("role") == "user")
+    assert span(messages) == range(last_user, after), (
+        "fixture: the span covers the first new tool row and stops at the signed assistant")
+    scope = _planned_scope(engine, messages)
+    assert scope is not None and scope.plan_input is not None
+    items = {int(i.id): i for i in scope.plan_input.items}
+    assert items[inside].stock_action == "keep" and items[inside].protected, (
+        "a signed-replay row funds no projected savings")
+    assert items[after].stock_action == "demote", "the row after the signed assistant stays plannable"
+    assert items[3].stock_action == "demote", "rows before the last user turn are unaffected"
+
+
+def test_running_turn_rows_do_not_fund_plan_savings():
+    """A valid ``turn_start`` marks the running turn: the incumbent puts it back whole, so the
+    shadow keeps every row from that user message on out of the demote set."""
+    engine = plan_engine()
+    chat = Chat()
+    for i in range(4):
+        chat.tool("terminal", {"command": f"tail old{i}.log"}, server_log(seed=60 + i))
+    turn_start = len(chat.messages)
+    chat.user("and now check the deploy")
+    for i in range(5):
+        chat.tool("terminal", {"command": f"tail run{i}.log"}, server_log(seed=70 + i))
+    messages = chat.messages
+    running = [i for i in range(turn_start, len(messages)) if messages[i].get("role") == "tool"]
+    assert running and running[0] < len(messages) - PROTECT_LAST_N, (
+        "fixture: the first running-turn row precedes the count tail")
+    scope = _planned_scope(engine, messages, turn_start=turn_start)
+    assert scope is not None and scope.plan_input is not None
+    items = {int(i.id): i for i in scope.plan_input.items}
+    assert all(items[i].stock_action == "keep" and items[i].protected for i in running), (
+        "the whole running turn is restored by the incumbent: no row funds savings")
+    assert items[3].stock_action == "demote", "rows before the running turn stay plannable"
+
+
 # ---- plan_replace_compaction: the committed candidate must meet the runway target ----------------
 
 
