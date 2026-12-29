@@ -352,6 +352,8 @@ class _Pass:
     started: float = 0.0                        # perf_counter at scope creation
     wall_fired: int = 0                         # demotes the wall cut to header rungs
     paired_calls: dict[int, tuple[str, Any]] | None = None   # occurrence-aware call of each result row
+    paired_table: dict | None = None                        # host pairing map re-keyed to call ids, once per pass
+    turn_start: int | None = None                           # user row where the running turn starts (the native prune restores it)
 
     def wall_left_ms(self) -> float:
         """Milliseconds of the wall budget still open; ``inf`` when the pass has none."""
@@ -1327,7 +1329,7 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
             return plan_pass.warm_prune(self, parent, messages, current_tokens, *args, **kwargs)
         if not cold_cache and self._policy.controls.mode not in ("legacy", "plan"):
             return self._adaptive_prune(messages, current_tokens, *args, **kwargs)
-        scope = self._new_scope(messages, cold=cold_cache)
+        scope = self._new_scope(messages, cold=cold_cache, turn_start=kwargs.get("turn_start"))
         token = _SCOPE.set(scope)
         started = time.perf_counter()
         try:
@@ -1732,12 +1734,16 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
 
     def _paired_call(self, result: list[dict], idx: int, call_id_to_tool: dict) -> tuple[str, Any]:
         """The invocation that produced ``result[idx]``, even when a provider reused its id."""
-        table = call_id_table(result, call_id_to_tool)
         scope = _SCOPE.get()
         if scope is not None:
             if scope.paired_calls is None:
-                scope.paired_calls = pair_tool_results(result, table)
-            return scope.paired_calls.get(idx, lookup_call(table, result[idx].get("tool_call_id")))
+                scope.paired_table = call_id_table(result, call_id_to_tool)
+                scope.paired_calls = pair_tool_results(result, scope.paired_table)
+            paired = scope.paired_calls.get(idx)
+            if paired is not None:
+                return paired
+            return lookup_call(scope.paired_table, result[idx].get("tool_call_id"))
+        table = call_id_table(result, call_id_to_tool)
         return pair_tool_results(result, table).get(
             idx, lookup_call(table, result[idx].get("tool_call_id")),
         )

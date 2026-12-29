@@ -468,3 +468,138 @@ def test_native_warm_prunes_default_on_delegates_to_parent():
     messages = chat.finish()
     out, count = engine.prune_tool_results_only(messages, current_tokens=50_000)
     assert out is messages and count == 0   # native gate decides; not a blanket decline
+
+
+# ---- rows the incumbent restores are not savings -------------------------------------------------
+
+
+def test_protected_head_rows_do_not_fund_plan_savings():
+    """At the first compaction ``protect_first_n`` still guards the head verbatim: the incumbent
+    pass restores a tool row inside it whole, so the shadow plan must not count its tokens toward
+    ``reaches_target``."""
+    if not callable(getattr(TameruContextEngine, "_prune_outside_protected_head", None)):
+        pytest.skip("this Hermes does not restore the protected head after a prune")
+    engine = plan_engine(protect_first_n=3)
+    chat = Chat()
+    chat.tool("terminal", {"command": "tail app.log"}, server_log())   # the tool row sits in the head
+    for i in range(PROTECT_LAST_N + 2):
+        chat.tool("terminal", {"command": f"tail app{i}.log"}, server_log(seed=20 + i))
+    messages = chat.finish()
+    assert engine._protect_head_size(messages) > 3, "fixture: the first tool row is inside the head"
+    scope = _planned_scope(engine, messages)
+    assert scope is not None and scope.plan_input is not None
+    item = next(i for i in scope.plan_input.items if i.id == "3")
+    assert item.stock_action == "keep" and item.protected
+    demoted = {int(i.id) for i in scope.plan_input.items if i.stock_action == "demote"}
+    assert demoted and 3 not in demoted, "the head row funds no projected savings"
+
+
+# ---- plan_replace_compaction: the committed candidate must meet the runway target ----------------
+
+
+def _replace_engine() -> TameruContextEngine:
+    return make_engine(TameruSettings(
+        small_window_threshold_tokens=0, policy_mode="plan",
+        plan_replace_compaction=True, plan_replace_margin_steps=2))
+
+
+def _replace_fixture() -> list[dict]:
+    """A transcript whose plan reaches the runway target on paper: one outsized tool row the
+    shadow counts as demote-able, plus ordinary log rows."""
+    chat = Chat()
+    chat.tool("terminal", {"command": "cat dump.bin"}, terminal_payload("x" * 120_000))
+    for i in range(6):
+        chat.tool("terminal", {"command": f"tail app{i}.log"}, server_log(seed=30 + i))
+    return chat.finish()
+
+
+def _aim_runway(engine, messages, target: int = 20_000) -> None:
+    """Growth samples and a threshold putting ``trigger - growth x margin`` at ``target``."""
+    from hermes_tameru_plugin.hermes_compat import message_budget_tokens
+
+    engine.threshold_tokens = 40_000
+    step = (engine.threshold_tokens - target) / engine._settings.plan_replace_margin_steps
+    _growth(engine, step=step, end=message_budget_tokens(messages))
+
+
+def test_replace_compaction_declines_a_candidate_that_misses_the_runway():
+    """The plan's savings are an estimate; when the incumbent's real candidate still misses the
+    runway target — here a row the plan counted stays whole, as any incumbent restore leaves it —
+    the native ``accept`` hook declines the replacement so ``compress()`` proceeds."""
+    from hermes_tameru_plugin import plan_pass
+    from hermes_tameru_plugin.hermes_compat import message_budget_tokens
+
+    engine = _replace_engine()
+    messages = _replace_fixture()
+    engine.proactive_prune_min_reclaim_tokens = 1_000
+    _aim_runway(engine, messages)
+    seen = []
+
+    def parent(msgs, current_tokens, *args, **kwargs):
+        # A faithful native stand-in: shorten every old tool row except the outsized one (the
+        # incumbent keeps it whole — drift the shadow cannot see), then run the real gates.
+        candidate = [dict(m) for m in msgs]
+        touched = 0
+        for i, m in enumerate(candidate):
+            if (m.get("role") == "tool" and i != 3
+                    and isinstance(m.get("content"), str) and len(m["content"]) > 200):
+                m["content"] = "[x]"
+                touched += 1
+        if not touched:
+            return msgs, 0
+        reclaimed = message_budget_tokens(msgs) - message_budget_tokens(candidate)
+        if reclaimed < engine.proactive_prune_min_reclaim_tokens:
+            return msgs, 0
+        accept = kwargs.get("accept")
+        if accept is not None:
+            seen.append(candidate)
+            if not accept(candidate):
+                return msgs, 0
+        return candidate, touched
+
+    out = plan_pass.replace_compaction(engine, parent, messages, message_budget_tokens(messages))
+    assert out is None, "a candidate over the runway target is declined; compress() proceeds"
+    assert seen, "the native accept hook must see the archived candidate"
+    events = engine._telemetry.snapshot()["events"]
+    replace = events.get("plan_replace", {})
+    assert replace["labels"].get("acted", {}).get("True") == 1
+    assert replace["labels"].get("reaches_target", {}).get("True") == 1
+    assert events["plan_replace_target_miss"]["count"] == 1
+    assert events["plan_replace_no_commit"]["count"] == 1
+    assert "plan_replace_commit" not in events
+
+
+def test_replace_compaction_commits_a_candidate_that_meets_the_runway():
+    """Same fixture; the incumbent shortens every old row, the candidate lands under the target,
+    and the replacement commits through the native pass."""
+    from hermes_tameru_plugin import plan_pass
+    from hermes_tameru_plugin.hermes_compat import message_budget_tokens
+
+    engine = _replace_engine()
+    messages = _replace_fixture()
+    engine.proactive_prune_min_reclaim_tokens = 1_000
+    _aim_runway(engine, messages)
+
+    def parent(msgs, current_tokens, *args, **kwargs):
+        candidate = [dict(m) for m in msgs]
+        touched = 0
+        for m in candidate:
+            if (m.get("role") == "tool" and isinstance(m.get("content"), str)
+                    and len(m["content"]) > 200):
+                m["content"] = "[x]"
+                touched += 1
+        reclaimed = message_budget_tokens(msgs) - message_budget_tokens(candidate)
+        if not touched or reclaimed < engine.proactive_prune_min_reclaim_tokens:
+            return msgs, 0
+        accept = kwargs.get("accept")
+        if accept is not None and not accept(candidate):
+            return msgs, 0
+        return candidate, touched
+
+    out = plan_pass.replace_compaction(engine, parent, messages, message_budget_tokens(messages))
+    assert out is not None and out is not messages
+    assert out[3]["content"] == "[x]", "the committed candidate carries the shortened rows"
+    assert engine._plan_replace_rows > 0
+    events = engine._telemetry.snapshot()["events"]
+    assert events["plan_replace_commit"]["count"] == 1
+    assert "plan_replace_target_miss" not in events

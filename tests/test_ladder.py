@@ -627,3 +627,30 @@ def test_the_unbound_unread_fallback_takes_the_stock_demotion_without_crashing()
 
     assert plugin_out == stock_out
     assert plugin_msgs == stock_msgs
+
+
+def test_paired_call_converts_the_host_map_once_per_pass(monkeypatch):
+    """The index-keyed host map is re-keyed to call ids once per pass, not once per row — the
+    per-call ``call_id_table`` walk made pairing O(rows^2) inside one prune."""
+    from hermes_tameru_plugin import engine as engine_module
+
+    engine = make_engine()
+    chat = Chat()
+    for i in range(8):
+        chat.tool("terminal", {"command": f"tail {i}"}, server_log(seed=i))
+    messages = chat.finish()
+    result = [dict(m) for m in messages]
+    index_map = seam_calls(result)                     # index-keyed, like current main
+    conversions = []
+    real = engine_module.call_id_table
+
+    def spy(rows, table):
+        conversions.append(1)
+        return real(rows, table)
+
+    monkeypatch.setattr(engine_module, "call_id_table", spy)
+    with in_scope(engine, messages):
+        for i, m in enumerate(result):
+            if m.get("role") == "tool":
+                assert engine._paired_call(result, i, index_map)[0] == "terminal"
+    assert len(conversions) == 1, "one conversion per pass scope, however many rows pair"

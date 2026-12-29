@@ -324,6 +324,47 @@ def _pending_tool_round_pinned(messages: list[dict[str, Any]]) -> range:
     return range(start, end)
 
 
+def carries_signed_reasoning(message: Any) -> bool:
+    """An assistant row whose reasoning a provider verifies on replay: signed thinking blocks or
+    encrypted Codex/Responses reasoning items (stub approximation of Hermes main's check, which
+    delegates block typing to ``agent.reasoning_promotion``)."""
+    if not isinstance(message, dict) or message.get("role") != "assistant":
+        return False
+    for key in ("reasoning_details", "content"):
+        blocks = message.get(key)
+        if isinstance(blocks, list) and any(
+            isinstance(block, dict) and block.get("signature") for block in blocks
+        ):
+            return True
+    items = message.get("codex_reasoning_items")
+    return isinstance(items, list) and any(
+        isinstance(item, dict) and item.get("type") != "compaction" and item.get("encrypted_content")
+        for item in items
+    )
+
+
+def signed_replay_span(messages: list[dict[str, Any]]) -> range:
+    """Rows a provider replays verbatim against signed reasoning (mirrors Hermes main)."""
+    last_user = next((i for i in range(len(messages) - 1, -1, -1)
+                      if isinstance(messages[i], dict) and messages[i].get("role") == "user"), -1)
+    last_signed = next((i for i in range(len(messages) - 1, last_user, -1) if carries_signed_reasoning(messages[i])), -1)
+    return range(max(last_user, 0), last_signed + 1) if last_signed >= 0 else range(0)
+
+
+def keep_frozen_rows(
+    messages: list[dict[str, Any]], pruned: list[dict[str, Any]], frozen: range,
+) -> tuple[list[dict[str, Any]], int]:
+    """*pruned* with every index in *frozen* put back to its original row, and how many shortened rows
+    that restored (mirrors Hermes main; a prune never adds, drops or reorders rows)."""
+    out = list(pruned)
+    restored = 0
+    for idx in frozen:
+        if 0 <= idx < min(len(messages), len(out)) and out[idx] is not messages[idx]:
+            restored += out[idx] != messages[idx]
+            out[idx] = messages[idx]
+    return out, restored
+
+
 def _skill_view_calls(messages: list[dict[str, Any]]) -> Iterator[tuple[int, str, str]]:
     """Yield ``(message_index, tool_call_id, skill_name)`` for every ``skill_view`` call that names a skill."""
     for i, msg in enumerate(messages):
@@ -758,6 +799,28 @@ class ContextCompressor(ContextEngine):
         extra = 0 if (self.compression_count >= 1 or self._previous_summary) else self.protect_first_n
         return head + extra
 
+    def _prune_outside_protected_head(
+        self, messages: List[Dict[str, Any]], *, allow_oversized_head: bool = True, **kwargs: Any,
+    ) -> tuple[List[Dict[str, Any]], int]:
+        """``_prune_old_tool_results`` with the protected head put back whole (mirrors Hermes main).
+        With ``allow_oversized_head=False`` a head that alone exceeds the window keeps its pruned rows."""
+        pruned, count = self._prune_old_tool_results(messages, **kwargs)
+        head = range(self._protect_head_size(messages))
+        if not allow_oversized_head and self._head_exceeds_window(messages, head):
+            return pruned, count
+        pruned, restored = keep_frozen_rows(messages, pruned, head)
+        return pruned, max(0, count - restored)
+
+    def _head_exceeds_window(self, messages: List[Dict[str, Any]], head: range) -> bool:
+        """Whether the rows at *head* alone estimate above the context window (mirrors Hermes main)."""
+        window = getattr(self, "context_length", 0)
+        if not isinstance(window, int) or isinstance(window, bool) or window <= 0:
+            return False
+        return sum(
+            _estimate_msg_budget_tokens(messages[i]) for i in head
+            if i < len(messages) and isinstance(messages[i], dict)
+        ) > window
+
     def prune_tool_results_only(
         self, messages: List[Dict[str, Any]], current_tokens: int | None = None, *, cold_cache: bool = False,
         turn_start: int | None = None, accept: Optional[Callable[[List[Dict[str, Any]]], bool]] = None,
@@ -784,7 +847,7 @@ class ContextCompressor(ContextEngine):
         session_id = getattr(self, "_session_id", "")
         if session_db and session_id and not callable(getattr(session_db, "archive_and_compact", None)):
             return messages, 0
-        pruned_msgs, pruned_count = self._prune_old_tool_results(
+        pruned_msgs, pruned_count = self._prune_outside_protected_head(
             messages, protect_tail_count=self.protect_last_n, protect_tail_tokens=None,
             min_prune_chars=self.proactive_prune_min_result_chars,
         )
@@ -798,6 +861,9 @@ class ContextCompressor(ContextEngine):
             )
             pruned_msgs = [*pruned_msgs[:turn_start], *messages[turn_start:]]
             pruned_count -= restored
+        # Signed thinking / encrypted reasoning replays against the turn's prefix as the model saw it.
+        pruned_msgs, restored_signed = keep_frozen_rows(messages, pruned_msgs, signed_replay_span(messages))
+        pruned_count = max(0, pruned_count - restored_signed)
         if not pruned_count:
             return messages, 0
         after = sum(_estimate_msg_budget_tokens(m) for m in pruned_msgs)
@@ -934,8 +1000,9 @@ class ContextCompressor(ContextEngine):
         if n <= head_n + 3 + 1:
             return messages
         canonical = list(messages)
-        pruned, _count = self._prune_old_tool_results(
-            messages, protect_tail_count=self.protect_last_n, protect_tail_tokens=self.tail_token_budget,
+        pruned, _count = self._prune_outside_protected_head(
+            messages, allow_oversized_head=False,
+            protect_tail_count=self.protect_last_n, protect_tail_tokens=self.tail_token_budget,
         )
         start, end = head_n, self._tail_start(pruned, head_n)
         if start >= end:
