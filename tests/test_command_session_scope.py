@@ -82,10 +82,10 @@ def test_a_valid_lifecycle_id_does_not_carry_a_change_across_chats(other):
     assert out["ok"] is False and _state(engine) == before
 
 
-def test_a_handoff_without_a_chat_does_not_export_the_ambient_one(other, tmp_path):
+def test_a_handoff_without_a_chat_does_not_export_the_ambient_one(other, hermes_home):
     engine, _ = other
     out = json.loads(engine._activity_registry.command(
-        f"--json handoff --db {(tmp_path / 'state.db').as_posix()}", session_id="", session_key="", platform="tui"))
+        f"--json handoff --db {(hermes_home / 'state.db').as_posix()}", session_id="", session_key="", platform="tui"))
     assert out["ok"] is False and "No session id is available" in out["error"]
 
 
