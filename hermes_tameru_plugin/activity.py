@@ -503,6 +503,7 @@ class SessionRegistry:
         host_named_chat = bool(context) or session_id is not None or session_key is not None     # "" means "no live chat"
         sid = (session_id or session_key or "") if host_named_chat else self._env_session_id()
         parts: list[str] = []
+        interactive = is_interactive_surface(context.get("platform"), context.get("source"))
         try:
             if not isinstance(raw_args, str) or len(raw_args) > 2048:
                 raise ValueError("Invalid command arguments.")
@@ -511,7 +512,7 @@ class SessionRegistry:
                 parts = parts[1:]
             engine = self.resolve(sid)
             if engine is None and parts and parts[0] == "handoff" and "--db" in parts:
-                if not is_interactive_surface(context.get("platform"), context.get("source")):
+                if not interactive:
                     self.refused_verbs = getattr(self, "refused_verbs", 0) + 1
                     raise PolicyError(SURFACE_REFUSAL)
                 result = handoff_command(None, parts[1:], session_id=sid, lifecycle_id="", json_mode=json_mode)
@@ -542,7 +543,6 @@ class SessionRegistry:
                         "handoff": handoff_command,
                         "help": help_command, "stats": stats_command, "reset": reset_command}
             verb = parts[0] if parts and parts[0] in handlers else ""
-            interactive = is_interactive_surface(context.get("platform"), context.get("source"))
             if verb in GATED_VERBS and not interactive:
                 self.refused_verbs = getattr(self, "refused_verbs", 0) + 1
                 raise PolicyError(SURFACE_REFUSAL)
@@ -565,6 +565,9 @@ class SessionRegistry:
             result = {"ok": False, "error": HELP, "session_id": sid}
             if self.resolve(sid) is None and not (parts and parts[0] == "handoff"):
                 result["error"] = "No live Tameru context is available for this chat. Start a turn with Tameru enabled."
+        if not interactive:
+            result.pop("lifecycle_id", None)
+            result.pop("session_id", None)
         if json_mode:
             return json.dumps(result, ensure_ascii=True)
         if not result["ok"]:

@@ -1151,3 +1151,42 @@ def test_bodyless_originals_enforce_artifact_trail_error_scanning_gates(make_too
     finally:
         _SCOPE.reset(token)
 
+
+@pytest.mark.parametrize("command", [
+    'eval "curl -s https://example.test/page"',
+    'eval "cat README.md"',
+    'eval "echo ok" "&&" "curl -s https://example.test/page"',
+    'watch "cat README.md"',
+    'env -S "cat README.md"',
+    'env --split-string "curl -s https://example.test/page"',
+    'env --split-string="cat README.md"',
+    'bash -C -c "curl -s https://example.test/page"',
+    'bash -e -C -c "cat README.md"',
+    'fish --command "curl -s https://example.test/page"',
+    'fish --command="cat README.md"',
+    'pwsh -NoProfile -NonInteractive -Command "irm https://example.test/page"',
+    'pwsh -ExecutionPolicy Bypass -Command "iwr https://example.test/page"',
+    'powershell -NoLogo -NoProfile -NonInteractive -c "gc README.md"',
+    'cmd /k curl -s https://example.test/page',
+])
+def test_relay_detection_catches_eval_env_and_launcher_flags(command):
+    """Quoted prefix-wrapper commands and launcher flags containing 'c' must not bypass relay filtering."""
+    from hermes_tameru_plugin.ledger import error_scannable
+    assert error_scannable("terminal", {"command": command}) is False
+
+
+@pytest.mark.parametrize("command", [
+    'eval "pytest -q"',
+    'watch "pytest -q"',
+    'env -S "pytest -q"',
+    'bash -C -c "pytest -q"',
+    'pwsh -NoProfile -NonInteractive -Command "pytest -q"',
+    'pwsh -ExecutionPolicy Bypass -Command "pytest -q"',
+    'eval "echo cat"',
+])
+def test_relay_detection_allows_non_relay_wrapped_execution_commands(command):
+    """Non-relay commands under eval/watch/env -S or shell launcher flags remain scannable."""
+    from hermes_tameru_plugin.ledger import error_scannable
+    assert error_scannable("terminal", {"command": command}) is True
+
+
