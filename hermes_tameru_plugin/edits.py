@@ -58,7 +58,7 @@ class EditState:
 
     def cancel(self) -> int:
         """Drop everything that has not started yet."""
-        gone = [ref for ref, entry in self.entries.items() if entry["begun"] is None]
+        gone = [ref for ref, entry in self.entries.items() if entry["begun"] is None and entry["state"] == "pending"]
         for ref in gone:
             del self.entries[ref]
         return len(gone)

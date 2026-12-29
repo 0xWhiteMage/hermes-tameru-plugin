@@ -151,7 +151,11 @@ class EditsMixin:
             raise PolicyError("Keep and Restore are off for this chat.")
         with self._activity.lifecycle_lock:
             if verb == "cancel":
+                pins_before = self._edits.pins()
                 gone = self._edits.cancel()
+                if gone and self._edits.pins() != pins_before:
+                    from .session_edits import save
+                    save(self)
                 return {"message": f"Cancelled {gone} pending change{'' if gone == 1 else 's'}."}
             matches = [c for c in self._activity.rows() if len(ref) >= 8 and c.ref.startswith(ref)]
             if len(matches) > 1:
