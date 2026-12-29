@@ -1225,4 +1225,67 @@ def test_relay_detection_allows_non_relay_nested_and_attached_env_split_string(c
     assert error_scannable("terminal", {"command": command}) is True
 
 
+@pytest.mark.parametrize("command", [
+    'exec -a fake curl -s https://example.test/page',
+    'exec -ca fake curl -s https://example.test/page',
+    'env -iu HOME curl -s https://example.test/page',
+    'env -P /usr/bin curl -s https://example.test/page',
+    'env -a fake -S "curl -s https://example.test/page"',
+    'env --argv0 fake -S "cat README.md"',
+    'sudo -Eu root curl -s https://example.test/page',
+    'sudo --user root curl -s https://example.test/page',
+    'sudo --chdir /tmp cat README.md',
+    'sudo -U root curl -s https://example.test/page',
+    'doas -C /etc/doas.conf curl -s https://example.test/page',
+    'doas -nu root curl -s https://example.test/page',
+    'xargs -a urls.txt curl -s',
+    'xargs --arg-file urls.txt curl -s',
+    'xargs --max-args 1 curl -s',
+    'xargs -0n 1 curl -s',
+    'xargs -0a urls.txt cat',
+    'xargs --replace curl -s https://example.test/page',
+    'stdbuf --output L curl -s https://example.test/page',
+    'timeout -vs TERM 5 curl -s https://example.test/page',
+])
+def test_relay_detection_catches_clustered_and_long_prefix_value_options(command):
+    """Clustered short flags and long value-taking options on prefix wrappers must not bypass relay filtering."""
+    from hermes_tameru_plugin.ledger import error_scannable
+    assert error_scannable("terminal", {"command": command}) is False
+
+
+@pytest.mark.parametrize("command", [
+    'exec -a fake pytest -q',
+    'env -iu HOME pytest -q',
+    'sudo -Eu root pytest -q',
+    'sudo --user root pytest -q',
+    'doas -C /etc/doas.conf pytest -q',
+    'xargs -a tests.txt pytest -q',
+    'xargs -0n 1 pytest -q',
+    'stdbuf --output L pytest -q',
+    'timeout -vs TERM 5 pytest -q',
+])
+def test_relay_detection_allows_non_relay_clustered_and_long_prefix_value_options(command):
+    """Non-relay execution commands under clustered/long prefix options remain scannable."""
+    from hermes_tameru_plugin.ledger import error_scannable
+    assert error_scannable("terminal", {"command": command}) is True
+
+
+@pytest.mark.parametrize("command", [
+    'sudo --user root docker login -u alice -p s3cr3tpass',
+    'sudo -Eu root docker login -u alice -p s3cr3tpass',
+    'env -iu HOME docker login -u alice -p s3cr3tpass',
+    'exec -a fake docker login -u alice -p s3cr3tpass',
+    'xargs -a args.txt docker login -u alice -p s3cr3tpass',
+    'xargs -0n 1 docker login -u alice -p s3cr3tpass',
+    'doas -C /etc/doas.conf podman login -u alice -p s3cr3tpass',
+    'stdbuf --output L zip -P s3cr3tpass out.zip notes.txt',
+    'timeout -vs TERM 5 zip -P s3cr3tpass out.zip notes.txt',
+])
+def test_password_tool_redaction_catches_clustered_and_long_prefix_value_options(trail, command):
+    """Password-carrying commands behind clustered or long prefix-wrapper options must still redact."""
+    text = trail(("terminal", {"command": command}, run("ok")))
+    assert "<redacted>" in text and "s3cr3tpass" not in text
+
+
+
 
