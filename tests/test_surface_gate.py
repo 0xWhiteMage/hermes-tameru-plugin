@@ -36,7 +36,7 @@ def _run(engine, text, **context):
     ("", object(), False), (None, object(), False),             # a gateway source with no client name: fail closed
     ("local", object(), True),                                  # Desktop: the gateway path, platform LOCAL (seen live)
     ("tui", object(), True),
-    ("somenewmessenger", object(), False), ("somenewmessenger", None, True),
+    ("somenewmessenger", object(), False), ("somenewmessenger", None, False),
 ])
 def test_which_callers_count_as_interactive(platform, source, expected):
     assert is_interactive_surface(platform, source) is expected
@@ -45,16 +45,17 @@ def test_which_callers_count_as_interactive(platform, source, expected):
 @pytest.mark.parametrize("verb", sorted(GATED_VERBS))
 def test_a_messaging_platform_cannot_run_a_gated_verb(verb):
     engine, ref = _engine_and_ref()
-    arg = f"{verb} {ref}" if verb in ("view", "show") else verb
+    arg = f"{verb} {ref}" if verb in ("view", "show", "ask") else verb
     out = _run(engine, arg, platform="telegram", source=object())
     assert out["ok"] is False and out["error"] == SURFACE_REFUSAL
     assert "content" not in out
 
 
-def test_a_messaging_platform_can_still_read_the_summary_and_the_change_list():
+def test_a_messaging_platform_can_still_read_the_summary_only():
     engine, ref = _engine_and_ref()
     assert _run(engine, "", platform="telegram", source=object())["ok"] is True
-    assert _run(engine, "changes", platform="telegram", source=object())["ok"] is True
+    assert _run(engine, "changes", platform="telegram", source=object())["ok"] is False
+    assert _run(engine, f"ask {ref}", platform="telegram", source=object())["ok"] is False
 
 
 def test_desktop_cli_and_tui_can_view_an_original():
