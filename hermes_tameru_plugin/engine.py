@@ -742,6 +742,7 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
         with self._activity.lifecycle_lock:
             previous = getattr(self, "_session_id", "") or ""
             previous_db = getattr(self, "_session_db", None)
+            previous_mode = self._policy.controls.mode
             current = session_id or ''
             rotation = ((previous, current) == getattr(self, '_activity_rotation', None)
                         and previous_db is session_db)
@@ -753,7 +754,8 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
             from .session_policy import bind_controls
             from .session_tuner import bind_tuner
             bind_controls(self, rotation=rotation)
-            self._scale_prune_trigger()
+            if self._policy.controls.mode != previous_mode:
+                self._scale_prune_trigger()
             bind_tuner(self, rotation=rotation)
             from .session_edits import bind_edits
             bind_edits(self, rotation=rotation)
