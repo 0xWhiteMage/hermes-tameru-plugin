@@ -11,8 +11,17 @@ from .session_policy import PolicyError
 PIN_HELP = "Use /tameru pin TEXT, /tameru unpin NUMBER, /tameru pins, or /tameru pins migrate|discard [confirm]."
 
 
+def _split_pin_lifecycle(parts, *, json_mode):
+    if json_mode and len(parts) >= 2 and parts[-2] == "--lifecycle" and parts[-1]:
+        return parts[-1], list(parts[:-2])
+    return None, list(parts)
+
+
 def pin_command(verb: str, engine, parts, *, session_id, lifecycle_id, json_mode):
-    requested_life, args = _split_lifecycle(parts)
+    if verb == "pin":
+        requested_life, args = _split_pin_lifecycle(parts, json_mode=json_mode)
+    else:
+        requested_life, args = _split_lifecycle(parts, help_text=PIN_HELP)
     if requested_life is not None and requested_life != lifecycle_id:
         raise PolicyError("The active session changed. Open context details again.")
     confirmed_migration = verb == "pins" and len(args) == 2 and args[1] == "confirm" and args[0] in ("migrate", "discard")
