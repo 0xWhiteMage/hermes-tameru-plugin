@@ -81,6 +81,58 @@ def test_reset_rejects_unknown_arguments_and_json_confirm():
     assert "Refresh context details" in json.loads(_cmd(engine, "--json reset confirm"))["error"]
 
 
+def test_json_reset_confirm_succeeds_with_current_lifecycle_and_rejects_stale_or_malformed():
+    engine = _live()
+    _cmd(engine, "pin always run the tests with --no-cov")
+    engine._policy.tuner.set_bias(-0.5)
+    engine._policy.paused = True
+    life = engine._activity.lifecycle_id
+
+    stale = json.loads(_cmd(engine, "--json reset confirm --lifecycle stale"))
+    assert stale["ok"] is False and "active session changed" in stale["error"]
+    assert engine._policy.tuner.bias == -0.5 and engine._policy.paused is True
+
+    missing_val = json.loads(_cmd(engine, "--json reset confirm --lifecycle"))
+    assert missing_val["ok"] is False and "Use /tameru reset" in missing_val["error"]
+
+    duplicate = json.loads(_cmd(engine, f"--json reset confirm --lifecycle {life} --lifecycle {life}"))
+    assert duplicate["ok"] is False and "Use /tameru reset" in duplicate["error"]
+
+    preview_stale = json.loads(_cmd(engine, "--json reset --lifecycle stale"))
+    assert preview_stale["ok"] is False and "active session changed" in preview_stale["error"]
+
+    preview = json.loads(_cmd(engine, f"--json reset --lifecycle {life}"))
+    assert preview["ok"] is True and preview["done"] is False and len(preview["cleared"]) == 2
+    assert engine._policy.tuner.bias == -0.5 and engine._policy.paused is True
+
+    confirmed = json.loads(_cmd(engine, f"--json reset confirm --lifecycle {life}"))
+    assert confirmed["ok"] is True and confirmed["kind"] == "reset" and confirmed["done"] is True
+    assert confirmed["lifecycle_id"] == life and len(confirmed["cleared"]) == 2
+    assert engine._policy.tuner.bias == 0.0 and engine._policy.paused is False and engine._policy.tuner.pristine()
+    assert "always run the tests" in _cmd(engine, "pins")
+
+
+def test_json_reset_stats_confirm_requires_current_lifecycle(monkeypatch):
+    from hermes_tameru_plugin import stats_ledger
+
+    purged = []
+    monkeypatch.setattr(stats_ledger, "purge", lambda: purged.append(True) or True)
+    engine = _live()
+    life = engine._activity.lifecycle_id
+
+    no_life = json.loads(_cmd(engine, "--json reset stats confirm"))
+    assert no_life["ok"] is False and "Refresh context details" in no_life["error"]
+    assert purged == []
+
+    stale = json.loads(_cmd(engine, "--json reset stats confirm --lifecycle stale"))
+    assert stale["ok"] is False and "active session changed" in stale["error"]
+    assert purged == []
+
+    ok = json.loads(_cmd(engine, f"--json reset stats confirm --lifecycle {life}"))
+    assert ok["ok"] is True and ok["done"] is True and ok["cleared"] == ["stats ledger"]
+    assert purged == [True]
+
+
 def test_a_model_hermes_compacts_on_the_providers_servers_gets_a_note_in_the_default_view(monkeypatch):
     from hermes_tameru_plugin import engine as engine_module
     engine = _live()
