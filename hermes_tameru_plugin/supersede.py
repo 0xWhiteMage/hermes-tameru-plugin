@@ -86,8 +86,34 @@ _RM_RE = re.compile(r"(?<![\w./-])rm(?![\w-])")
 _CD_RE = re.compile(r"(?<![\w./-])(?:cd|pushd|popd)(?![\w-])")   # Hermes' terminal keeps its cwd between calls
 _CWD_BLIND_COMMANDS = frozenset({"env", "ps", "df", "which"})
 _QUOTING_RE = re.compile(r"[\"'\\]")
-_RECURSIVE_RE = re.compile(r"-[A-Za-z]*R[A-Za-z]*|--recursive")
 _FOLLOW_RE = re.compile(r"^(?:-[A-Za-z]*[fF][A-Za-z0-9]*|--follow.*)$")
+
+# Formatting-only snapshot flags: stripped when grouping terminal snapshots so display switches
+# (e.g. ``git status -s``, ``git diff --stat --color``, ``ls -lh``) still supersede, while any
+# flag that changes what is reported (or any unrecognised flag) stays in the family key.
+_LS_FORMAT_SHORT = frozenset("1CFSUXbhmprtvqxN")
+_LS_VALUE_SHORT = frozenset("ITw")
+_LS_FORMAT_LONG = frozenset({
+    "--human-readable", "--si", "--classify", "--file-type", "--reverse",
+    "--group-directories-first", "--color", "--full-time", "--hyperlink",
+})
+_LS_FORMAT_PREFIXES = (
+    "--classify=", "--sort=", "--color=", "--quoting-style=", "--time-style=",
+    "--indicator-style=", "--hyperlink=",
+)
+_GIT_STATUS_FORMAT_SHORT = frozenset("sbz")
+_GIT_STATUS_FORMAT_LONG = frozenset({
+    "--short", "--branch", "--no-branch", "--long", "--porcelain",
+    "--column", "--no-column", "--ahead-behind", "--no-ahead-behind",
+    "--color", "--no-color",
+})
+_GIT_STATUS_FORMAT_PREFIXES = ("--porcelain=", "--column=", "--color=")
+_GIT_DIFF_STAT_FORMAT_LONG = frozenset({
+    "--stat", "--shortstat", "--color", "--no-color",
+})
+_GIT_DIFF_STAT_FORMAT_PREFIXES = (
+    "--stat=", "--stat-width=", "--stat-name-width=", "--stat-graph-width=", "--color=",
+)
 
 _V4A_FILE_RE = re.compile(r"^\*\*\*\s*(?:Update|Add|Delete)\s+File:\s*(.+?)\s*$", re.MULTILINE)
 _V4A_MOVE_RE = re.compile(r"^\*\*\*\s*Move\s+File:\s*(.+?)\s*->\s*(.+?)\s*$", re.MULTILINE)
@@ -121,6 +147,7 @@ class ToolCall:
     paths: tuple[str, ...] = ()  # normalised paths a ``write_file`` / ``patch`` touches
     span: tuple[int, float] | None = None  # lines a ``read_file`` asks for (inf: no limit)
     family: tuple | None = None  # snapshot family
+    snapshot_detail: frozenset[str] = frozenset()  # directional detail a later snapshot must cover
     outcome: _Outcome | None = None
 
     def assess(self) -> _Outcome:
@@ -238,27 +265,113 @@ def _cwd_free(tokens: list[str]) -> bool:
     return bool(operands) and all(t.startswith(("/", "~")) or t.isdigit() for t in operands)
 
 
-def _terminal_family(tokens: list[str], workdir: Any, epoch: int = 0) -> tuple | None:
-    """Snapshot family of ``git status`` / ``git diff --stat`` / ``ls``: command and its targets.
+def _split_options(rest: list[str]) -> tuple[list[str], tuple[str, ...]]:
+    """Split ``rest`` into option tokens (before ``--``) and operand targets."""
+    flags: list[str] = []
+    targets: list[str] = []
+    for i, tok in enumerate(rest):
+        if tok == "--":
+            targets.extend(rest[i:])
+            break
+        if len(tok) > 1 and tok.startswith("-"):
+            flags.append(tok)
+        else:
+            targets.append(tok)
+    return flags, tuple(targets)
+
+
+def _classify_ls_flags(flags: list[str]) -> tuple[tuple[str, ...], frozenset[str]]:
+    exact: set[str] = set()
+    detail: set[str] = set()
+    for tok in flags:
+        if tok.startswith("--"):
+            if tok in _LS_FORMAT_LONG or tok.startswith(_LS_FORMAT_PREFIXES):
+                continue
+            if tok == "--all":
+                detail.update(("almost_all", "all"))
+            elif tok == "--almost-all":
+                detail.add("almost_all")
+            elif tok == "--recursive":
+                exact.add("-R")
+            elif tok == "--directory":
+                exact.add("-d")
+            else:
+                exact.add(tok)
+        elif all(c.isalpha() or c == "1" for c in tok[1:]) and _LS_VALUE_SHORT.isdisjoint(tok[1:]):
+            for ch in tok[1:]:
+                if ch in _LS_FORMAT_SHORT:
+                    continue
+                if ch == "a":
+                    detail.update(("almost_all", "all"))
+                elif ch == "A":
+                    detail.add("almost_all")
+                elif ch == "l":
+                    detail.add("long")
+                else:
+                    exact.add(f"-{ch}")
+        else:
+            exact.add(tok)
+    return tuple(sorted(exact)), frozenset(detail)
+
+
+def _classify_git_status_flags(flags: list[str]) -> tuple[str, ...]:
+    exact: set[str] = set()
+    for tok in flags:
+        if tok in _GIT_STATUS_FORMAT_LONG or tok.startswith(_GIT_STATUS_FORMAT_PREFIXES):
+            continue
+        if not tok.startswith("--") and all(c in _GIT_STATUS_FORMAT_SHORT for c in tok[1:]):
+            continue
+        if tok == "--ignored=no":
+            continue
+        if tok == "--ignored=traditional":
+            exact.add("--ignored")
+        else:
+            exact.add(tok)
+    return tuple(sorted(exact))
+
+
+def _classify_git_diff_stat_flags(flags: list[str]) -> tuple[str, ...]:
+    exact: set[str] = set()
+    for tok in flags:
+        if tok in _GIT_DIFF_STAT_FORMAT_LONG or tok.startswith(_GIT_DIFF_STAT_FORMAT_PREFIXES):
+            continue
+        if tok == "--staged":
+            exact.add("--cached")
+        else:
+            exact.add(tok)
+    return tuple(sorted(exact))
+
+
+def _terminal_family(
+    tokens: list[str], workdir: Any, epoch: int = 0,
+) -> tuple[tuple, frozenset[str]] | None:
+    """Snapshot ``(family, detail)`` of ``git status`` / ``git diff --stat`` / ``ls``.
 
     ``epoch`` counts the earlier calls that changed the shell's working directory: the same relative
-    command asks about a different place after a ``cd``. A recursive ``ls`` is a family of its own (a
-    later shallow listing does not replace it).
+    command asks about a different place after a ``cd``. Formatting-only flags are stripped so
+    display switches still supersede; scope-changing (and unrecognised) flags stay in ``family``,
+    while directional detail flags (such as ``ls -l`` / ``-a``) go in ``detail`` so a broader
+    listing can supersede a narrower one without the reverse.
     """
+    detail: frozenset[str] = frozenset()
     if tokens[0] == "ls":
-        kind, rest = "ls", tokens[1:]
-        if any(_RECURSIVE_RE.fullmatch(t) for t in rest):
-            kind = "ls -R"
+        kind = "ls"
+        flags, targets = _split_options(tokens[1:])
+        exact, detail = _classify_ls_flags(flags)
     elif tokens[0] == "git" and tokens[1:2] == ["status"]:
-        kind, rest = "git status", tokens[2:]
-    elif tokens[0] == "git" and tokens[1:2] == ["diff"] and any(
-        t.startswith("--stat") for t in tokens
-    ):
-        kind, rest = "git diff --stat", tokens[2:]
+        kind = "git status"
+        flags, targets = _split_options(tokens[2:])
+        exact = _classify_git_status_flags(flags)
+    elif tokens[0] == "git" and tokens[1:2] == ["diff"]:
+        flags, targets = _split_options(tokens[2:])
+        if not any(t == "--stat" or t.startswith("--stat=") for t in flags):
+            return None
+        kind = "git diff --stat"
+        exact = _classify_git_diff_stat_flags(flags)
     else:
         return None
-    targets = tuple(t for t in rest if not t.startswith("-"))
-    return "terminal", kind, targets, workdir if isinstance(workdir, str) else "", epoch
+    family = ("terminal", kind, exact, targets, workdir if isinstance(workdir, str) else "", epoch)
+    return family, detail
 
 
 # ---- what a result says ----------------------------------------------------------------------
@@ -363,7 +476,9 @@ def _make_call(idx: int, tool: str, args: dict, content: Any, epoch: int = 0) ->
         if not args.get("background") and _read_only(command, tokens):
             epoch = 0 if _cwd_free(tokens) else epoch
             call.canon = _canonical({**args, "command": command, "_cwd_epoch": epoch})
-            call.family = _terminal_family(tokens, args.get("workdir"), epoch)
+            snapshot = _terminal_family(tokens, args.get("workdir"), epoch)
+            if snapshot is not None:
+                call.family, call.snapshot_detail = snapshot
     else:
         call.canon = _canonical(args)
         if tool == "browser_snapshot":
@@ -469,6 +584,17 @@ def _covering(span: tuple[int, float]) -> Callable[[ToolCall], bool]:
     return accept
 
 
+def _covers_snapshot(detail: frozenset[str]) -> Callable[[ToolCall], bool]:
+    """Accept a successful snapshot whose reported detail includes all of ``detail``."""
+    if not detail:
+        return _succeeded
+
+    def accept(call: ToolCall) -> bool:
+        return detail <= call.snapshot_detail and call.assess().ok
+
+    return accept
+
+
 def superseded_by(index: SupersessionIndex, idx: int) -> tuple[int, str] | None:
     """``(later_idx, reason)`` when a later row makes row ``idx`` stale or redundant, else None.
 
@@ -493,7 +619,9 @@ def superseded_by(index: SupersessionIndex, idx: int) -> tuple[int, str] | None:
         if later is not None:
             return later, REPEATED_CALL
     if ok and call.family is not None:
-        later = _nearest_later(index, index.families.get(call.family), idx, _succeeded)
+        later = _nearest_later(
+            index, index.families.get(call.family), idx, _covers_snapshot(call.snapshot_detail),
+        )
         if later is not None:
             return later, SNAPSHOT
     return None
