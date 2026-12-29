@@ -257,12 +257,18 @@ def _read_only(command: str, tokens: list[str]) -> bool:
 
 
 def _cwd_free(tokens: list[str]) -> bool:
-    """True when a read-only command's result cannot depend on the shell's working directory: it names
-    only absolute (or ``~``) paths and numbers, or is one of the commands that never look at it."""
+    """True when a read-only command's result cannot depend on the shell's working directory: it
+    names at least one absolute (or ``~``) path with no relative operands, or is one of the commands
+    that never look at it. Search commands (``grep``/``rg``) are excluded because a leading
+    ``/``-prefixed operand can be a search pattern rather than a target path."""
     if tokens[0] in _CWD_BLIND_COMMANDS:
         return True
+    if tokens[0] in ("grep", "rg"):
+        return False
     operands = [t for t in tokens[1:] if not t.startswith("-")]
-    return bool(operands) and all(t.startswith(("/", "~")) or t.isdigit() for t in operands)
+    return any(t.startswith(("/", "~")) for t in operands) and all(
+        t.startswith(("/", "~")) or t.isdigit() for t in operands
+    )
 
 
 def _split_options(rest: list[str]) -> tuple[list[str], tuple[str, ...]]:
