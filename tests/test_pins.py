@@ -65,6 +65,50 @@ def test_saved_pins_with_hidden_text_stay_inactive_and_unrewritten_until_a_decis
     assert state.held == [hidden] and state.durable_items() == [hidden, "ordinary instruction"]
 
 
+def test_migration_plan_counts_held_pin_duplicating_active_pin_as_dropped():
+    state = PinState()
+    state.load(["Never touch prod\u200b"])
+    state.add("Never touch prod")
+    plan = state.migration_plan()
+    assert plan == {
+        "items": ["Never touch prod"],
+        "migrated": 0,
+        "migrated_items": [],
+        "dropped": 1,
+        "held": 1,
+    }
+    applied = state.migrate_held()
+    assert applied == plan
+    assert state.items == ["Never touch prod"] and state.held == []
+
+
+def test_migration_plan_counts_held_pin_loaded_before_same_active_pin_as_dropped():
+    state = PinState()
+    state.load(["Never touch prod\u200b", "Never touch prod"])
+    plan = state.migration_plan()
+    assert plan == {
+        "items": ["Never touch prod"],
+        "migrated": 0,
+        "migrated_items": [],
+        "dropped": 1,
+        "held": 1,
+    }
+
+
+def test_migration_plan_drops_normalized_duplicate_while_migrating_distinct_held_pin():
+    state = PinState()
+    state.load(["  Never\ttouch\u200b  prod  ", "keep tests\u200b green"])
+    state.add("Never touch prod")
+    plan = state.migration_plan()
+    assert plan == {
+        "items": ["keep tests green", "Never touch prod"],
+        "migrated": 1,
+        "migrated_items": ["keep tests green"],
+        "dropped": 1,
+        "held": 2,
+    }
+
+
 def test_restore_candidate_cap_composes_with_legacy_hidden_pins():
     hidden = "keep tests\u200b green"
     invalid = "x" * (PIN_CHARS + 1)

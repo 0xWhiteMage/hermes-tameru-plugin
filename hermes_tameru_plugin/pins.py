@@ -222,6 +222,20 @@ class PinState:
         active = set(self.items)
         order = self._order or [("active", text) for text in self.items] + [("held", index) for index in range(len(self.held))]
         held_done: set[int] = set()
+
+        def _try_migrate(raw: Any) -> None:
+            nonlocal migrated, dropped
+            try:
+                cleaned = clean_pin(_without_hidden(raw))
+                if cleaned in active:
+                    dropped += 1
+                    return
+                trial.add(cleaned)
+                migrated += 1
+                migrated_items.append(cleaned)
+            except PolicyError:
+                dropped += 1
+
         for kind, key in order:
             if kind == "active":
                 if key in active:
@@ -233,23 +247,11 @@ class PinState:
             if not isinstance(key, int) or key in held_done or key >= len(self.held):
                 continue
             held_done.add(key)
-            try:
-                visible = _without_hidden(self.held[key])
-                trial.add(visible)
-                migrated += 1
-                migrated_items.append(clean_pin(visible))
-            except PolicyError:
-                dropped += 1
+            _try_migrate(self.held[key])
         for index, text in enumerate(self.held):
             if index in held_done:
                 continue
-            try:
-                visible = _without_hidden(text)
-                trial.add(visible)
-                migrated += 1
-                migrated_items.append(clean_pin(visible))
-            except PolicyError:
-                dropped += 1
+            _try_migrate(text)
         for text in self.items:
             if text not in trial.items:
                 try:
