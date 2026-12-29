@@ -661,7 +661,8 @@ def _first_container_subcommand(args: list[str]) -> str:
 
 
 def _tokens_hold_password_flag(tokens: list[str], depth: int = 0, scan_comments: bool = True) -> bool:
-    for index in _command_indexes(tokens):
+    command_positions, prefix_positions = _command_and_prefixes(tokens)
+    for index in command_positions:
         name = _exe_name(tokens[index])
         if not name:
             continue
@@ -679,6 +680,11 @@ def _tokens_hold_password_flag(tokens: list[str], depth: int = 0, scan_comments:
         if (name.startswith("mysql") or name.startswith("mariadb")) and any(arg.startswith("-p") and len(arg) > 2 for arg in args):
             return True
     if depth < 2:
+        for index, prefix in prefix_positions:
+            if prefix == "env":
+                for split_str in _env_split_strings(_exec_args(_near_args(tokens, index))):
+                    if _tokens_hold_password_flag(_shell_tokens(split_str), depth + 1):
+                        return True
         for token_index, token in enumerate(tokens):
             if scan_comments and token.startswith("#"):
                 first = token[1:]
@@ -845,6 +851,10 @@ _CMD_SCRIPT_FLAGS = frozenset({"/c", "/k"})
 _POSIX_SCRIPT_FLAGS = frozenset({"-c", "-lc", "-cl"})
 
 
+_POSIX_SHELL_VALUE_SHORT = frozenset({"o", "O"})
+_POSIX_SHELL_VALUE_LONG = frozenset({"--rcfile", "--init-file"})
+
+
 def _shell_launcher_script(args: list[str], launcher: str = "") -> str | None:
     """The inline script passed to a shell launcher (``sh -c ...``, ``pwsh -Command ...``), if any."""
     if launcher == "cmd":
@@ -857,16 +867,51 @@ def _shell_launcher_script(args: list[str], launcher: str = "") -> str | None:
             if arg.lower() in _PWSH_SCRIPT_FLAGS and index + 1 < len(args):
                 return " ".join(args[index + 1:])
         return None
-    for index, arg in enumerate(args):
-        if arg == "--":
+    if launcher == "fish":
+        for index, arg in enumerate(args):
+            if arg == "--":
+                break
+            if arg == "--command" and index + 1 < len(args):
+                return args[index + 1]
+            if arg.startswith("--command="):
+                return arg.split("=", 1)[1]
+            if len(arg) >= 2 and arg.startswith("-") and not arg.startswith("--") and "c" in arg[1:]:
+                if index + 1 < len(args):
+                    return args[index + 1]
+        return None
+    # POSIX-family shells (sh, bash, zsh, dash, ksh, ash): -c is a boolean flag; the command string is the
+    # first non-option operand after all shell options (including +o/-o/-O/--rcfile and optional --).
+    has_c = False
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        if arg in ("--", "-"):
+            index += 1
             break
         if arg == "--command" and index + 1 < len(args):
             return args[index + 1]
         if arg.startswith("--command="):
             return arg.split("=", 1)[1]
-        if arg in _POSIX_SCRIPT_FLAGS or (len(arg) >= 2 and arg.startswith("-") and not arg.startswith("--") and "c" in arg[1:]):
-            if index + 1 < len(args):
-                return args[index + 1]
+        if arg in _POSIX_SHELL_VALUE_LONG:
+            index += 2
+            continue
+        if arg.startswith("--"):
+            index += 1
+            continue
+        if len(arg) >= 2 and arg[0] in ("-", "+"):
+            consumed_next = False
+            for pos, ch in enumerate(arg[1:], 1):
+                if arg[0] == "-" and ch == "c":
+                    has_c = True
+                if ch in _POSIX_SHELL_VALUE_SHORT:
+                    if pos == len(arg) - 1:
+                        consumed_next = True
+                    break
+            index += 2 if consumed_next else 1
+            continue
+        break
+    if has_c and index < len(args):
+        return args[index]
     return None
 
 

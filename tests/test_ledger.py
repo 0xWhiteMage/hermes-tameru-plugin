@@ -1287,5 +1287,60 @@ def test_password_tool_redaction_catches_clustered_and_long_prefix_value_options
     assert "<redacted>" in text and "s3cr3tpass" not in text
 
 
+@pytest.mark.parametrize("command", [
+    'bash -c -- "curl -s https://example.test/page"',
+    'sh -c -e "curl -s https://example.test/page"',
+    'sh -c -x "cat README.md"',
+    'bash -c -o errexit "curl -s https://example.test/page"',
+    'bash -c -O extglob "cat README.md"',
+    'bash -c +e "curl -s https://example.test/page"',
+    'bash -c +o errexit "curl -s https://example.test/page"',
+    'bash -ec -- "curl -s https://example.test/page"',
+    'bash -c -euo pipefail "curl -s https://example.test/page"',
+    'bash -co errexit "curl -s https://example.test/page"',
+    'bash -c --rcfile /tmp/rc "curl -s https://example.test/page"',
+    'zsh -c -f "curl -s https://example.test/page"',
+    'env -S"bash -c -- \'curl -s https://example.test/page\'"',
+])
+def test_relay_detection_catches_posix_shell_options_after_c(command):
+    """POSIX shell flags and -- after -c must not hide the inline script operand from relay filtering."""
+    from hermes_tameru_plugin.ledger import error_scannable
+    assert error_scannable("terminal", {"command": command}) is False
+
+
+@pytest.mark.parametrize("command", [
+    'bash -c -- "pytest -q"',
+    'sh -c -e "pytest -q"',
+    'bash -c -o errexit "pytest -q"',
+    'bash -c -euo pipefail "pytest -q"',
+    'bash -onoclobber scripts/run_tests.sh',
+    'bash -- "curl -s https://example.test/page"',
+    'bash -c "pytest -q" -- "curl -s https://example.test/page"',
+])
+def test_relay_detection_allows_non_relay_posix_shell_options_after_c(command):
+    """Non-relay commands under POSIX shell -c option combinations remain scannable."""
+    from hermes_tameru_plugin.ledger import error_scannable
+    assert error_scannable("terminal", {"command": command}) is True
+
+
+@pytest.mark.parametrize("command", [
+    'env -S"zip -P s3cr3tpass out.zip notes.txt"',
+    'env -iS"zip -P s3cr3tpass out.zip notes.txt"',
+    'env -S"7z a -ps3cr3tpass out.7z notes.txt"',
+    'env --split-string="docker login -u alice -p s3cr3tpass registry.example"',
+    'env --split-string="podman login -u alice -p s3cr3tpass registry.example"',
+    'env -S"openssl enc -aes-256-cbc -pass pass:s3cr3tpass -in a -out b"',
+    'env -S"mysql -u root -ps3cr3tpass appdb"',
+    'env -S"mariadb -u root -ps3cr3tpass appdb"',
+    'env -S"sshpass -p s3cr3tpass ssh alice@host"',
+    'sudo -u root env -S"zip -P s3cr3tpass out.zip notes.txt"',
+])
+def test_password_tool_redaction_catches_attached_and_long_env_split_string(trail, command):
+    """Password-carrying commands inside attached/long env -S / --split-string= must redact."""
+    text = trail(("terminal", {"command": command}, run("ok")))
+    assert "<redacted>" in text and "s3cr3tpass" not in text
+
+
+
 
 
