@@ -1190,3 +1190,39 @@ def test_relay_detection_allows_non_relay_wrapped_execution_commands(command):
     assert error_scannable("terminal", {"command": command}) is True
 
 
+@pytest.mark.parametrize("command", [
+    'env -S"curl -s https://example.test/page"',
+    'env -iS"cat README.md"',
+    'env -iS "curl -s https://example.test/page"',
+    'env -u PATH -S"curl -s https://example.test/page"',
+    'sudo -u root env -S "curl -s https://example.test/page"',
+    'timeout 5 env -S "curl -s https://example.test/page"',
+    'nice -n 10 env -S "cat README.md"',
+    'time env -S "curl -s https://example.test/page"',
+    'command -p env -S "curl -s https://example.test/page"',
+    'if true; then env -S "curl -s https://example.test/page"; fi',
+    '</dev/null env -S "cat README.md"',
+    'bash -c "sudo -u root env -S \\"curl -s https://example.test/page\\""',
+])
+def test_relay_detection_catches_nested_and_attached_env_split_string(command):
+    """Nested prefix wrappers, shell keywords, redirections, and attached env -S flags must not bypass relay filtering."""
+    from hermes_tameru_plugin.ledger import error_scannable
+    assert error_scannable("terminal", {"command": command}) is False
+
+
+@pytest.mark.parametrize("command", [
+    'env -S"pytest -q"',
+    'env -iS"pytest -q"',
+    'env -uS pytest -q',
+    'env FOO=1 pytest -S "curl"',
+    'sudo -u root env -S "pytest -q"',
+    'timeout 5 env -S "pytest -q"',
+    'time env -S "pytest -q"',
+])
+def test_relay_detection_allows_non_relay_nested_and_attached_env_split_string(command):
+    """Non-relay commands under nested/attached env -S or downstream -S flags remain scannable."""
+    from hermes_tameru_plugin.ledger import error_scannable
+    assert error_scannable("terminal", {"command": command}) is True
+
+
+
