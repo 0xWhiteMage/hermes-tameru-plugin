@@ -286,6 +286,32 @@ def test_a_keep_outranks_a_restore_of_the_same_output():
     state.request("a" * 16, "keep", 10)
     state.request("a" * 16, "restore", 10)
     assert state.entries["a" * 16]["kind"] == "keep"
+    state.begin_turn()
+    state.sent(["a" * 16])
+    state.request("a" * 16, "restore", 10)
+    assert state.entries["a" * 16]["kind"] == "keep"
+    assert state.entries["a" * 16]["state"] == "applied"
+
+
+def test_a_restore_replaces_a_failed_keep_and_applies_on_the_next_turn():
+    db = _MetaDB()
+    engine, out, idx, ref, original = _shortened(db)
+    engine.threshold_tokens = 200_000
+    engine.edit_change("keep", ref)
+    _turn(engine)
+    engine.threshold_tokens = 10
+    assert engine._edits_overlay(out) is None
+    assert engine.activity_snapshot()["edits"][ref]["state"] == "failed"
+
+    engine.threshold_tokens = 200_000
+    assert engine.edit_change("restore", ref)["message"].startswith("Restoring.")
+    entry = engine.activity_snapshot()["edits"][ref]
+    assert entry == {"kind": "restore", "state": "pending", "reason": ""}
+
+    _turn(engine)
+    overlaid = engine._edits_overlay(out)
+    assert overlaid is not None and overlaid[idx]["content"] == original
+    assert _build(db)._edits.pins() == []
 
 
 # ---- failing safe ------------------------------------------------------------------------------------------
