@@ -253,3 +253,51 @@ def test_choosing_a_preference_sets_the_bias_with_self_tuning_on_or_off():
         assert engine._policy.tuner.bias == 1.0
         engine.set_policy_controls({}, session_id="s1", lifecycle_id=life, reset=True)
         assert engine._policy.tuner.bias == 0.0
+
+
+@pytest.mark.parametrize(("preference", "expected_bias", "expected_mode"), [
+    ("save_space", -1.0, "save"),
+    ("preserve_detail", 1.0, "detail"),
+])
+def test_saved_policy_preference_persists_tuner_bias_across_restart(preference, expected_bias, expected_mode):
+    db = _MetaDB()
+    engine = _bound(db)
+    engine.set_policy_controls({"preference": preference}, session_id="s1", lifecycle_id=engine._activity.lifecycle_id)
+    assert saved(db)["tuner"]["bias"] == expected_bias
+
+    restarted = _bound(db)
+    assert restarted.get_policy_status()["controls"]["preference"] == preference
+    assert restarted._policy.tuner.bias == expected_bias
+    assert restarted._policy.tuner.mode() == expected_mode
+
+    restarted.set_policy_controls({}, session_id="s1", lifecycle_id=restarted._activity.lifecycle_id, reset=True)
+    after_reset = _bound(db)
+    assert after_reset.get_policy_status()["controls"]["preference"] == "balanced"
+    assert after_reset._policy.tuner.bias == 0.0
+    assert after_reset._policy.tuner.mode() == "balanced"
+
+
+def test_saved_policy_without_tuner_record_seeds_bias_and_later_posture_still_wins():
+    from hermes_tameru_plugin.session_tuner import set_posture
+
+    db = _MetaDB()
+    ChatStore(db.state).write("s1", "policy", {
+        "version": 1,
+        "controls": {"mode": "adaptive", "preference": "save_space", "activation": "auto", "recent": "auto"},
+    })
+    assert saved(db) is None
+
+    engine = _bound(db)
+    assert engine.get_policy_status()["controls"]["preference"] == "save_space"
+    assert engine._policy.tuner.bias == -1.0
+
+    set_posture(engine, session_id="s1", lifecycle_id=engine._activity.lifecycle_id, bias=0.4)
+    restarted = _bound(db)
+    assert restarted.get_policy_status()["controls"]["preference"] == "save_space"
+    assert restarted._policy.tuner.bias == pytest.approx(0.4)
+
+    restarted.set_policy_controls(
+        {"preference": "preserve_detail"}, session_id="s1", lifecycle_id=restarted._activity.lifecycle_id)
+    final = _bound(db)
+    assert final.get_policy_status()["controls"]["preference"] == "preserve_detail"
+    assert final._policy.tuner.bias == 1.0
