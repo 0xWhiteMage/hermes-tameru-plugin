@@ -542,13 +542,20 @@ class SessionRegistry:
                         "handoff": handoff_command,
                         "help": help_command, "stats": stats_command, "reset": reset_command}
             verb = parts[0] if parts and parts[0] in handlers else ""
-            if verb in GATED_VERBS and not is_interactive_surface(context.get("platform"), context.get("source")):
+            interactive = is_interactive_surface(context.get("platform"), context.get("source"))
+            if verb in GATED_VERBS and not interactive:
                 self.refused_verbs = getattr(self, "refused_verbs", 0) + 1
                 raise PolicyError(SURFACE_REFUSAL)
             result = handlers[verb](engine, parts[1:] if verb else parts,
                                     session_id=sid, lifecycle_id=lifecycle_id,
                                     json_mode=json_mode)
-            result["lifecycle_id"] = lifecycle_id
+            if interactive:
+                result["lifecycle_id"] = lifecycle_id
+            else:
+                if result.get("kind") == "activity":
+                    result = _summary_only_activity(result)
+                result.pop("lifecycle_id", None)
+                result.pop("session_id", None)
             if self.resolve(sid) is not engine or engine._activity.lifecycle_id != lifecycle_id:
                 result = {"ok": False, "error": "The active session changed. Open context details again.",
                           "session_id": sid}
@@ -591,6 +598,28 @@ class SessionRegistry:
             lines.append("No Tameru changes recorded for this live session.")
         lines.extend(["", "View an original: /tameru view REF", "Viewing is read-only. This table covers Tameru's tool-output changes."])
         return "\n".join(lines)
+
+
+def _summary_only_activity(result: dict) -> dict:
+    """Strip gated detail (changes, pins, policy, edits, refs, tool names) for non-interactive surfaces."""
+    progress = result.get("progress")
+    safe_progress: dict[str, Any] = {}
+    if isinstance(progress, dict):
+        safe_progress = dict(progress)
+        timeline = progress.get("timeline")
+        if isinstance(timeline, list):
+            safe_progress["timeline"] = [
+                {key: value for key, value in event.items() if key not in ("tools", "refs")}
+                if isinstance(event, dict) else event
+                for event in timeline
+            ]
+    return {
+        "ok": bool(result.get("ok")),
+        "kind": result.get("kind", "activity"),
+        "schema": result.get("schema"),
+        "enabled": bool(result.get("enabled", True)),
+        "progress": safe_progress,
+    }
 
 
 def _progress_text(result: dict) -> str:
