@@ -350,8 +350,8 @@ class SessionRegistry:
 
     @staticmethod
     def _env_session_id() -> str:
-        """HERMES_SESSION_ID bound by Hermes' command dispatch (_set_session_context);
-        kwargs are empty when the handler is invoked as handler(arg)."""
+        """The ambient chat id, for a host that calls ``handler(arg)`` and names no chat. Hermes also writes it to
+        ``os.environ`` for the whole process, so it can name another chat: never use it when the host named one."""
         try:
             from gateway.session_context import get_session_env
             return get_session_env("HERMES_SESSION_ID", "") or get_session_env("HERMES_SESSION_KEY", "")
@@ -498,9 +498,10 @@ class SessionRegistry:
         result["ok"] = "error" not in result
         return result
 
-    def command(self, raw_args: str, *, session_id: str = "", session_key: str = "", **context) -> str:
+    def command(self, raw_args: str, *, session_id: str | None = None, session_key: str | None = None, **context) -> str:
         json_mode = isinstance(raw_args, str) and raw_args.lstrip().startswith("--json")
-        sid = session_id or session_key or self._env_session_id()
+        host_named_chat = bool(context) or session_id is not None or session_key is not None     # "" means "no live chat"
+        sid = (session_id or session_key or "") if host_named_chat else self._env_session_id()
         parts: list[str] = []
         try:
             if not isinstance(raw_args, str) or len(raw_args) > 2048:
@@ -509,10 +510,6 @@ class SessionRegistry:
             if parts[:1] == ["--json"]:
                 parts = parts[1:]
             engine = self.resolve(sid)
-            if engine is None:
-                env_sid = self._env_session_id()
-                if env_sid and env_sid != sid:
-                    sid, engine = env_sid, self.resolve(env_sid)
             if engine is None and parts and parts[0] == "handoff" and "--db" in parts:
                 if not is_interactive_surface(context.get("platform"), context.get("source")):
                     self.refused_verbs = getattr(self, "refused_verbs", 0) + 1
