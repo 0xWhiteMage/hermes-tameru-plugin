@@ -86,8 +86,22 @@ def _is_summary_stub(content: str) -> bool:
     return content.startswith("[") and " chars)" in content and len(content) < 400
 
 
+def _lean_recovery_hint(session_id: str) -> str:
+    # Search defaults to user/assistant rows, so demoted tool output needs an explicit tool filter.
+    return (f" Recover with session_search(query=..., session_id='{session_id}', role_filter='tool', detail='full')"
+            if session_id else "")
+
+
 def _lean_recovery_stub(tool_name: str, content_len: int, session_id: str) -> str:
     """One-line replacement for a demoted tail tool result."""
+    return (
+        f"[{tool_name or 'tool'} output demoted at compaction — {content_len:,} "
+        f"chars preserved in session history.{_lean_recovery_hint(session_id)}]"
+    )
+
+
+def _lean_recovery_stub_inline(tool_name: str, content_len: int, session_id: str) -> str:
+    """One-line replacement for a demoted tail tool result (Hermes main before the hint helper)."""
     # Search defaults to user/assistant rows, so demoted tool output needs an explicit tool filter.
     hint = (f" Recover with session_search(query=..., session_id='{session_id}', role_filter='tool', detail='full')"
             if session_id else "")
@@ -104,6 +118,37 @@ def _lean_recovery_stub_pinned(tool_name: str, content_len: int, session_id: str
         f"[{tool_name or 'tool'} output demoted at compaction — {content_len:,} "
         f"chars preserved in session history.{hint}]"
     )
+
+
+def tool_may_have_side_effect(tool_name: str) -> bool:
+    """Stub stand-in for ``session_rules.recovery.tool_may_have_side_effect``: unknown names may have run."""
+    return bool(tool_name)
+
+
+def is_unfinished_tool_result(message) -> bool:
+    """Stub stand-in for ``session_rules.tool_outcomes.is_unfinished_tool_result``: rows count as finished."""
+    return False
+
+
+def shortened_result(row, content, tool_name=""):
+    """Tool *row* with the shorter *content*; keeps the unfinished-call disposition the cut text carried."""
+    shortened = {**row, "content": content}
+    name = row.get("tool_name") or row.get("name") or tool_name
+    if row.get("effect_disposition") is None and tool_may_have_side_effect(name) and is_unfinished_tool_result(row):
+        shortened["effect_disposition"] = "unknown"
+    return shortened
+
+
+def tool_calls_by_result_index(messages: list[dict[str, Any]]) -> dict[int, tuple[str, str]]:
+    """``result index -> (tool_name, raw_arguments)`` for every paired ``tool`` row (stub pairing)."""
+    by_id = _tool_calls_by_id(messages)
+    out: dict[int, tuple[str, str]] = {}
+    for i, msg in enumerate(messages):
+        if msg.get("role") == "tool":
+            pair = by_id.get(msg.get("tool_call_id"))
+            if pair is not None:
+                out[i] = pair
+    return out
 
 
 _DEMOTED_STUB_RE = re.compile(r"\[[^\s\]]* output demoted at compaction — [\d,]+ chars preserved in session history\.")
@@ -486,7 +531,26 @@ class ContextCompressor(ContextEngine):
 
     # ---- the pruning seam -----------------------------------------------------------------
     @staticmethod
-    def _dedupe_tool_results(result: list[dict[str, Any]]) -> int:
+    def _dedupe_tool_results(result: list[dict[str, Any]], calls: dict[int, tuple[str, str]]) -> int:
+        """Pass 1: keep the newest copy of identical tool results, back-reference older ones."""
+        pruned = 0
+        content_hashes: set = set()
+        for i in range(len(result) - 1, -1, -1):
+            msg = result[i]
+            content = msg.get("content") or ""
+            # Non-string/multimodal-envelope shapes can't be hashed by text.
+            if msg.get("role") != "tool" or not isinstance(content, str) or len(content) < _PRUNE_MIN_CHARS:
+                continue
+            h = hashlib.md5(content.encode("utf-8", errors="replace"), usedforsecurity=False).hexdigest()[:12]
+            if h in content_hashes:
+                result[i] = shortened_result(
+                    msg, "[Duplicate tool output — same content as a more recent call]", calls.get(i, ("unknown", ""))[0])
+                pruned += 1
+            content_hashes.add(h)
+        return pruned
+
+    @staticmethod
+    def _dedupe_tool_results_callid(result: list[dict[str, Any]]) -> int:
         """Pass 1: keep the newest copy of identical tool results, back-reference older ones."""
         pruned = 0
         content_hashes: set = set()
@@ -523,6 +587,32 @@ class ContextCompressor(ContextEngine):
 
     @staticmethod
     def _demote_tool_result_at(
+        result: list[dict[str, Any]], idx: int, calls: dict[int, tuple[str, str]],
+        min_prune_chars: int, protected_skills: Optional[set[str]] = None,
+    ) -> bool:
+        """Replace the tool result at ``idx`` with a 1-line summary; True if modified.
+        ``protected_skills`` (lower-cased) spares matching skill_view bodies; None (pressure pass) overrides the guard."""
+        msg = result[idx]
+        if msg.get("role") != "tool":
+            return False
+        content = msg.get("content", "")
+        if isinstance(content, list) or (isinstance(content, dict) and content.get("_multimodal")):
+            # Shared strip policy with pass 3.5 (also drops the stale api_content sidecar).
+            new_msg = _strip_images_from_tool_msg(msg)
+            if new_msg is not None:
+                result[idx] = new_msg
+            return new_msg is not None
+        if not _is_demotable_text(content, min_prune_chars):
+            return False
+        tool_name, tool_args = calls.get(idx, ("unknown", ""))
+        if _is_protected_skill_row(tool_name, tool_args, protected_skills):
+            return False
+        result[idx] = shortened_result(
+            msg, _summarize_tool_result(tool_name, tool_args, content, msg.get("effect_disposition")), tool_name)
+        return True
+
+    @staticmethod
+    def _demote_tool_result_at_callid(
         result: list[dict[str, Any]], idx: int, call_id_to_tool: dict[str, tuple[str, str]],
         min_prune_chars: int, protected_skills: Optional[set[str]] = None,
     ) -> bool:
@@ -589,7 +679,7 @@ class ContextCompressor(ContextEngine):
 
     def _pressure_demote_tail(
         self, result: List[Dict[str, Any]], prune_boundary: int, protect_tail_tokens: int,
-        call_id_to_tool: Dict[str, tuple[str, str]], min_prune_chars: int, spared: range,
+        calls: Dict[int, tuple[str, str]], min_prune_chars: int, spared: range,
     ) -> int:
         """Pass 4: demote tool-result bodies inside the protected tail when it alone exceeds the soft
         budget. Calls the seam with 4 args (``protected_skills`` None) from the nested ``_shrink_at``."""
@@ -606,7 +696,7 @@ class ContextCompressor(ContextEngine):
             nonlocal demoted
             if i in spared:
                 return
-            if self._demote_tool_result_at(result, i, call_id_to_tool, min_prune_chars):
+            if self._demote_tool_result_at(result, i, calls, min_prune_chars):
                 demoted += 1
 
         if demote_end <= prune_boundary or _protected_region_tokens() <= soft_ceiling:
@@ -622,7 +712,7 @@ class ContextCompressor(ContextEngine):
             if (
                 last_tool_idx is not None and last_tool_idx not in spared and last_tool_idx >= prune_boundary
                 and _protected_region_tokens() > soft_ceiling
-            ) and self._demote_tool_result_at(result, last_tool_idx, call_id_to_tool, min_prune_chars):
+            ) and self._demote_tool_result_at(result, last_tool_idx, calls, min_prune_chars):
                 demoted += 1
         return demoted
 
@@ -644,21 +734,21 @@ class ContextCompressor(ContextEngine):
         if not messages:
             return messages, 0
         result = [m.copy() for m in messages]
-        call_id_to_tool = _tool_calls_by_id(result)
+        calls = tool_calls_by_result_index(result)
         prune_boundary = self._prune_boundary(result, protect_tail_count, protect_tail_tokens)
         spared = self._spared_pending_tool_round(result)
         prune_boundary = min(prune_boundary, spared.start) if spared else prune_boundary
-        pruned = self._dedupe_tool_results(result)
+        pruned = self._dedupe_tool_results(result, calls)
         protected_skills = _collect_protected_skill_names(result, prune_boundary)
         # Pass 2: summarize old tool results (5 positional args to the seam).
         pruned += sum(
-            self._demote_tool_result_at(result, i, call_id_to_tool, min_prune_chars, protected_skills)
+            self._demote_tool_result_at(result, i, calls, min_prune_chars, protected_skills)
             for i in range(max(0, prune_boundary))
         )
         # Pass 4: pressure demotion inside the protected tail (4 args to the seam).
         if protect_tail_tokens is not None and protect_tail_tokens > 0 and result:
             pruned += self._pressure_demote_tail(
-                result, prune_boundary, protect_tail_tokens, call_id_to_tool, min_prune_chars, spared,
+                result, prune_boundary, protect_tail_tokens, calls, min_prune_chars, spared,
             )
         return result, pruned
 
@@ -739,6 +829,9 @@ class ContextCompressor(ContextEngine):
         """Lean mode: demote tail tool results older than the newest ``_LEAN_TAIL_KEEP_TOOL_ROUNDS`` rounds to
         recovery stubs; skill-marker rows untouched. New list (untouched rows shared, demoted copied)."""
         session_id = getattr(self, "_session_id", "") or ""
+        names = getattr(self, "available_tool_names", None)
+        searchable = names is None or "session_search" in names
+        hint_id = session_id if searchable else ""
         rounds_seen = 0
         protected: set[int] = set()
         prev_idx = None
@@ -756,7 +849,7 @@ class ContextCompressor(ContextEngine):
                 continue
             if len(content) < _LEAN_TAIL_DEMOTE_MIN_CHARS or SKILL_PRUNED_MARKER_PREFIX in content or _is_summary_stub(content):
                 continue
-            result[i] = _rewritten(msg, _lean_recovery_stub(msg.get("tool_name") or "", len(content), session_id))
+            result[i] = _rewritten(msg, _lean_recovery_stub(msg.get("tool_name") or "", len(content), hint_id))
         return result
 
     def _augment_summary_lean(self, summary: str, turns_to_summarize: List[Dict[str, Any]]) -> str:

@@ -9,6 +9,7 @@ adapter; ranking and vetoes are the engine's.
 """
 from __future__ import annotations
 
+import inspect
 import time
 from dataclasses import replace as dataclass_replace
 
@@ -20,11 +21,13 @@ from .hermes_compat import (
     message_budget_tokens,
     refused_summary,
     tool_calls_by_id,
+    tool_calls_by_result_index,
 )
 from .payload import content_hint, parse_payload
 from .query import _is_scaffolding, build_query, usable_query
 from .render import classify_render, make_ref
 from .supersede import build_index, superseded_by
+from .tool_pairing import call_id_table
 from .tameru.compress_context import _protected_facts, error_fingerprints
 from .tameru.decide import EVPolicy, HERMES_POLICY
 from .tameru.plan import CacheState, Candidate, PlanInput, PlanItem, plan as engine_plan
@@ -81,6 +84,22 @@ def _spill_note(content: str) -> str:
     return note(content)
 
 
+def _shadow_calls(engine, result: list) -> dict:
+    """The pass's pairing map in the host's own shape: index-keyed ``calls`` on current main."""
+    return tool_calls_by_result_index(result) or tool_calls_by_id(result)
+
+
+def _dedupe(engine, result: list, calls: dict) -> int:
+    """``_dedupe_tool_results`` takes ``calls`` only on current main; older hosts take ``result`` alone."""
+    fn = engine._dedupe_tool_results
+    try:
+        if len(inspect.signature(fn).parameters) > 1:
+            return fn(result, calls)
+    except (TypeError, ValueError):
+        pass
+    return fn(result)
+
+
 def _digest(text: str) -> str:
     from .engine import _digest as d          # late: same reason
     return d(text)
@@ -117,7 +136,7 @@ def plan_rows(engine, result, call_id_to_tool, min_prune_chars, rest, kw, scope)
         demote_end = max(boundary, tail_end)
         scope.deep_tail_end = demote_end
     parent = super(type(engine), engine)._demote_tool_result_at
-    supersede = build_index(view, call_id_to_tool) if settings.supersession else None
+    supersede = build_index(view, call_id_table(result, call_id_to_tool)) if settings.supersession else None
     fact_cache: dict[int, frozenset] = {}
 
     def facts_of(i: int) -> frozenset:
@@ -150,7 +169,7 @@ def plan_rows(engine, result, call_id_to_tool, min_prune_chars, rest, kw, scope)
             items.append(keep)
             continue
         shadow = [dict(msg)]
-        shadow_table = engine._call_table_for(call_id_to_tool, msg, tool, raw_args)
+        shadow_table = engine._call_table_for(call_id_to_tool, msg, tool, raw_args, row_index=0)
         if not parent(shadow, 0, shadow_table, min_prune_chars, *rest, **kw):
             items.append(keep)
             continue
@@ -381,7 +400,7 @@ def warm_prune(engine, parent, messages, current_tokens, *args, **kwargs):
         # The shadow mirrors the real pass's inputs exactly: boundary (count tail, spared pending
         # round), deduped working copy, protected skills and the pass-2 demote-call arguments.
         result = [m.copy() for m in messages]
-        call_id_to_tool = tool_calls_by_id(result)
+        calls = _shadow_calls(engine, result)
         boundary = engine._prune_boundary(result, getattr(engine, "protect_last_n", 0), None)
         try:
             spared = engine._spared_pending_tool_round(result)
@@ -390,10 +409,10 @@ def warm_prune(engine, parent, messages, current_tokens, *args, **kwargs):
         if spared:
             boundary = min(boundary, spared.start)
             scope.boundary = boundary
-        engine._dedupe_tool_results(result)
+        _dedupe(engine, result, calls)
         protected = collect_protected_skill_names(result, boundary)
         min_prune = engine._raw_native("proactive_prune_min_result_chars", 8000)
-        plan_rows(engine, result, call_id_to_tool, min_prune, (protected,), {}, scope)
+        plan_rows(engine, result, calls, min_prune, (protected,), {}, scope)
         if scope.plan_input is None:
             engine._telemetry.count("plan_warm", acted=False, gate="error")
             return messages, 0
@@ -466,7 +485,7 @@ def replace_compaction(engine, prune_parent, messages, current_tokens, *args, **
         # The shadow mirrors the native proactive pass: same boundary, spared round, dedupe and
         # skill protection; ``plan_rows`` builds the trigger-event input over the demote set.
         result = [m.copy() for m in messages]
-        call_id_to_tool = tool_calls_by_id(result)
+        calls = _shadow_calls(engine, result)
         boundary = engine._prune_boundary(result, getattr(engine, "protect_last_n", 0), None)
         try:
             spared = engine._spared_pending_tool_round(result)
@@ -475,10 +494,10 @@ def replace_compaction(engine, prune_parent, messages, current_tokens, *args, **
         if spared:
             boundary = min(boundary, spared.start)
             scope.boundary = boundary
-        engine._dedupe_tool_results(result)
+        _dedupe(engine, result, calls)
         protected = collect_protected_skill_names(result, boundary)
         min_prune = engine._raw_native("proactive_prune_min_result_chars", 8000)
-        plan_rows(engine, result, call_id_to_tool, min_prune, (protected,), {}, scope)
+        plan_rows(engine, result, calls, min_prune, (protected,), {}, scope)
         if scope.plan_input is None:
             engine._telemetry.count("plan_replace", acted=False, gate="error")
             return None

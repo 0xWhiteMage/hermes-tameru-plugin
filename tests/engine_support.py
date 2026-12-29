@@ -17,10 +17,16 @@ from fixtures import hermes_payloads as hp
 from hermes_tameru_plugin import engine as engine_module
 from hermes_tameru_plugin.config import TameruSettings
 from hermes_tameru_plugin.engine import TameruContextEngine
-from hermes_tameru_plugin.hermes_compat import tool_calls_by_id
+from hermes_tameru_plugin.hermes_compat import tool_calls_by_id, tool_calls_by_result_index
 
 MIN_PRUNE_CHARS = 200
 PROTECT_LAST_N = 4
+
+
+def seam_calls(result: list[dict]) -> dict:
+    """The pairing map in the shape the host's prune seam expects: index-keyed ``calls`` on
+    current main, ``call_id_to_tool`` on older Hermes."""
+    return tool_calls_by_result_index(result) or tool_calls_by_id(result)
 
 
 def make_engine(settings: TameruSettings | None = None, **kwargs: Any) -> TameruContextEngine:
@@ -182,7 +188,7 @@ def demote(
     result = [dict(m) for m in messages]
     with in_scope(engine, messages, **(scope or {})) as pass_scope:
         changed = engine._demote_tool_result_at(
-            result, idx, tool_calls_by_id(result), MIN_PRUNE_CHARS, *rest,
+            result, idx, seam_calls(result), MIN_PRUNE_CHARS, *rest,
         )
     if changed:
         engine._activity.confirm(pass_scope.changes.values(), result)

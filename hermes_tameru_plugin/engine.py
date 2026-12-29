@@ -78,6 +78,7 @@ from .hermes_compat import (
     refused_summary,
     persistence_session_reader,
     session_db_usable,
+    shortened_result,
     summarize_tool_result,
     tool_calls_by_id,
 )
@@ -120,7 +121,7 @@ from .render import (
     for_summary,
 )
 from .supersede import SupersessionIndex, build_index, superseded_by
-from .tool_pairing import lookup_call, pair_tool_results
+from .tool_pairing import call_id_table, lookup_call, pair_tool_results
 from .tameru.content_cache import content_key
 from .tameru.compress_context import (
     InliningGapMarker,
@@ -176,6 +177,21 @@ _VERSION_RE = re.compile(r"^version:\s*(\S+)", re.MULTILINE)
 
 def _base() -> type:
     return _Base if _Base is not None else object
+
+
+_CALLS_BY_INDEX: bool | None = None
+
+
+def _calls_by_index() -> bool:
+    """True when the host's prune seam takes an index-keyed ``calls`` map (current upstream main)."""
+    global _CALLS_BY_INDEX
+    if _CALLS_BY_INDEX is None:
+        try:
+            params = list(inspect.signature(_base()._demote_tool_result_at).parameters)
+            _CALLS_BY_INDEX = len(params) > 2 and params[2] == "calls"
+        except Exception:
+            _CALLS_BY_INDEX = False
+    return _CALLS_BY_INDEX
 
 
 class _ScreenedDecline:
@@ -1631,7 +1647,7 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
             self._telemetry.count("error", where="demote_unread")
             return False
         if excerpt_fits:
-            row_table = self._call_table_for(call_id_to_tool, msg, tool_name, tool_args)
+            row_table = self._call_table_for(call_id_to_tool, msg, tool_name, tool_args, row_index=idx)
             return parent(result, idx, row_table, min_prune_chars, *seam_rest, **kw)
         if self._settings.enabled and self._seams.demote:
             return self._demote_tool_result_at(result, idx, call_id_to_tool, min_prune_chars, *seam_rest, **kw)
@@ -1698,25 +1714,32 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
         return plan_pass.apply_plan_row(self, result, idx, entry, scope, settings)
 
     @staticmethod
-    def _call_table_for(call_id_to_tool: dict, msg: dict, tool: str, raw_args: Any) -> dict:
-        """``call_id_to_tool`` corrected for one result row when its id was reused."""
+    def _call_table_for(call_id_to_tool: dict, msg: dict, tool: str, raw_args: Any, *, row_index: int) -> dict:
+        """``call_id_to_tool`` corrected for one result row when its pairing was ambiguous.
+
+        Current upstream hands the seam an index-keyed ``calls`` map it reads as ``calls[row_index]``;
+        older Hermes keys the same map by ``tool_call_id``.
+        """
+        paired = (tool, raw_args)
+        if _calls_by_index():
+            return {row_index: paired}
         call_id = msg.get("tool_call_id")
         if not isinstance(call_id, str) or not call_id:
             return call_id_to_tool
-        paired = (tool, raw_args)
         if lookup_call(call_id_to_tool, call_id) == paired:
             return call_id_to_tool
         return {**call_id_to_tool, call_id: paired}
 
     def _paired_call(self, result: list[dict], idx: int, call_id_to_tool: dict) -> tuple[str, Any]:
         """The invocation that produced ``result[idx]``, even when a provider reused its id."""
+        table = call_id_table(result, call_id_to_tool)
         scope = _SCOPE.get()
         if scope is not None:
             if scope.paired_calls is None:
-                scope.paired_calls = pair_tool_results(result, call_id_to_tool)
-            return scope.paired_calls.get(idx, lookup_call(call_id_to_tool, result[idx].get("tool_call_id")))
-        return pair_tool_results(result, call_id_to_tool).get(
-            idx, lookup_call(call_id_to_tool, result[idx].get("tool_call_id")),
+                scope.paired_calls = pair_tool_results(result, table)
+            return scope.paired_calls.get(idx, lookup_call(table, result[idx].get("tool_call_id")))
+        return pair_tool_results(result, table).get(
+            idx, lookup_call(table, result[idx].get("tool_call_id")),
         )
 
 
@@ -1759,7 +1782,7 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
                 return self._apply_plan_row(result, idx, entry, scope, settings)
 
         shadow = [dict(msg)]
-        shadow_table = self._call_table_for(call_id_to_tool, msg, tool, raw_args)
+        shadow_table = self._call_table_for(call_id_to_tool, msg, tool, raw_args, row_index=0)
         if not parent(shadow, 0, shadow_table, min_prune_chars, *rest, **kw):
             return False
         line = shadow[0].get("content")
@@ -1800,7 +1823,7 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
         view = _view(scope, result)
         if settings.supersession:
             if scope.supersede is None:
-                scope.supersede = build_index(view, call_id_to_tool)
+                scope.supersede = build_index(view, call_id_table(result, call_id_to_tool))
             hit = superseded_by(scope.supersede, idx)
             if hit is not None:
                 note = f"superseded by msg {hit[0]} ({hit[1]})"
@@ -2168,7 +2191,7 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
         """Keep the original's text in the store and put the rendered row in the pass's list."""
         before = result[idx]
         self._working_store().put(ref, pl.inner, tool=tool, meta=pl.meta)
-        row = {**result[idx], "content": rendered}
+        row = shortened_result(before, rendered, tool)
         drop_stale_api_content(row)
         result[idx] = row
         self._note_activity(before, row, tool, pl.inner)
@@ -2218,7 +2241,7 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
             if inside >= 0:   # a pointer kept inside the brackets moves to the row's end
                 new = new[:inside] + new[inside + len(archive):]
             new += archive
-        row = {**msg, "content": new}
+        row = shortened_result(msg, new, tool)
         drop_stale_api_content(row)
         result[idx] = row
         self._note_activity(msg, row, tool, original)
@@ -2292,7 +2315,7 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
                     original = pl.inner
                 if new is None:
                     continue
-                row = {**before, "content": new}
+                row = shortened_result(before, new, tool)
                 drop_stale_api_content(row)
                 self._note_activity(before, row, tool, original)
                 out[i] = row
