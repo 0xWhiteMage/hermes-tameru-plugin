@@ -75,7 +75,10 @@ def set_controls(engine, updates, *, session_id, lifecycle_id, reset=False):
             raise PolicyError('Preferences could not be confirmed. Refresh before retrying.') from None
         if not _current(engine, owner):
             raise PolicyError('The active session changed. Open context details again.')
+        if candidate.mode != state.controls.mode:
+            engine._plan_last_body = None        # growth under another mode is not one plan step
         state.controls = candidate
+        engine._scale_prune_trigger()
         if reset or 'preference' in updates:     # the planner reads the tuner's bias, so a chosen preference sets it (with self-tuning on or off)
             state.tuner.set_bias(PREFERENCE_BIAS.get(candidate.preference, 0.0))
         state.has_override = not reset

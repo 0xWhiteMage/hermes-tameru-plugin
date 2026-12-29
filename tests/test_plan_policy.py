@@ -109,6 +109,80 @@ def test_warm_prune_call_without_trigger_does_not_plan():
     assert scope is None or scope.plan_input is None
 
 
+# ---- switching mode at runtime (``/tameru policy mode=...``) -------------------------------------
+
+
+def _switch_mode(engine, mode: str) -> None:
+    from hermes_tameru_plugin.policy_commands import policy_command
+
+    policy_command(engine, [f"mode={mode}"], session_id=engine._session_id,
+                   lifecycle_id=engine._activity.lifecycle_id, json_mode=False)
+
+
+@pytest.mark.parametrize(("configured", "selected"), [
+    ("adaptive", "plan"), ("legacy", "plan"), ("plan", "adaptive"), ("plan", "legacy"),
+])
+def test_runtime_mode_routes_prunes_and_compactions(monkeypatch, configured, selected):
+    from engine_support import fake_summary_llm
+    from hermes_tameru_plugin.hermes_compat import message_budget_tokens
+
+    fake_summary_llm(monkeypatch)
+    engine = make_engine(TameruSettings(small_window_threshold_tokens=0, policy_mode=configured))
+    engine.bind_session_state(None, "s1")
+    _switch_mode(engine, selected)
+    chat = Chat()
+    for i in range(4):
+        chat.tool("terminal", {"command": f"tail -n {100 + i} app.log"}, server_log(seed=i))
+    messages = chat.finish()
+    body = message_budget_tokens(messages)
+    _growth(engine, step=200, end=body)
+    engine.threshold_tokens = body + 600
+
+    engine.prune_tool_results_only(messages, current_tokens=body)
+    engine.compress(messages, 200_000, force=True)
+
+    events = engine._telemetry.snapshot()["events"]
+    planned = selected == "plan"
+    assert ("plan_warm" in events) is planned, "the per-request prune follows the selected mode"
+    assert ("plan" in events) is planned, "the compaction follows the selected mode"
+
+
+def _scaled_engine(mode: str, state) -> TameruContextEngine:
+    engine = TameruContextEngine(
+        settings=TameruSettings(policy_mode=mode), quiet_mode=True, config_context_length=200_000)
+    engine.update_model("test-model", 200_000)
+    engine.attach_chat_state(state)
+    engine.bind_session_state(None, "s1")
+    return engine
+
+
+@pytest.mark.parametrize(("configured", "selected"), [("adaptive", "plan"), ("plan", "adaptive")])
+def test_runtime_mode_sets_the_prune_trigger_and_survives_a_restart(hermes_home, configured, selected):
+    from engine_support import FakeState
+
+    state = FakeState()
+    engine = _scaled_engine(configured, state)
+    assert (engine.proactive_prune_tokens == 0) is (configured == "plan")
+    _switch_mode(engine, selected)
+    assert (engine.proactive_prune_tokens == 0) is (selected == "plan")
+    resumed = _scaled_engine(configured, state)
+    assert resumed.proactive_prune_tokens == engine.proactive_prune_tokens
+    resumed.bind_session_state(None, "s2")
+    assert (resumed.proactive_prune_tokens == 0) is (configured == "plan")
+
+
+def test_growth_under_another_mode_is_not_a_plan_step():
+    from hermes_tameru_plugin import plan_pass
+
+    engine = plan_engine()
+    engine.bind_session_state(None, "s1")
+    _growth(engine, step=200, end=10_000)
+    _switch_mode(engine, "adaptive")
+    _switch_mode(engine, "plan")
+    plan_pass.observe_body(engine, 40_000)
+    assert plan_pass.mean_step_tokens(engine) == 200
+
+
 # ---- the forecast exception (warm-step acts) -----------------------------------------------------
 
 
