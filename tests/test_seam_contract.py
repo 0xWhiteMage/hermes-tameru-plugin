@@ -175,6 +175,9 @@ def _verbatim_copy_name(name: str, real_mods) -> str:
         return "_skill_view_call_sites" if "_skill_view_calls" in real else "_skill_view_call_sites_pinned"
     if name == "_strip_images_from_tool_msg":
         return "_strip_images_from_tool_msg" if "_rebuilt_row_parts" in real else "_strip_images_from_tool_msg_pinned"
+    if name == "_tail_soft_ceiling":
+        # Phase 2 reads the window through ``_known_context_length``; older Hermes probes ``context_length``.
+        return "_tail_soft_ceiling" if "_known_context_length" in real else "_tail_soft_ceiling_pinned"
     return name
 
 
