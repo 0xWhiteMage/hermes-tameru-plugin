@@ -228,7 +228,7 @@ def _backslash_escaped(command: str, index: int) -> bool:
 
 
 def _segments(command: str) -> list[str]:
-    """Shell-simple-command text split at unquoted ``;``, newline, ``|`` and ``&&``.
+    """Shell-simple-command text split at unquoted ``;``, newline, ``|``, ``|&``, ``||`` and ``&&``.
 
     This is not a shell parser; it only keeps quoted text from being mistaken for syntax. Unknown
     or malformed text stays in the segment and falls back to whitespace splitting below.
@@ -303,7 +303,7 @@ def _segments(command: str) -> list[str]:
             if text:
                 parts.append(text)
             buf.clear()
-            if ch == "&":
+            if ch == "&" or (ch == "|" and command[index + 1:index + 2] in ("|", "&")):
                 index += 1
             if ch == "\n" and heredocs and skipping is None:
                 skipping = heredocs.pop(0)
