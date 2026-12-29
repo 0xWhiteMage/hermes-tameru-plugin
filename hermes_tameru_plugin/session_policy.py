@@ -82,6 +82,9 @@ def set_controls(engine, updates, *, session_id, lifecycle_id, reset=False):
             engine._scale_prune_trigger()
         if reset or 'preference' in updates:     # the planner reads the tuner's bias, so a chosen preference sets it (with self-tuning on or off)
             state.tuner.set_bias(PREFERENCE_BIAS.get(candidate.preference, 0.0))
+            if durable:
+                from .session_tuner import save
+                save(engine)
         state.has_override = not reset
         state.controls_source = ('default' if reset else 'session') if durable else 'memory'
         state.controls_issue = None
@@ -110,7 +113,10 @@ def bind_controls(engine, *, rotation=False):
         parsed = _decode(record) if record is not None else None
         if not _current(engine, owner):
             return
+        previous = state.controls
         state.controls = parsed or state.defaults
+        if parsed is not None or state.controls.preference != previous.preference:
+            state.tuner.set_bias(PREFERENCE_BIAS.get(state.controls.preference, 0.0))
         state.has_override = parsed is not None
         state.controls_source = 'session' if parsed is not None else 'default'
         state.controls_issue = ('Saved preferences were invalid; using defaults.'
