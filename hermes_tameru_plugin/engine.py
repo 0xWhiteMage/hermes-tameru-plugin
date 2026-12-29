@@ -1145,7 +1145,7 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
                 return {"error": "The preview starts beyond the original output.", "ref": ref}
             end = min(len(text), offset + max_chars)
             external = bool((change and change.external) or has_untrusted_wrapper(text)
-                            or (entry and is_untrusted_tool(entry.tool))
+                            or (entry and (entry.external or is_untrusted_tool(entry.tool)))
                             or (source == "archive" and change is None))
             page = text[offset:end]
             result = {"ref": ref, "content": page, "offset": offset, "end_offset": end,
