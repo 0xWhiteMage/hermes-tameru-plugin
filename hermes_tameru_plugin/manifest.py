@@ -95,6 +95,12 @@ class ManifestState:
         """A Hermes summary may have dropped earlier notes, so the next turn may send the current one again."""
         self.last = ""
 
+    def __copy__(self) -> ManifestState:
+        return ManifestState()
+
+    def __deepcopy__(self, memo: dict) -> ManifestState:
+        return ManifestState()
+
 
 def build_note(state: ManifestState, shortened: int, files: list[str]) -> str | None:
     """The note for this turn, or None when there is nothing new (or nothing left to say) to send."""
