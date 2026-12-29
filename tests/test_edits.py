@@ -192,6 +192,36 @@ def test_a_keep_is_refused_with_its_own_wording_when_the_limit_is_reached():
         engine.edit_change("keep", ref)
 
 
+@pytest.mark.parametrize("prior_state", ["failed", "expired"])
+@pytest.mark.parametrize("verb,expected", [("restore", "Too big"), ("keep", "Keep limit reached")])
+def test_rerequesting_a_failed_or_expired_edit_still_enforces_the_held_budget(prior_state, verb, expected):
+    engine, out, idx, ref, original = _shortened()
+    engine.threshold_tokens = 200_000
+    engine.edit_change("restore", ref)
+    if prior_state == "failed":
+        _turn(engine)
+        engine._edits.fail(ref, "Not sent")
+    else:
+        for _ in range(RESTORE_TURNS + 1):
+            _turn(engine)
+    assert engine.activity_snapshot()["edits"][ref]["state"] == prior_state
+    engine.threshold_tokens = 10
+    with pytest.raises(PolicyError, match=expected):
+        engine.edit_change(verb, ref)
+    assert engine.activity_snapshot()["edits"][ref]["state"] == prior_state
+
+
+def test_upgrading_a_live_restore_to_keep_does_not_double_count_its_own_delta():
+    engine, out, idx, ref, original = _shortened()
+    engine.threshold_tokens = 200_000
+    delta = engine.edit_change("restore", ref)["delta_chars"]
+    # Budget fits one copy of delta, not two: upgrading the live entry must still succeed.
+    exact_threshold = (delta // 4 + 1) * 100 // 15 + 10
+    assert delta <= held_budget_chars(exact_threshold) < delta * 2
+    engine.threshold_tokens = exact_threshold
+    assert engine.edit_change("keep", ref)["message"].startswith("Kept.")
+
+
 # ---- restores let go, keeps stay ---------------------------------------------------------------------------
 def test_a_restore_lasts_a_few_replies_and_then_lets_go():
     engine, out, idx, ref, original = _shortened()
@@ -409,6 +439,26 @@ def test_the_overlay_applies_again_when_there_is_room(monkeypatch):
     _turn(engine)
     engine.threshold_tokens = engine_module.message_budget_tokens(out) * 20
     assert engine._edits_overlay(out)[idx]["content"] == original
+
+
+@pytest.mark.parametrize("prior_state", ["failed", "expired"])
+def test_rerequesting_a_failed_or_expired_edit_still_enforces_the_crowding_guard(monkeypatch, prior_state):
+    engine, out, idx, ref, original = _shortened()
+    monkeypatch.setattr(edits_module, "held_budget_chars", lambda _threshold: 10**9)
+    engine.threshold_tokens = 100_000
+    engine.last_real_prompt_tokens = 20_000
+    engine.edit_change("restore", ref)
+    if prior_state == "failed":
+        _turn(engine)
+        engine._edits.fail(ref, "Not sent")
+    else:
+        for _ in range(RESTORE_TURNS + 1):
+            _turn(engine)
+    assert engine.activity_snapshot()["edits"][ref]["state"] == prior_state
+    engine.last_real_prompt_tokens = 99_900
+    with pytest.raises(PolicyError, match="Memory nearly full"):
+        engine.edit_change("restore", ref)
+    assert engine.activity_snapshot()["edits"][ref]["state"] == prior_state
 
 
 # ---- the provider's answer decides: accepted, retried, failed, never answered -------------------------------
