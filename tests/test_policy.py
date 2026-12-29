@@ -81,6 +81,32 @@ def test_stages_preserve_more_early_and_keep_fixed_retention_constant():
     assert POLICY_MODES == ("adaptive", "legacy", "plan")    # "plan" is the opt-in engine-planning mode (1.11)
 
 
+def test_strong_stage_waits_for_strong_floor():
+    # With a known usable input limit (96_000), strong_floor is 0.85 (81_600 tokens).
+    for tokens in (65_000, 81_599):
+        assert [p.stage for p in plans(Controls(), planning_input(current_tokens=tokens))] == ["standard"]
+    assert [p.stage for p in plans(Controls(), planning_input(current_tokens=81_600))] == ["standard", "strong"]
+    # Projected growth crossing 0.85 permits strong even when current pressure is below 0.85.
+    growing = planning_input(current_tokens=75_000, recent_growth_tokens=7_000)
+    assert [p.stage for p in plans(Controls(), growing)] == ["standard", "strong"]
+
+    # Without a known usable input limit, pressure is against host_threshold_tokens (72_000) and strong_floor is 1.00.
+    unknown_budget = RequestBudget(128_000)
+    for tokens in (60_000, 71_999):
+        current = planning_input(budget=unknown_budget, current_tokens=tokens)
+        assert [p.stage for p in plans(Controls(), current)] == ["standard"]
+    at_floor = planning_input(budget=unknown_budget, current_tokens=72_000)
+    assert [p.stage for p in plans(Controls(), at_floor)] == ["standard", "strong"]
+
+    # Unknown projected pressure stays on standard; full and force still bypass strong_floor.
+    no_ref = planning_input(budget=unknown_budget, host_threshold_tokens=0, current_tokens=60_000)
+    assert [p.stage for p in plans(Controls(), no_ref)] == ["standard"]
+    assert [p.stage for p in plans(Controls(), planning_input(current_tokens=65_000, full=True))] == [
+        "standard", "strong",
+    ]
+    assert [p.stage for p in plans(Controls(), planning_input(current_tokens=65_000, force=True))] == ["strong"]
+
+
 def test_preferences_keep_their_detail_tradeoff_even_under_pressure():
     current = planning_input(current_tokens=93_000)
     save = plans(Controls(preference="save_space"), current)[-1]
