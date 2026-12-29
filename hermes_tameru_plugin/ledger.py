@@ -807,16 +807,41 @@ def _original_text(content: str, store: OriginalStore | None, *, rendered: bool 
     return kept if kept is not None else content
 
 
-def _is_relay_command(command: Any) -> bool:
-    """True when ``command`` (its first pipeline segment) only prints content fetched from the web or read from a file."""
-    if not isinstance(command, str):
-        return False
-    segment = re.split(r"[|;&]", command.strip(), maxsplit=1)[0]
-    for word in segment.split():
-        if _ENV_ASSIGNMENT_RE.match(word) or word.lower() in _COMMAND_PREFIXES or word.startswith("-"):
-            continue
-        return word.replace("\\", "/").rsplit("/", 1)[-1].lower().removesuffix(".exe") in _RELAY_COMMANDS
+def _has_relay_executable(text: str) -> bool:
+    tokens = _shell_tokens(text)
+    for pos in _command_indexes(tokens):
+        if _exe_name(tokens[pos]) in _RELAY_COMMANDS:
+            return True
     return False
+
+
+def _is_relay_command(command: Any) -> bool:
+    """True when any command segment (including chained commands or substitutions) relays external/file content."""
+    if not isinstance(command, str) or not command.strip():
+        return False
+    if _has_relay_executable(command):
+        return True
+    for inner in re.findall(r"`([^`]+)`", command):
+        if _has_relay_executable(inner):
+            return True
+    return False
+
+
+def is_error_scannable_tool(
+    tool: str,
+    raw_args: Any,
+    *,
+    skip_tools: Collection[str] = (),
+    external: bool = False,
+) -> bool:
+    """True when ``tool``'s output may be scanned for ``Errors:`` lines in the Artifact Trail."""
+    return (
+        tool in _EXEC_TOOLS
+        and tool not in skip_tools
+        and not is_untrusted_tool(tool)
+        and not (tool == "terminal" and _is_relay_command(_args(raw_args).get("command")))
+        and not external
+    )
 
 
 def _error_line(line: str) -> str:
@@ -1091,9 +1116,10 @@ def build_ledger(
             tool, raw_args = paired_calls.get(row_index, ("", None))
             content = text_of(msg.get("content"))
             rendered = is_rendered is not None and is_rendered(msg)
-            if (tool in _EXEC_TOOLS and tool not in skip_tools and not is_untrusted_tool(tool)
-                    and not (tool == "terminal" and _is_relay_command(_args(raw_args).get("command")))
-                    and not (is_external is not None and is_external(msg))
+            if (is_error_scannable_tool(
+                    tool, raw_args, skip_tools=skip_tools,
+                    external=bool(is_external is not None and is_external(msg)),
+                )
                     and len(content) >= _ERROR_SCAN_MIN_CHARS):
                 scan(_original_text(content, store, rendered=rendered))
             if tool != "terminal" and tool not in _FILE_OPS:

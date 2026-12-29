@@ -47,21 +47,26 @@ _UNTRUSTED_WRAP_HEAD_RE = re.compile(
 _UNTRUSTED_WRAP_MAX_DEPTH = 3
 
 
-def is_persisted_block(content: Any) -> bool:
-    """True for Hermes' ``<persisted-output>`` replacement of an oversized result (it starts with the tag,
-    possibly inside Hermes' untrusted-data wrapper).
-
-    A result that merely quotes the tag (a commit message, a doc, this plugin's own source) is not one.
-    """
+def persisted_block_body(content: Any) -> str | None:
+    """Return ``content`` starting at ``<persisted-output>`` when it is a persisted block, else ``None``."""
     if not isinstance(content, str):
-        return False
+        return None
     head = content.lstrip()
     for _ in range(_UNTRUSTED_WRAP_MAX_DEPTH):
         wrapped = _UNTRUSTED_WRAP_HEAD_RE.match(head)
         if not wrapped:
             break
         head = head[wrapped.end():]
-    return head.startswith(PERSISTED_OUTPUT_TAG)
+    return head if head.startswith(PERSISTED_OUTPUT_TAG) else None
+
+
+def is_persisted_block(content: Any) -> bool:
+    """True for Hermes' ``<persisted-output>`` replacement of an oversized result (it starts with the tag,
+    possibly inside Hermes' untrusted-data wrapper).
+
+    A result that merely quotes the tag (a commit message, a doc, this plugin's own source) is not one.
+    """
+    return persisted_block_body(content) is not None
 
 # ---- Hermes' untrusted-data wrapper ------------------------------------------------------------
 # ``agent.tool_dispatch_helpers._maybe_wrap_untrusted``: the result of a high-risk tool (web, browser, MCP) is put

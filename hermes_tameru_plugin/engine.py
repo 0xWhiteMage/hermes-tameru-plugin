@@ -74,6 +74,7 @@ from .hermes_compat import (
     marker_artifact_re,
     message_budget_tokens,
     native_compaction_active,
+    persisted_block_body,
     probe_seams,
     refused_summary,
     persistence_session_reader,
@@ -81,7 +82,7 @@ from .hermes_compat import (
     summarize_tool_result,
     tool_calls_by_id,
 )
-from .ledger import build_ledger, merge_into_summary
+from .ledger import build_ledger, is_error_scannable_tool, merge_into_summary
 from .payload import HermesPayload, content_hint, meta_line, parse_payload
 from .query import build_query, usable_query
 from .edits import UNCONFIRMED, EditState
@@ -170,7 +171,9 @@ _MEMO_MAX_TEXT = 50_000       # a bigger extract is recomputed rather than held
 _MEMO_MAX_CHARS = 4_000_000   # ...and the memo as a whole holds at most this many chars of extracts
 _SCREENED_WITHHELD = "[§] (flagged block withheld)"
 _LINE_BREAK_RE = re.compile(r"\r\n|\r|\n")
-_SPILL_PATH_RE = re.compile(r"^Full output saved to: (\S[^\n]*)$", re.MULTILINE)   # Hermes' <persisted-output> block
+_SPILL_PATH_RE = re.compile(r"^Full output saved to: (\S+)$", re.MULTILINE)   # Hermes' <persisted-output> block
+_SAFE_SPILL_PATH_RE = re.compile(r"^(?:/|~/|[A-Za-z]:\\)[A-Za-z0-9._/\\:-]{1,259}$")
+_SPILL_HEADER_MAX_CHARS = 400
 _VERSION_RE = re.compile(r"^version:\s*(\S+)", re.MULTILINE)
 
 
@@ -391,8 +394,34 @@ def _json_args(raw: Any) -> dict:
 
 def _spill_note(content: str) -> str:
     """``spilled to <path>`` for a Hermes ``<persisted-output>`` block: the pointer is all that is worth keeping."""
-    found = _SPILL_PATH_RE.search(content) if is_persisted_block(content) else None
-    return f"spilled to {found.group(1).strip()}" if found else ""
+    body = persisted_block_body(content)
+    if body is None:
+        return ""
+    head = body[:_SPILL_HEADER_MAX_CHARS]
+    preview_at = head.find("\nPreview")
+    if preview_at >= 0:
+        head = head[:preview_at]
+    found = _SPILL_PATH_RE.search(head)
+    if not found:
+        return ""
+    path = found.group(1)
+    if (
+        not _SAFE_SPILL_PATH_RE.fullmatch(path)
+        or "://" in path
+        or ".." in re.split(r"[/\\]", path)
+    ):
+        return ""
+    return f"spilled to {path}"
+
+
+def _is_eligible_legacy(content: str, tool: str, max_chars: int) -> bool:
+    """True only for bounded, non-untrusted legacy (1.3.0) rows; untrusted or oversized rows cannot bypass compaction."""
+    return (
+        classify_render(content) == "legacy"
+        and not is_untrusted_tool(tool)
+        and not has_untrusted_wrapper(content)
+        and len(content) <= max_chars
+    )
 
 
 _ARCHIVE_POINTER_LINE_RE = re.compile(r" — full result: [^\n]*cache/pruned/[A-Za-z0-9_.-]+")
@@ -1733,7 +1762,7 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
             return False
 
         kind = ("v1" if self._known_render(msg) is not None
-                else ("legacy" if classify_render(content) == "legacy" else None))
+                else ("legacy" if _is_eligible_legacy(content, tool, settings.max_extract_chars) else None))
         if kind:
             # Committed bytes never change, except in the pressure pass or for an aged-out row.
             if not (scope.pressure or idx in scope.age_demote):
@@ -2161,7 +2190,13 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
         self._note_activity(before, row, tool, pl.inner)
         scope.renders += 1
         if rung in _BODYLESS:
-            scope.gone.append(ref)
+            paired = scope.paired_calls if scope.paired_calls is not None else pair_tool_results(result)
+            _, raw_args = paired.get(idx, (tool, None))
+            if is_error_scannable_tool(
+                tool, raw_args, skip_tools=self._exempt,
+                external=is_untrusted_tool(tool) or has_untrusted_wrapper(content),
+            ):
+                scope.gone.append(ref)
         self._telemetry.count("render", rung=rung, tool=tool)
         self._telemetry.add_chars(len(content), len(rendered))
         self._telemetry.emit({
@@ -2195,7 +2230,12 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
             if new is None:
                 new = retarget_rung(content, "header", max_len=HEADER_MAX_LEN - len(archive))
                 if scope is not None and header is not None:
-                    scope.gone.append(header["ref"])
+                    change = self._known_render(msg)
+                    if is_error_scannable_tool(
+                        tool, raw_args, skip_tools=self._exempt,
+                        external=bool((change and change.external) or is_untrusted_tool(tool) or has_untrusted_wrapper(content)),
+                    ):
+                        scope.gone.append(header["ref"])
         else:
             return False   # already header-only
         if new is None or new == content:
@@ -2293,7 +2333,7 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
         return (
             tool in self._exempt or refused_summary(tool, _json_args(raw_args), content) is not None
             or is_persisted_block(content) or SKILL_PRUNED_MARKER_PREFIX in content
-            or classify_render(content) == "legacy"
+            or _is_eligible_legacy(content, tool, self._settings.max_extract_chars)
         )
 
     # ---- summary ledger -----------------------------------------------------------------------
@@ -2356,13 +2396,18 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
         if scope is None:
             return []
         refs = list(scope.gone)
-        for msg in scope.messages or ():
+        messages = scope.messages or ()
+        paired = pair_tool_results(messages) if messages else {}
+        for idx, msg in enumerate(messages):
             content = msg.get("content") if isinstance(msg, dict) and msg.get("role") == "tool" else None
-            header = (parse_header(content)
-                      if isinstance(content, str) and "\n" not in content and self._known_render(msg) is not None
-                      else None)
+            change = self._known_render(msg) if isinstance(content, str) and "\n" not in content else None
+            header = parse_header(content) if change is not None else None
             if header is not None and header["rung"] in _BODYLESS:
-                refs.append(header["ref"])
+                tool, raw_args = paired.get(idx, ("", None))
+                if is_error_scannable_tool(
+                    tool, raw_args, skip_tools=self._exempt, external=bool(change.external),
+                ):
+                    refs.append(header["ref"])
         texts = (self._working_store().get(ref) for ref in dict.fromkeys(refs))
         return [text for text in texts if text]
 
