@@ -83,7 +83,7 @@ from .hermes_compat import (
     summarize_tool_result,
     tool_calls_by_id,
 )
-from .ledger import build_ledger, is_error_scannable_tool, merge_into_summary
+from .ledger import build_ledger, error_scannable, merge_into_summary
 from .payload import HermesPayload, content_hint, meta_line, parse_payload
 from .query import build_query, usable_query
 from .edits import UNCONFIRMED, EditState
@@ -2232,14 +2232,8 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
         result[idx] = row
         self._note_activity(before, row, tool, pl.inner)
         scope.renders += 1
-        if rung in _BODYLESS:
-            paired = scope.paired_calls if scope.paired_calls is not None else pair_tool_results(result)
-            _, raw_args = paired.get(idx, (tool, None))
-            if is_error_scannable_tool(
-                tool, raw_args, skip_tools=self._exempt,
-                external=is_untrusted_tool(tool) or has_untrusted_wrapper(content),
-            ):
-                scope.gone.append(ref)
+        if rung in _BODYLESS and self._bodyless_error_scannable(result, idx, tool, ref, pl.inner):
+            scope.gone.append(ref)
         self._telemetry.count("render", rung=rung, tool=tool)
         self._telemetry.add_chars(len(content), len(rendered))
         self._telemetry.emit({
@@ -2273,11 +2267,15 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
             if new is None:
                 new = retarget_rung(content, "header", max_len=HEADER_MAX_LEN - len(archive))
                 if scope is not None and header is not None:
+                    entry = self._working_store().entry(header["ref"])
                     change = self._known_render(msg)
-                    if is_error_scannable_tool(
-                        tool, raw_args, skip_tools=self._exempt,
-                        external=bool((change and change.external) or is_untrusted_tool(tool) or has_untrusted_wrapper(content)),
-                    ):
+                    external = (
+                        bool(change and change.external)
+                        or bool(entry and entry.external)
+                        or has_untrusted_wrapper(content)
+                        or bool(entry and has_untrusted_wrapper(entry.text))
+                    )
+                    if error_scannable(tool, raw_args, skip_tools=self._exempt, external=external):
                         scope.gone.append(header["ref"])
         else:
             return False   # already header-only
@@ -2428,18 +2426,31 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
             view = turns
         return super()._serialize_records_for_summary(view)
 
+    def _bodyless_error_scannable(self, result: list[dict], idx: int, tool: str, ref: str, inner: str) -> bool:
+        scope = _SCOPE.get()
+        raw_args = None
+        if scope is not None and scope.paired_calls is not None and idx in scope.paired_calls:
+            _, raw_args = scope.paired_calls[idx]
+        else:
+            _, raw_args = pair_tool_results(result).get(idx, (tool, None))
+        change = scope.changes.get(ref) if scope is not None else None
+        external = bool(change and change.external) or has_untrusted_wrapper(inner)
+        return error_scannable(tool, raw_args, skip_tools=self._exempt, external=external)
+
     def _bodyless_originals(self) -> list[str]:
         """Originals of the rows that hold no text of them any more, wherever they sit in the transcript.
 
         The summary covers only the middle of a compaction; a row cut down to its header and kept in the
         tail would otherwise take its errors with it. Rows cut in this pass are tracked as they are
-        committed, earlier ones are found by their header in the list Hermes handed in.
+        committed, earlier ones are found by their header in the list Hermes handed in. Only execution
+        tools that pass the same Artifact Trail error-scanning gates (non-exempt, non-external,
+        non-relay) are included.
         """
         scope = _SCOPE.get()
         if scope is None:
             return []
         refs = list(scope.gone)
-        messages = scope.messages or ()
+        messages = scope.messages if isinstance(scope.messages, list) else list(scope.messages or ())
         paired = pair_tool_results(messages) if messages else {}
         for idx, msg in enumerate(messages):
             content = msg.get("content") if isinstance(msg, dict) and msg.get("role") == "tool" else None
@@ -2447,12 +2458,18 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
             header = parse_header(content) if change is not None else None
             if header is not None and header["rung"] in _BODYLESS:
                 tool, raw_args = paired.get(idx, ("", None))
-                if is_error_scannable_tool(
-                    tool, raw_args, skip_tools=self._exempt, external=bool(change.external),
-                ):
+                external = bool(change and change.external) or has_untrusted_wrapper(content)
+                if error_scannable(tool, raw_args, skip_tools=self._exempt, external=external):
                     refs.append(header["ref"])
-        texts = (self._working_store().get(ref) for ref in dict.fromkeys(refs))
-        return [text for text in texts if text]
+        store = self._working_store()
+        out: list[str] = []
+        for ref in dict.fromkeys(refs):
+            entry = store.entry(ref)
+            if (entry is None or not entry.text or entry.external
+                    or not error_scannable(entry.tool, skip_tools=self._exempt, external=has_untrusted_wrapper(entry.text))):
+                continue
+            out.append(entry.text)
+        return out
 
     # ---- tools --------------------------------------------------------------------------------
     def get_tool_schemas(self) -> list[dict[str, Any]]:
