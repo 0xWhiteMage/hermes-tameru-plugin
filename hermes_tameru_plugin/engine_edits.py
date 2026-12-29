@@ -193,8 +193,9 @@ class EditsMixin:
                 raise PolicyError("Memory nearly full. Restoring would make Hermes summarise this chat.")
             if change.ref not in self._edits.entries and len(self._edits.entries) >= _EDIT_MAX:
                 raise PolicyError("Too many edits. Cancel or unkeep some first.")
+            was_keep = entry is not None and entry["kind"] == "keep"
             self._edits.request(change.ref, verb, delta)
-            if verb == "keep":
+            if verb == "keep" or (was_keep and self._edits.entries[change.ref]["kind"] != "keep"):
                 from .session_edits import save
                 save(self)
             window = max(1, getattr(self, "threshold_tokens", 0) or 1)
