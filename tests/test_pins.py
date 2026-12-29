@@ -335,6 +335,23 @@ def test_pin_unpin_and_list_over_the_command():
     assert _run(engine, "unpin 9")["ok"] is False
 
 
+def test_desktop_pin_with_apostrophe_round_trips_on_windows(monkeypatch):
+    from hermes_tameru_plugin import activity
+
+    monkeypatch.setattr(activity, "os", SimpleNamespace(name="nt"))
+    engine = _engine()
+
+    def shell_quote(value: str) -> str:
+        return "'" + str(value).replace("'", "'\\''") + "'"
+
+    text = "Don't touch prod; keep C:\\Users\\x\\state.db safe"
+    life = shell_quote(engine._activity.lifecycle_id)
+    raw = f"--json pin {shell_quote(text)} --lifecycle {life}"
+    result = json.loads(engine._activity_registry.command(raw, session_id="s1", platform="desktop", source=None))
+    assert result["ok"] is True
+    assert result["pin"]["items"] == [text]
+
+
 def test_unpin_rejects_a_non_int_argument():
     # `int(True)` is 1 and `int(1.9)` truncates: a bool or float used to unpin pin 1
     engine = _engine()
