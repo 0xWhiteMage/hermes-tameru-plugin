@@ -480,22 +480,22 @@ def test_curl_inline_user_passwords_are_redacted_without_touching_other_units():
     assert _redact("curl -u user https://x") == "curl -u user https://x"
 
 
-def test_handoff_command_exports_paths_without_putting_the_ledger_in_chat(tmp_path):
-    db = make_db(tmp_path / "state.db")
+def test_handoff_command_exports_paths_without_putting_the_ledger_in_chat(hermes_home):
+    db = make_db(hermes_home / "state.db")
     engine = _live()
     engine._session_db = SimpleNamespace(db_path=db)
-    out = _cmd(engine, f"handoff old-session --out {tmp_path / 'exports'}")
+    out = _cmd(engine, f"handoff old-session --out {hermes_home / 'exports'}")
     assert "Tameru handoff exported" in out and "handoff.md" in out and "digest.txt" in out
     assert "Fix the checkout regression" not in out and "thinking" not in out
 
-    payload = json.loads(_cmd(engine, f"--json handoff old-session --out {tmp_path / 'json-exports'}"))
+    payload = json.loads(_cmd(engine, f"--json handoff old-session --out {hermes_home / 'json-exports'}"))
     assert payload["ok"] and payload["rows"] == 5 and Path(payload["handoff_path"]).is_file()
 
 
-def test_handoff_with_explicit_database_does_not_require_a_live_chat(tmp_path):
-    db = make_db(tmp_path / "state.db")
+def test_handoff_with_explicit_database_does_not_require_a_live_chat(hermes_home):
+    db = make_db(hermes_home / "state.db")
     out = SessionRegistry().command(
-        f"handoff old-session --db {db} --out {tmp_path / 'restart-exports'}",
+        f"handoff old-session --db {db} --out {hermes_home / 'restart-exports'}",
         session_id="new-session", platform="desktop", source=None,
     )
     assert "Tameru handoff exported" in out
