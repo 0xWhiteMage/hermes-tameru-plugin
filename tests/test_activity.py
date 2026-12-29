@@ -469,7 +469,37 @@ def test_command_args_keep_windows_paths_and_quotes_literal(monkeypatch):
         "handoff", "old-session", "--db", r"C:\Users\x\state.db", "--out", r"C:\out"]
     assert _split_args(r'handoff old-session --db "C:\My Dir\state.db"') == [
         "handoff", "old-session", "--db", r"C:\My Dir\state.db"]
+    assert _split_args(r'handoff old-session --db "C:\My Dir\"') == [
+        "handoff", "old-session", "--db", "C:\\My Dir\\"]
     assert _split_args("pin say hi") == ["pin", "say", "hi"]
+
+
+def test_command_args_on_windows_preserve_desktop_shell_quoted_apostrophes(monkeypatch):
+    monkeypatch.setattr(os, "name", "nt")
+
+    def shell_quote(value: str) -> str:
+        return "'" + str(value).replace("'", "'\\''") + "'"
+
+    samples = [
+        "Don't touch prod",
+        "Don't touch prod; answer briefly",
+        "'leading",
+        "trailing'",
+        "'",
+        "a''b",
+        'It\'s "quoted" in C:\\Users\\x\\state.db',
+        r"keep a\'b and C:\path literal",
+        "",
+    ]
+    for sample in samples:
+        raw = f"--json pin {shell_quote(sample)} --lifecycle 'life-1'"
+        assert _split_args(raw) == ["--json", "pin", sample, "--lifecycle", "life-1"]
+
+    assert _split_args('pin "Don\'t touch prod"') == ["pin", "Don't touch prod"]
+    with pytest.raises(ValueError, match="closing quotation"):
+        _split_args("pin 'unclosed")
+    with pytest.raises(ValueError, match="closing quotation"):
+        _split_args('pin "unclosed')
 
 
 @contextmanager
