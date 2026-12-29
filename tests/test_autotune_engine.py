@@ -301,3 +301,60 @@ def test_saved_policy_without_tuner_record_seeds_bias_and_later_posture_still_wi
     final = _bound(db)
     assert final.get_policy_status()["controls"]["preference"] == "preserve_detail"
     assert final._policy.tuner.bias == 1.0
+
+@pytest.mark.parametrize("preference", ("save_space", "preserve_detail"))
+def test_autotune_off_honors_explicit_balanced_bias_and_reset(preference):
+    from hermes_tameru_plugin.info_commands import reset_command
+    from hermes_tameru_plugin.posture_commands import posture_command
+
+    planning = _planning(400_000)
+    expected_balanced = plans(Controls(preference="balanced"), planning)[0]
+    expected_pref = plans(Controls(preference=preference), planning)[0]
+
+    def _plan_numbers(plan):
+        return (plan.activation_tokens, plan.retention, plan.minimum_reclaim_share, plan.regrowth_tokens)
+
+    # /tameru bias balanced (and /tameru bias 0) must plan with balanced, not fall back to controls.preference
+    db = _MetaDB()
+    engine = _bound(db, autotune=False, preference=preference)
+    life = engine._activity.lifecycle_id
+    assert _plan_numbers(plans(engine._policy.controls, planning, engine._tuning())[0]) == _plan_numbers(expected_pref)
+
+    for arg in ("balanced", "0"):
+        posture_command("bias", engine, [arg], session_id="s1", lifecycle_id=life, json_mode=False)
+        assert engine._policy.tuner.bias == 0.0
+        assert astuple(engine._tuning()) == astuple(Tuner(0.0).baseline())
+        got = plans(engine._policy.controls, planning, engine._tuning())[0]
+        assert _plan_numbers(got) == _plan_numbers(expected_balanced)
+        assert _plan_numbers(got) != _plan_numbers(expected_pref)
+
+    # Persisted bias=0.0 still wins over preference!=balanced after restart
+    restarted = _bound(db, autotune=False, preference=preference)
+    assert restarted._policy.tuner.bias == 0.0
+    assert _plan_numbers(plans(restarted._policy.controls, planning, restarted._tuning())[0]) == _plan_numbers(expected_balanced)
+
+    # /tameru reset confirm must also plan with balanced, not fall back to controls.preference
+    db_reset = _MetaDB()
+    engine_reset = _bound(db_reset, autotune=False, preference=preference)
+    reset_command(engine_reset, ["confirm"], session_id="s1",
+                  lifecycle_id=engine_reset._activity.lifecycle_id, json_mode=False)
+    assert engine_reset._policy.tuner.bias == 0.0
+    assert astuple(engine_reset._tuning()) == astuple(Tuner(0.0).baseline())
+    got_reset = plans(engine_reset._policy.controls, planning, engine_reset._tuning())[0]
+    assert _plan_numbers(got_reset) == _plan_numbers(expected_balanced)
+    assert _plan_numbers(got_reset) != _plan_numbers(expected_pref)
+
+
+def test_autotune_off_saved_policy_without_tuner_record_keeps_saved_preference():
+    db = _MetaDB()
+    ChatStore(db.state).write(
+        "s1", "policy",
+        {"version": 1, "controls": {"mode": "adaptive", "preference": "save_space",
+                                    "activation": "auto", "recent": "auto"}},
+    )
+    engine = _bound(db, autotune=False, preference="balanced")
+    planning = _planning(400_000)
+    assert engine._policy.tuner.bias == -1.0
+    assert plans(engine._policy.controls, planning, engine._tuning()) == plans(
+        Controls(preference="save_space"), planning
+    )
