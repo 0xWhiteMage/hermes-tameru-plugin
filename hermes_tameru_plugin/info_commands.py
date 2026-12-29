@@ -9,6 +9,7 @@
 """
 from __future__ import annotations
 
+from .posture_commands import _split_lifecycle
 from .progress import fmt_tokens
 from .session_policy import PolicyError
 
@@ -113,25 +114,30 @@ def reset_plan(engine) -> list[str]:
 def reset_command(engine, parts, *, session_id, lifecycle_id, json_mode, **_context) -> dict:
     from .session_tuner import reset_chat
 
-    if parts[:1] == ["stats"]:
+    requested_life, args = _split_lifecycle(parts, help_text=RESET_HELP)
+    if requested_life is not None and requested_life != lifecycle_id:
+        raise PolicyError("The active session changed. Open context details again.")
+    if args[:1] == ["stats"]:
         from .stats_ledger import purge, summary
 
-        if parts[1:] == ["confirm"]:
+        if args[1:] == ["confirm"]:
+            if json_mode and requested_life is None:
+                raise PolicyError("Refresh context details before changing preferences.")
             return {"ok": True, "kind": "reset", "done": True, "cleared": ["stats ledger"],
                     "text": "Stats ledger deleted." if purge() else "There was no stats ledger to delete."}
-        if parts[1:]:
+        if args[1:]:
             raise PolicyError("Use /tameru reset stats, then /tameru reset stats confirm.")
         week = summary(90)
         return {"ok": True, "kind": "reset", "done": False, "cleared": [],
                 "text": ("The stats ledger holds daily totals only (%d cleanups, %s tokens over %d days). Run /tameru reset stats confirm to delete it."
                          % (week["cleanups"], fmt_tokens(week["tokens"]), week["active_days"])) if week else "The stats ledger is empty."}
-    if len(parts) > 1 or (parts and parts[0] not in ("confirm", "preview")):
+    if len(args) > 1 or (args and args[0] not in ("confirm", "preview")):
         raise PolicyError(RESET_HELP)
     plan = reset_plan(engine)
-    if parts[:1] == ["confirm"]:
-        if json_mode:
+    if args[:1] == ["confirm"]:
+        if json_mode and requested_life is None:
             raise PolicyError("Refresh context details before changing preferences.")
-        reset_chat(engine, session_id=session_id, lifecycle_id=lifecycle_id)
+        reset_chat(engine, session_id=session_id, lifecycle_id=requested_life or lifecycle_id)
         return {"ok": True, "kind": "reset", "done": True, "cleared": plan,
                 "text": "Tameru reset for this chat." + ("\n" + "\n".join(f"  {line}" for line in plan) if plan else " Nothing needed resetting.")
                 + "\nPins and Keeps are unchanged (/tameru unpin N, /tameru unkeep REF)."}
