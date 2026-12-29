@@ -79,10 +79,10 @@ def reveal_needed(engine: Any) -> bool:
             return True
         try:
             wanted = bool(engine._activity.rows()) or len(engine._working_store()) > 0
+            if wanted:
+                engine._tool_revealed = True
         finally:
             lock.release()
     except Exception:
         return True
-    if wanted:
-        engine._tool_revealed = True
     return wanted
