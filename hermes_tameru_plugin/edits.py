@@ -106,6 +106,14 @@ class EditState:
     def held_chars(self) -> int:
         return sum(entry["delta"] for entry in self.entries.values() if entry["state"] in _LIVE_STATES)
 
+    def pending_chars(self) -> int:
+        return sum(entry["delta"] for entry in self.entries.values() if entry["state"] == "pending")
+
+    def set_delta(self, ref: str, delta_chars: int) -> None:
+        entry = self.entries.get(ref)
+        if entry is not None:
+            entry["delta"] = max(0, int(delta_chars))
+
     def live_refs(self) -> frozenset[str]:
         """Refs whose edits may still apply; terminal failed/expired entries do not reserve activity rows."""
         return frozenset(ref for ref, entry in self.entries.items() if entry["state"] in _LIVE_STATES)
