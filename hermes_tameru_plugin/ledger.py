@@ -811,10 +811,26 @@ def _original_text(content: str, store: OriginalStore | None, *, rendered: bool 
 _POSIX_SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ash", "ksh", "mksh", "fish"})
 _POWERSHELL_SHELLS = frozenset({"powershell", "pwsh"})
 _POSIX_CMD_FLAG_RE = re.compile(r"^-[A-Za-z]*c[A-Za-z]*$")
-_POWERSHELL_CMD_FLAGS = frozenset({"-c", "-command", "/c", "/command"})
-_POWERSHELL_ENC_FLAGS = frozenset({"-e", "-ec", "-enc", "-encodedcommand", "/e", "/ec", "/enc", "/encodedcommand"})
 _RELAY_MAX_DEPTH = 3
 _RELAY_MAX_PAYLOAD_CHARS = 8192
+
+
+def _classify_powershell_flag(flag: str) -> str | None:
+    """Classify a PowerShell CLI flag (``-`` or ``/`` prefix, case-insensitive) as ``"cmd"``, ``"enc"``, or ``None``.
+
+    PowerShell accepts any unambiguous prefix of ``-Command`` / ``-CommandWithArgs`` or ``-EncodedCommand``
+    (plus the short aliases ``-cwa`` and ``-ec``).
+    """
+    if len(flag) < 2 or flag[0] not in {"-", "/"}:
+        return None
+    name = flag[1:].lower()
+    if not name.isalpha():
+        return None
+    if "command".startswith(name) or "commandwithargs".startswith(name) or name == "cwa":
+        return "cmd"
+    if "encodedcommand".startswith(name) or name == "ec":
+        return "enc"
+    return None
 
 
 def _decode_powershell_encoded(value: str) -> str | None:
@@ -858,35 +874,22 @@ def _shell_wrapper_payloads(name: str, args: list[str]) -> tuple[list[str], bool
         return payloads, False
 
     if name in _POWERSHELL_SHELLS:
-        i = 0
-        while i < len(args):
-            arg = args[i]
-            low = arg.lower()
-            flag, sep, _ = low.partition(":")
-            if low in _POWERSHELL_CMD_FLAGS:
-                rest = args[i + 1:]
-                if rest:
-                    payload = rest[0] if len(rest) == 1 else " ".join(rest)
+        for i, arg in enumerate(args):
+            flag, sep, inline = arg.partition(":")
+            kind = _classify_powershell_flag(flag)
+            if kind == "cmd":
+                parts = ([inline] if (sep and inline) else []) + args[i + 1:]
+                if parts:
+                    payload = parts[0] if len(parts) == 1 else " ".join(parts)
                     payloads.append(payload[:_RELAY_MAX_PAYLOAD_CHARS])
                 break
-            if sep and flag in _POWERSHELL_CMD_FLAGS:
-                payloads.append(arg.split(":", 1)[1][:_RELAY_MAX_PAYLOAD_CHARS])
-                break
-            if low in _POWERSHELL_ENC_FLAGS:
-                if i + 1 >= len(args):
-                    return payloads, True
-                decoded = _decode_powershell_encoded(args[i + 1])
+            if kind == "enc":
+                raw_enc = inline if (sep and inline) else (args[i + 1] if i + 1 < len(args) else "")
+                decoded = _decode_powershell_encoded(raw_enc)
                 if decoded is None:
                     return payloads, True
                 payloads.append(decoded)
                 break
-            if sep and flag in _POWERSHELL_ENC_FLAGS:
-                decoded = _decode_powershell_encoded(arg.split(":", 1)[1])
-                if decoded is None:
-                    return payloads, True
-                payloads.append(decoded)
-                break
-            i += 1
         return payloads, False
 
     if name == "cmd":
