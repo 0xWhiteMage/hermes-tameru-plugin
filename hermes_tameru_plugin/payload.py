@@ -169,11 +169,12 @@ def _strip_launchers(tokens: list[str]) -> list[str]:
     """``tokens`` without leading ``VAR=x``, ``sudo``, ``uv run``, ``python -m`` and the like."""
     while tokens:
         head = tokens[0]
-        if head in _WRAPPERS or _ENV_ASSIGN_RE.match(head):
+        base = os.path.basename(head)
+        if _ENV_ASSIGN_RE.match(head) or base in _WRAPPERS:
             tokens = tokens[1:]
-        elif head in _RUNNERS and tokens[1:2] == ["run"]:
+        elif base in _RUNNERS and tokens[1:2] == ["run"]:
             tokens = tokens[2:]
-        elif _PYTHON_RE.fullmatch(os.path.basename(head)) and tokens[1:2] == ["-m"]:
+        elif _PYTHON_RE.fullmatch(base) and tokens[1:2] == ["-m"]:
             tokens = tokens[2:]
         else:
             break
