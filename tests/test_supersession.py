@@ -765,6 +765,53 @@ def test_a_snapshot_is_replaced_even_by_a_later_one_that_was_pruned(transcript):
     assert t.why(0) == (1, "snapshot"), "stale state is stale whether or not the newer one survived"
 
 
+@pytest.mark.parametrize(
+    "tool, first_args, later_args, content",
+    [
+        ("browser_snapshot", {}, {}, "- button [@e1]"),
+        ("browser_snapshot", {}, {"full": True}, "- button [@e1]"),
+        ("terminal", {"command": "git status"}, {"command": "git status"}, run("M a.py")),
+        ("terminal", {"command": "git status"}, {"command": "git status -s"}, run("M a.py")),
+        ("terminal", {"command": "git diff --stat"}, {"command": "git diff --stat"}, run("a.py | 1 +")),
+        ("terminal", {"command": "ls"}, {"command": "ls"}, run("a.py\nb.py")),
+        ("terminal", {"command": "ls -R src"}, {"command": "ls -laR src"}, run("src:\na.py")),
+    ],
+)
+@pytest.mark.parametrize(
+    "marker",
+    [
+        "[Duplicate tool output — identical to earlier result]",
+        "[Duplicate tool output — same content as a more recent call]",
+    ],
+)
+def test_a_duplicate_marker_does_not_supersede_an_earlier_snapshot(
+    transcript, tool, first_args, later_args, content, marker,
+):
+    t = transcript(
+        (tool, first_args, content),
+        (tool, later_args, marker),
+    )
+    assert t.why(0) is None, "a duplicate marker points at the earlier copy and must not supersede it"
+
+
+def test_a_duplicate_snapshot_marker_is_skipped_for_a_later_live_snapshot(transcript):
+    t = transcript(
+        ("terminal", {"command": "git status"}, run("M a.py")),
+        ("terminal", {"command": "git status -s"}, "[Duplicate tool output — identical to earlier result]"),
+        ("terminal", {"command": "git status --short"}, run("M a.py\nM b.py")),
+    )
+    assert t.why(0) == (2, "snapshot"), "skip the duplicate marker and point to the real later snapshot"
+
+
+def test_an_unchanged_snapshot_stub_does_not_supersede_an_earlier_snapshot(transcript):
+    unchanged = json.dumps({"status": "unchanged", "content_returned": False})
+    t = transcript(
+        ("browser_snapshot", {}, "- button [@e1]"),
+        ("browser_snapshot", {"full": True}, unchanged),
+    )
+    assert t.why(0) is None
+
+
 # ---- the pending round, outcomes and the call table ------------------------------------------
 def parallel_round(make_tool_turn, *triples) -> list[dict]:
     """One assistant message with several tool calls, then one result per call."""

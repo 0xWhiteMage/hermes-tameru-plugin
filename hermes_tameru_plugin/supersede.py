@@ -133,6 +133,7 @@ class _Outcome(NamedTuple):
     ok: bool  # the call ran and did its job (a patch that changed nothing did not)
     live: bool  # the row still holds the output (not a stub, marker, preview or "unchanged")
     span: tuple[int, float] | None  # lines of the file a ``read_file`` actually returned
+    dedup: bool = False  # a duplicate/"unchanged" pointer to another copy, not independent output
 
 
 @dataclass(slots=True)
@@ -436,11 +437,12 @@ def _assess(call: ToolCall) -> _Outcome:
     stub = len(text) < _STUB_MAX and bool(
         is_summary_stub(text) or LEAN_STUB_RE.match(text) or _TOOL_STUB_RE.match(text)
     )
+    dedup = text.startswith(DUPLICATE_PREFIX) or payload.get("content_returned") is False
     live = not (
         text.startswith(_NOT_LIVE_PREFIXES)
         or stub
         or is_tameru_rendered(text)
-        or payload.get("content_returned") is False
+        or dedup
     )
     span = call.span
     if span is not None and payload.get("truncated"):
@@ -449,7 +451,7 @@ def _assess(call: ToolCall) -> _Outcome:
             span = (span[0], min(span[1], next_offset - 1))
         else:
             span = None  # truncated at an unknown line
-    return _Outcome(ok=not failed and changed, live=live, span=span)
+    return _Outcome(ok=not failed and changed, live=live, span=span, dedup=dedup)
 
 
 # ---- index -----------------------------------------------------------------------------------
@@ -582,6 +584,11 @@ def _holds_content(call: ToolCall) -> bool:
     return outcome.ok and outcome.live
 
 
+def _snapshot_replacement(call: ToolCall) -> bool:
+    outcome = call.assess()
+    return outcome.ok and not outcome.dedup
+
+
 def _covering(span: tuple[int, float]) -> Callable[[ToolCall], bool]:
     """Accept a live, successful read whose returned lines include all of ``span``."""
     def accept(call: ToolCall) -> bool:
@@ -594,12 +601,13 @@ def _covering(span: tuple[int, float]) -> Callable[[ToolCall], bool]:
 
 
 def _covers_snapshot(detail: frozenset[str]) -> Callable[[ToolCall], bool]:
-    """Accept a successful snapshot whose reported detail includes all of ``detail``."""
+    """Accept a successful, non-dedup snapshot whose reported detail includes all of ``detail``."""
     if not detail:
-        return _succeeded
+        return _snapshot_replacement
 
     def accept(call: ToolCall) -> bool:
-        return detail <= call.snapshot_detail and call.assess().ok
+        outcome = call.assess()
+        return detail <= call.snapshot_detail and outcome.ok and not outcome.dedup
 
     return accept
 
