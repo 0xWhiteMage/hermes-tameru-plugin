@@ -64,7 +64,6 @@ _PATH_KEYS = ("path", "file_path", "file", "target", "filename")
 _SEARCH_PATH_KEYS = ("path", "file_path", "file", "filename")  # ``search_files`` target: a mode
 _OPEN = float("inf")  # end of a read with no ``limit``
 SCAN_LIMIT = 32  # later rows a lookup considers; keeps a pass linear when many rows share a key
-_MAX_READ_LINES = 2000  # Hermes clamps a ``read_file`` ``limit`` to ``tool_output.max_lines`` (2000)
 _STUB_MAX = 400  # Hermes' stub length bound (``_is_summary_stub``)
 _STEER_DISPLAY_KIND = "steer"  # Hermes' /steer rows trail the pending round without answering it
 
@@ -325,8 +324,8 @@ def _assess(call: ToolCall) -> _Outcome:
         next_offset = _as_int(payload.get("next_offset"))
         if next_offset is not None:
             span = (span[0], min(span[1], next_offset - 1))
-        elif span[1] == _OPEN or span[1] - span[0] >= _MAX_READ_LINES:
-            span = None  # cut at an unknown line (no limit, or a limit Hermes clamped)
+        else:
+            span = None  # truncated at an unknown line
     return _Outcome(ok=not failed and changed, live=live, span=span)
 
 
@@ -489,7 +488,8 @@ def superseded_by(index: SupersessionIndex, idx: int) -> tuple[int, str] | None:
             return later, RE_READ
     if call.canon is not None:
         repeats = index.same_call.get((call.tool, call.canon))
-        later = _nearest_later(index, repeats, idx, _holds_content)
+        accept = _covering(call.span) if ok and call.span is not None else _holds_content
+        later = _nearest_later(index, repeats, idx, accept)
         if later is not None:
             return later, REPEATED_CALL
     if ok and call.family is not None:
