@@ -282,6 +282,112 @@ def test_a_later_row_already_reduced_to_a_stub_does_not_supersede(transcript):
         assert t.why(0) is None, stub
 
 
+def _long_tameru_row(parent: str, rung: str, meta: str = "") -> str:
+    """A Tameru-rendered row at least 400 chars long (exceeding ``_STUB_MAX``)."""
+    header = (
+        f"{parent} [tameru:{rung} kept 10/200 lines (520 of 8,400 chars) ref=0123456789abcdef]"
+    )
+    body = "\n".join(f"{i}|kept line {i} " + "x" * 40 for i in range(1, 12))
+    row = f"{header}\n{meta}\n{body}" if meta else f"{header}\n{body}"
+    assert len(row) >= supersede._STUB_MAX
+    return row
+
+
+@pytest.mark.parametrize("rung", ("extract", "brief", "errors", "fold"))
+def test_a_long_tameru_rendered_read_does_not_supersede_an_earlier_read(transcript, rung):
+    rendered = _long_tameru_row("[read_file] path=a.py", rung, json.dumps({"path": "a.py"}))
+    t = transcript(
+        ("read_file", {"path": "a.py"}, read("full original content")),
+        ("read_file", {"path": "a.py"}, rendered),
+    )
+    assert t.why(0) is None, f"tameru:{rung} row (>= 400 chars) must not supersede an earlier read"
+
+
+@pytest.mark.parametrize("rung", ("extract", "brief", "errors"))
+def test_a_long_tameru_rendered_row_does_not_supersede_a_repeated_call(transcript, rung):
+    rendered_term = _long_tameru_row(
+        "[terminal] ran `rg -n TODO src` -> exit 0, 200 lines output",
+        rung,
+        json.dumps({"exit_code": 0, "error": None}),
+    )
+    t = transcript(
+        ("terminal", {"command": "rg -n TODO src"}, run("full grep output")),
+        ("terminal", {"command": "rg -n TODO src"}, rendered_term),
+    )
+    assert t.why(0) is None, f"tameru:{rung} row must not supersede an earlier repeated terminal call"
+
+    rendered_search = _long_tameru_row(
+        "[search_files] pattern=TODO path=src", rung, json.dumps({"total_count": 50}),
+    )
+    t_search = transcript(
+        ("search_files", {"pattern": "TODO", "path": "src"}, read("full search output")),
+        ("search_files", {"pattern": "TODO", "path": "src"}, rendered_search),
+    )
+    assert t_search.why(0) is None
+
+
+def test_a_legacy_tameru_rendered_row_does_not_supersede(transcript):
+    legacy = "1|kept head " + "x" * 200 + "\n[…]\n200|kept tail " + "y" * 200
+    assert len(legacy) >= supersede._STUB_MAX
+    t = transcript(
+        ("read_file", {"path": "a.py"}, read("full original content")),
+        ("read_file", {"path": "a.py"}, legacy),
+    )
+    assert t.why(0) is None
+
+
+def test_a_tameru_rendered_read_is_skipped_in_favor_of_a_later_live_read(transcript):
+    rendered = _long_tameru_row("[read_file] path=a.py", "extract", json.dumps({"path": "a.py"}))
+    t = transcript(
+        ("read_file", {"path": "a.py"}, read("first full read")),
+        ("read_file", {"path": "a.py"}, rendered),
+        ("read_file", {"path": "a.py"}, read("later full read")),
+    )
+    assert t.why(0) == (2, "re-read")
+
+
+def test_a_long_tameru_rendered_write_still_makes_an_earlier_read_stale(transcript):
+    rendered_ok = _long_tameru_row(
+        "[patch] edited a.py (8,400 chars result)", "extract", json.dumps({"success": True}),
+    )
+    rendered_fail = _long_tameru_row(
+        "[patch] a.py FAILED: could not find old_string",
+        "errors",
+        json.dumps({"success": False, "error": "could not find old_string"}),
+    )
+    t_ok = transcript(
+        ("read_file", {"path": "a.py"}, read("x = 1")),
+        ("patch", {"path": "a.py", "old_string": "x = 1", "new_string": "x = 2"}, rendered_ok),
+    )
+    assert t_ok.why(0) == (1, "stale-after-write")
+    t_fail = transcript(
+        ("read_file", {"path": "a.py"}, read("x = 1")),
+        ("patch", {"path": "a.py", "old_string": "x = 1", "new_string": "x = 2"}, rendered_fail),
+    )
+    assert t_fail.why(0) is None
+
+
+def test_a_long_tameru_rendered_snapshot_still_supersedes_an_earlier_snapshot(transcript):
+    rendered = _long_tameru_row("[browser_snapshot] (15,000 chars)", "extract")
+    t = transcript(
+        ("browser_snapshot", {}, "- button [@e1]"),
+        ("browser_snapshot", {"full": True}, rendered),
+    )
+    assert t.why(0) == (1, "snapshot")
+
+
+def test_a_full_read_quoting_tameru_header_text_still_supersedes(transcript):
+    quoted = (
+        "[read_file] path=a.py [tameru:extract kept 1/2 lines (3 of 9 chars) ref=0123456789abcdef]\n"
+        + "x" * 500
+    )
+    t = transcript(
+        ("read_file", {"path": "a.py"}, read("old version")),
+        ("read_file", {"path": "a.py"}, read(quoted)),
+    )
+    assert t.why(0) == (1, "re-read"), "JSON payload quoting a header string is still a live read"
+
+
 def test_a_stubbed_write_still_makes_a_read_stale_unless_it_failed(transcript):
     for stub, stale in (
         ("[write_file] wrote to a.py (3 lines)", True),
