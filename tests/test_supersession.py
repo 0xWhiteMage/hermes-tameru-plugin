@@ -246,6 +246,47 @@ def test_a_read_with_a_limit_hermes_clamped_covers_nothing_past_the_clamp(transc
     assert t.why(0) is None, "only lines 1-2000 came back"
 
 
+@pytest.mark.parametrize(
+    "later_args, payload",
+    [
+        (
+            {"path": "a.py", "offset": 1, "limit": 2000},
+            {"content": "1|x", "truncated": True, "total_lines": 3000},
+        ),
+        (
+            {"path": "a.py", "offset": 1, "limit": 500},
+            {"content": "1|x", "truncated": True, "truncated_by": "bytes"},
+        ),
+    ],
+)
+def test_a_truncated_read_without_next_offset_does_not_supersede_earlier_reads(
+    transcript, later_args, payload,
+):
+    t = transcript(
+        ("read_file", {"path": "a.py", "offset": 100, "limit": 50}, read()),
+        ("read_file", later_args, json.dumps(payload)),
+    )
+    assert t.why(0) is None, "without next_offset the returned line range is unknown"
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"content": "1|x", "truncated": True, "truncated_by": "bytes"},
+        {"content": "1|x", "truncated": True, "truncated_by": "bytes", "next_offset": 51},
+    ],
+)
+def test_a_truncated_identical_read_does_not_supersede_an_earlier_complete_read(
+    transcript, payload,
+):
+    args = {"path": "a.py", "offset": 1, "limit": 500}
+    t = transcript(
+        ("read_file", args, read()),
+        ("read_file", args, json.dumps(payload)),
+    )
+    assert t.why(0) is None, "a truncated repeat must not replace a complete read via repeated-call"
+
+
 def test_an_unchanged_stub_does_not_replace_the_read_it_points_at(transcript):
     stub = json.dumps({
         "status": "unchanged", "message": "File unchanged since last read.", "path": "a.py",
