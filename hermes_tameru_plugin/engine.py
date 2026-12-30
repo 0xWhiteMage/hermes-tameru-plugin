@@ -78,6 +78,7 @@ from .hermes_compat import (
     refused_summary,
     persistence_session_reader,
     session_db_usable,
+    strip_code_built_sections,
     summarize_tool_result,
     tool_calls_by_id,
 )
@@ -2299,6 +2300,10 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
     # ---- summary ledger -----------------------------------------------------------------------
     def _augment_summary_lean(self, summary, turns_to_summarize):
         """Hermes' lean sections plus, with ``ledger`` on, the exact artifact trail."""
+        if getattr(self, "tail_mode", "lean") == "lean":
+            # upstream moved the code-built-section strip ahead of augment; re-applying it here
+            # keeps a re-augmented summary from growing a second set of sections.
+            summary = strip_code_built_sections(summary)
         out = super()._augment_summary_lean(summary, self._summary_view(turns_to_summarize))
         if self._settings.enabled and self._settings.pins and self._seams.augment:
             try:

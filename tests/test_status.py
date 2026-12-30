@@ -179,8 +179,12 @@ def test_the_artifact_trail_joins_the_summary_when_the_ledger_is_on():
     assert "## Artifact Trail (Tameru, from tool calls)" in summary and "orders/service.py" in summary
     assert "pytest -q" in summary and "exit 1" in summary
     assert "User asked:" not in summary and summary.count("## Artifact Trail") == 1
+    # Re-augmenting must rebuild Hermes' code-built sections, not stack a second set: current
+    # Hermes strips them ahead of ``_augment_summary_lean`` and the plugin re-applies the strip.
     again = engine._augment_summary_lean(summary, _turns())
     assert again.count("## Artifact Trail") == 1 and len(again) <= len(summary) + 50
+    for heading in ("## Anchor Index", "## User Messages", "## Context Recovery"):
+        assert again.count(heading) == summary.count(heading) <= 1
 
 
 def test_a_corrupt_oversized_prior_count_does_not_drop_the_new_trail():

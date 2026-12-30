@@ -7,6 +7,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **A summary passed through the augment seam twice keeps one set of lean sections on current
+  Hermes.** Hermes moved the code-built-section strip (anchor index, verbatim user messages,
+  recovery footer) ahead of `_augment_summary_lean`, which now appends them unconditionally, so a
+  re-augmented summary used to grow a second set. The plugin's augment seam re-applies the host's
+  own `without_code_built_sections` in lean mode — a no-op where the host already stripped or still
+  dedups inside the augment — leaving pinned Hermes and the stub byte-for-byte unchanged.
 - **Summaries for refused and unfinished tool calls match Hermes again on current Hermes.** The
   compaction split moved `_summarize_refused_tool_result` to `agent.compaction.stubs` and dropped
   the `agent.context_compressor` re-export, so the plugin's lookup silently fell back to a local

@@ -305,6 +305,26 @@ def summarize_tool_result(tool_name: str, tool_args: Any, content: str) -> str:
     )(tool_name, tool_args, content)
 
 
+def strip_code_built_sections(text: str) -> str:
+    """*text* without Hermes' code-built lean sections; *text* itself when the host has no strip.
+
+    Current Hermes drops those sections ahead of ``_augment_summary_lean`` (its augment appends
+    them unconditionally); pinned Hermes and the stub dedup inside the augment, where no strip
+    exists, so the identity keeps their behaviour byte-for-byte.
+    """
+    if not isinstance(text, str):
+        return text
+    strip = _hermes("agent.compaction.skills", "without_code_built_sections")
+    if not callable(strip):
+        strip = _hermes("agent.compaction.summary", "without_code_built_sections")
+    if not callable(strip):
+        return text
+    try:
+        return strip(text)
+    except Exception:
+        return text
+
+
 def _local_json_dict(text: Any) -> dict:
     """Local mirror of ``agent.context_compressor._json_dict`` (also survives pathological JSON)."""
     try:
