@@ -34,6 +34,7 @@ Import-safe: stdlib, sibling modules and the vendored engine only, nothing happe
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import itertools
 import json
@@ -807,22 +808,133 @@ def _original_text(content: str, store: OriginalStore | None, *, rendered: bool 
     return kept if kept is not None else content
 
 
-def _has_relay_executable(text: str) -> bool:
+_POSIX_SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ash", "ksh", "mksh", "fish"})
+_POWERSHELL_SHELLS = frozenset({"powershell", "pwsh"})
+_POSIX_CMD_FLAG_RE = re.compile(r"^-[A-Za-z]*c[A-Za-z]*$")
+_POWERSHELL_CMD_FLAGS = frozenset({"-c", "-command", "/c", "/command"})
+_POWERSHELL_ENC_FLAGS = frozenset({"-e", "-ec", "-enc", "-encodedcommand", "/e", "/ec", "/enc", "/encodedcommand"})
+_RELAY_MAX_DEPTH = 3
+_RELAY_MAX_PAYLOAD_CHARS = 8192
+
+
+def _decode_powershell_encoded(value: str) -> str | None:
+    """Decode a bounded base64 UTF-16LE PowerShell ``-EncodedCommand`` payload, or ``None`` if invalid."""
+    raw = value.strip()
+    if not raw or len(raw) > _RELAY_MAX_PAYLOAD_CHARS * 2:
+        return None
+    try:
+        decoded = base64.b64decode(raw, validate=True).decode("utf-16-le")
+    except Exception:
+        return None
+    return decoded[:_RELAY_MAX_PAYLOAD_CHARS]
+
+
+def _shell_wrapper_payloads(name: str, args: list[str]) -> tuple[list[str], bool]:
+    """Extract command-string payloads passed to a shell wrapper.
+
+    Returns ``(payloads, opaque)`` where ``opaque`` is True if an encoded payload
+    could not be decoded cleanly (caller fails closed).
+    """
+    payloads: list[str] = []
+    if name in _POSIX_SHELLS:
+        i = 0
+        while i < len(args):
+            arg = args[i]
+            if arg == "--":
+                break
+            if arg.startswith("--command="):
+                payloads.append(arg.split("=", 1)[1][:_RELAY_MAX_PAYLOAD_CHARS])
+                break
+            if arg == "--command" or _POSIX_CMD_FLAG_RE.match(arg):
+                if i + 1 < len(args):
+                    payloads.append(args[i + 1][:_RELAY_MAX_PAYLOAD_CHARS])
+                break
+            if arg in {"-o", "+o"} and i + 1 < len(args):
+                i += 2
+                continue
+            if not arg.startswith(("-", "+")):
+                break
+            i += 1
+        return payloads, False
+
+    if name in _POWERSHELL_SHELLS:
+        i = 0
+        while i < len(args):
+            arg = args[i]
+            low = arg.lower()
+            flag, sep, _ = low.partition(":")
+            if low in _POWERSHELL_CMD_FLAGS:
+                rest = args[i + 1:]
+                if rest:
+                    payload = rest[0] if len(rest) == 1 else " ".join(rest)
+                    payloads.append(payload[:_RELAY_MAX_PAYLOAD_CHARS])
+                break
+            if sep and flag in _POWERSHELL_CMD_FLAGS:
+                payloads.append(arg.split(":", 1)[1][:_RELAY_MAX_PAYLOAD_CHARS])
+                break
+            if low in _POWERSHELL_ENC_FLAGS:
+                if i + 1 >= len(args):
+                    return payloads, True
+                decoded = _decode_powershell_encoded(args[i + 1])
+                if decoded is None:
+                    return payloads, True
+                payloads.append(decoded)
+                break
+            if sep and flag in _POWERSHELL_ENC_FLAGS:
+                decoded = _decode_powershell_encoded(arg.split(":", 1)[1])
+                if decoded is None:
+                    return payloads, True
+                payloads.append(decoded)
+                break
+            i += 1
+        return payloads, False
+
+    if name == "cmd":
+        for i, arg in enumerate(args):
+            low = arg.lower()
+            if low in {"/c", "/k"}:
+                rest = args[i + 1:]
+                if rest:
+                    payload = rest[0] if len(rest) == 1 else " ".join(rest)
+                    payloads.append(payload[:_RELAY_MAX_PAYLOAD_CHARS])
+                break
+            if low.startswith(("/c:", "/k:")):
+                payloads.append(arg[3:][:_RELAY_MAX_PAYLOAD_CHARS])
+                break
+        return payloads, False
+
+    return payloads, False
+
+
+def _has_relay_executable(text: str, depth: int = 0) -> bool:
     tokens = _shell_tokens(text)
     for pos in _command_indexes(tokens):
-        if _exe_name(tokens[pos]) in _RELAY_COMMANDS:
+        name = _exe_name(tokens[pos])
+        if name in _RELAY_COMMANDS:
             return True
+        if name in _POSIX_SHELLS or name in _POWERSHELL_SHELLS or name == "cmd":
+            args = _exec_args(_near_args(tokens, pos))
+            payloads, opaque = _shell_wrapper_payloads(name, args)
+            if opaque:
+                return True
+            if payloads:
+                if depth >= _RELAY_MAX_DEPTH:
+                    return True
+                for payload in payloads:
+                    if _is_relay_command(payload, _depth=depth + 1):
+                        return True
     return False
 
 
-def _is_relay_command(command: Any) -> bool:
-    """True when any command segment (including chained commands or substitutions) relays external/file content."""
+def _is_relay_command(command: Any, *, _depth: int = 0) -> bool:
+    """True when any command segment (including chained commands, substitutions, or shell wrappers) relays external/file content."""
     if not isinstance(command, str) or not command.strip():
         return False
-    if _has_relay_executable(command):
+    bounded = command[:_RELAY_MAX_PAYLOAD_CHARS]
+    if _has_relay_executable(bounded, depth=_depth):
         return True
-    for inner in re.findall(r"`([^`]+)`", command):
-        if _has_relay_executable(inner):
+    for inner in re.findall(r"`([^`]+)`", bounded):
+        if _has_relay_executable(inner, depth=_depth):
             return True
     return False
 
