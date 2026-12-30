@@ -13,7 +13,7 @@ import secrets
 from pathlib import PurePosixPath, PureWindowsPath
 from typing import Any
 
-from .hermes_compat import redact_compaction_text, tool_calls_by_id
+from .hermes_compat import _tc_get, redact_compaction_text
 from .ledger import _args, _paths
 from .tameru.compress_context import contains_secret
 
@@ -62,10 +62,15 @@ def written_files(messages: Any) -> list[str]:
         for message in messages:
             if not isinstance(message, dict) or message.get("role") != "assistant":
                 continue
-            for tool, raw_args in tool_calls_by_id([message]).values():
+            tool_calls = message.get("tool_calls")
+            if not isinstance(tool_calls, (list, tuple)):
+                continue
+            for tc in tool_calls:
+                fn = _tc_get(tc, "function", {})
+                tool = _tc_get(fn, "name", "unknown")
                 if tool not in _WRITE_TOOLS:
                     continue
-                for path in _paths(tool, _args(raw_args)):
+                for path in _paths(tool, _args(_tc_get(fn, "arguments"))):
                     parts = tuple(_segments(path))
                     if parts:
                         order.pop(parts, None)
