@@ -168,6 +168,22 @@ def test_posture_events_say_what_the_user_did():
     assert changes == ["bias", "pause", "resume", "bias"]
 
 
+def test_reset_timeline_event_renders_as_reset_not_balanced_bias():
+    engine = _bound()
+    _cmd(engine, "bias detail")
+    _cmd(engine, "pause")
+    _cmd(engine, "reset confirm")
+    text = render_text(build_snapshot(engine), ascii_only=True, timeline=10)
+    assert "you reset Tameru" in text
+    assert "you set the preference to balanced" not in text
+    changes = [e["change"] for e in engine._policy.events if e["kind"] == "posture"]
+    assert changes == ["bias", "pause", "reset"]
+    # Explicit balanced bias still renders as setting the preference to balanced.
+    _cmd(engine, "bias balanced")
+    text_after = render_text(build_snapshot(engine), ascii_only=True, timeline=10)
+    assert "you set the preference to balanced" in text_after
+
+
 def test_the_mode_word_follows_the_bias():
     from hermes_tameru_plugin.autotune import Tuner
     assert [Tuner(b).mode() for b in (-1, -0.34, -0.2, 0, 0.2, 0.34, 1)] == [
