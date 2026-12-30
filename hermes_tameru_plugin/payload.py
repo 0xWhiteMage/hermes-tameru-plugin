@@ -376,60 +376,74 @@ _JOURNAL_QUERY_OPTIONS = frozenset({
     "--file", "--root", "--image", "--image-policy", "--namespace", "--truncate-newline",
     "--output-fields", "--interval", "--verify-key", "--force",
 })
+_JOURNAL_VALUE_LONG_OPTIONS = frozenset({
+    "--machine", "--since", "--until", "--cursor", "--after-cursor", "--cursor-file",
+    "--unit", "--user-unit", "--identifier", "--exclude-identifier", "--priority", "--facility",
+    "--grep", "--synchronize-on-exit", "--directory", "--file", "--root", "--image",
+    "--image-policy", "--namespace", "--output-fields", "--interval", "--verify-key",
+})
+_JOURNAL_OPTIONAL_OFFSET_LONG_OPTIONS = frozenset({"--boot", "--invocation"})
 _JOURNAL_LONG_OPTIONS = _JOURNAL_ACTION_OPTIONS | _JOURNAL_QUERY_OPTIONS | {"--output"}
 
 
-def _short_cluster_has_output_option(cluster: str) -> bool:
-    """Whether a clustered short-option token selects journalctl's ``-o`` output option."""
-    index = 0
-    while index < len(cluster):
-        option = cluster[index]
-        if option == "o":
-            return True
-        if option in _JOURNAL_VALUE_SHORT_OPTIONS:
-            return False
-        if option in _JOURNAL_OPTIONAL_VALUE_SHORT_OPTIONS and index + 1 < len(cluster):
-            return False
-        index += 1
-    return False
+def _is_negative_int(token: str) -> bool:
+    return len(token) > 1 and token[0] == "-" and token[1:].isascii() and token[1:].isdigit()
 
 
-def _short_cluster_has_action_option(cluster: str) -> bool:
-    """Whether a clustered short-option token invokes a journalctl command instead of a log query."""
-    index = 0
-    while index < len(cluster):
-        option = cluster[index]
-        if option in "hN" or option == "F" or option not in _JOURNAL_VALID_SHORT_OPTIONS:
-            return True
+def _parse_journalctl_short_cluster(cluster: str) -> str:
+    """Classify a clustered short-option token: ``reject``, ``value``, ``offset``, or ``ok``."""
+    for index, option in enumerate(cluster):
+        if option == "o" or option in "hNF" or option not in _JOURNAL_VALID_SHORT_OPTIONS:
+            return "reject"
         if option in _JOURNAL_VALUE_SHORT_OPTIONS:
-            return False
-        if option in _JOURNAL_OPTIONAL_VALUE_SHORT_OPTIONS and index + 1 < len(cluster):
-            return False
-        index += 1
-    return False
+            return "ok" if index + 1 < len(cluster) else "value"
+        if option in _JOURNAL_OPTIONAL_VALUE_SHORT_OPTIONS:
+            if index + 1 < len(cluster):
+                return "ok"
+            if option == "b":
+                return "offset"
+    return "ok"
 
 
 def _journalctl_log_invocation(args: list[str]) -> bool:
     """Whether journalctl was asked for ordinary log entries, not structured output or a command."""
-    for arg in args:
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        index += 1
+        if arg == "--":
+            break
         if arg.startswith("--"):
-            if arg == "--output" or arg.startswith("--output="):
+            option_name, has_inline_value, _ = arg.partition("=")
+            if option_name in _JOURNAL_QUERY_OPTIONS:
+                resolved = option_name
+            else:
+                # journalctl accepts unambiguous long-option abbreviations (``--hea`` is ``--header``).
+                # Judge a prefix against the whole inventory: ``--no`` is not a query just because several
+                # query options start with it, and a prefix that can resolve to an action is not a log query.
+                matches = [option for option in _JOURNAL_LONG_OPTIONS if option.startswith(option_name)]
+                if len(matches) != 1 or matches[0] not in _JOURNAL_QUERY_OPTIONS:
+                    return False
+                resolved = matches[0]
+            if not has_inline_value:
+                if resolved in _JOURNAL_VALUE_LONG_OPTIONS:
+                    index += 1
+                elif (
+                    resolved in _JOURNAL_OPTIONAL_OFFSET_LONG_OPTIONS
+                    and index < len(args)
+                    and _is_negative_int(args[index])
+                ):
+                    index += 1
+        elif arg.startswith("-") and len(arg) > 1:
+            # Short options can be clustered (``-fo cat`` is ``-f -o cat``), but a letter after a
+            # value-taking option is that option's value (``-udocker`` is unit ``docker``).
+            outcome = _parse_journalctl_short_cluster(arg[1:])
+            if outcome == "reject":
                 return False
-            # journalctl accepts unambiguous long-option abbreviations (``--hea`` is ``--header``).
-            # Judge a prefix against the whole inventory: ``--no`` is not a query just because several
-            # query options start with it, and a prefix that can resolve to an action is not a log query.
-            action_name = arg.split("=", 1)[0]
-            matches = [option for option in _JOURNAL_LONG_OPTIONS if option.startswith(action_name)]
-            if len(action_name) > 2 and action_name not in _JOURNAL_QUERY_OPTIONS and (
-                len(matches) != 1 or matches[0] not in _JOURNAL_QUERY_OPTIONS
-            ):
-                return False
-        # Short options can be clustered (``-fo cat`` is ``-f -o cat``), but a letter after a
-        # value-taking option is that option's value (``-udocker`` is unit ``docker``).
-        if arg.startswith("-") and not arg.startswith("--") and (
-            _short_cluster_has_output_option(arg[1:]) or _short_cluster_has_action_option(arg[1:])
-        ):
-            return False
+            if outcome == "value":
+                index += 1
+            elif outcome == "offset" and index < len(args) and _is_negative_int(args[index]):
+                index += 1
     return True
 
 
