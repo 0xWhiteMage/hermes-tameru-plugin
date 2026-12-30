@@ -357,6 +357,45 @@ def test_a_summary_with_no_pins_is_left_alone():
     assert merge_pins("## Goal\nx\n", None) == "## Goal\nx\n"
 
 
+def test_empty_pins_strip_stale_pinned_section():
+    state = PinState()
+    state.add("never touch production config")
+    base = "## Goal\nship it\n\n## Progress\nhalf done\n"
+    pinned = merge_pins(base, state)
+    assert HEADING in pinned and "never touch production config" in pinned
+
+    state.drop(1)
+    assert merge_pins(pinned, state) == base
+    assert merge_pins(pinned, None) == base
+
+    # Stale section followed by another ## section (e.g. Artifact Trail) preserves surrounding sections
+    middle = (
+        "## Goal\nship it\n\n"
+        f"{HEADING}\n1. old rule\n\n"
+        "## Artifact Trail (Tameru)\n- edited foo.py\n"
+    )
+    assert merge_pins(middle, PinState()) == "## Goal\nship it\n\n## Artifact Trail (Tameru)\n- edited foo.py\n"
+
+    # Duplicate stale sections are all removed
+    duplicated = f"## Goal\nship it\n\n{HEADING}\n1. first\n\n{HEADING}\n1. second\n"
+    assert merge_pins(duplicated, PinState()) == "## Goal\nship it\n"
+
+    # Summary containing only a stale pinned section collapses to empty string
+    only_pins = f"{HEADING}\n1. old rule\n"
+    assert merge_pins(only_pins, PinState()) == ""
+
+
+def test_engine_strips_stale_pinned_section_after_unpinning_all():
+    engine = _engine()
+    assert _run(engine, "pin keep the API stable")["ok"]
+    first = engine._augment_summary_lean("## Goal\nship it\n", [])
+    assert HEADING in first and "keep the API stable" in first
+    assert _run(engine, "unpin 1")["ok"]
+    second = engine._augment_summary_lean(first, [])
+    assert HEADING not in second and "keep the API stable" not in second
+    assert "## Goal\nship it" in second
+
+
 def test_the_engine_puts_the_pins_into_the_lean_summary_and_switch_off_stops_it():
     engine = _engine()
     _run(engine, "pin keep the API stable")
