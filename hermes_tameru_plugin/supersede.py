@@ -19,8 +19,8 @@ pass stays linear in its rows.
 A row whose own call failed holds the error the agent may need: only a later identical call that
 succeeded supersedes it. The pending tool round (the results the transcript ends with) is never
 superseded. A later row only counts when it actually holds what it replaces: a pruned stub, a
-Hermes duplicate marker, a read that returned no content ("unchanged") or a spilled
-``<persisted-output>`` preview does not.
+Tameru-rendered row, a Hermes duplicate marker, a read that returned no content ("unchanged") or a
+spilled ``<persisted-output>`` preview does not.
 """
 from __future__ import annotations
 
@@ -44,6 +44,7 @@ from .hermes_compat import (
     result_failure_suffix,
     tool_calls_by_id,
 )
+from .render import is_tameru_rendered
 from .tameru.transcript import text_of
 from .tool_pairing import call_key, has_reused_call_ids, lookup_call, pair_tool_results
 
@@ -436,7 +437,10 @@ def _assess(call: ToolCall) -> _Outcome:
         is_summary_stub(text) or LEAN_STUB_RE.match(text) or _TOOL_STUB_RE.match(text)
     )
     live = not (
-        text.startswith(_NOT_LIVE_PREFIXES) or stub or payload.get("content_returned") is False
+        text.startswith(_NOT_LIVE_PREFIXES)
+        or stub
+        or is_tameru_rendered(text)
+        or payload.get("content_returned") is False
     )
     span = call.span
     if span is not None and payload.get("truncated"):
