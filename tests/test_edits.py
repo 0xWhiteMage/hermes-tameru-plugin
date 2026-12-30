@@ -14,7 +14,7 @@ from hermes_tameru_plugin import engine as engine_module
 from hermes_tameru_plugin import engine_edits as edits_module   # the Keep/Restore code lives here
 from hermes_tameru_plugin.activity import SURFACE_REFUSAL
 from hermes_tameru_plugin.config import TameruSettings
-from hermes_tameru_plugin.edits import RESTORE_TURNS, TRIP_AFTER, EditState, held_budget_chars
+from hermes_tameru_plugin.edits import MAX_ENTRIES, RESTORE_TURNS, TRIP_AFTER, EditState, held_budget_chars
 from hermes_tameru_plugin.payload import parse_payload
 from hermes_tameru_plugin.recovery import SECRET_SOURCE
 from hermes_tameru_plugin.session_policy import PolicyError
@@ -618,3 +618,83 @@ def test_unconfirmed_edits_are_counted_without_content():
     _sent(engine, engine._edits_overlay(out))
     engine.begin_turn_edits()                                # the turn ended and the provider never answered
     assert UNCONFIRMED["count"] == before + 1
+
+
+# ---- terminal (expired / failed) entries never exhaust MAX_ENTRIES -----------------------------------------
+def test_expired_restores_do_not_exhaust_max_entries():
+    engine, out, idx, ref, original = _shortened()
+    for n in range(MAX_ENTRIES):
+        engine._edits.request(f"{n:016x}", "restore", 10)
+    engine._edits.begin_turn()
+    for _ in range(RESTORE_TURNS):
+        engine._edits.begin_turn()
+    assert len(engine._edits.live_refs()) == 0
+    assert len(engine._edits.entries) == MAX_ENTRIES
+
+    assert engine.edit_change("restore", ref)["message"].startswith("Restoring.")
+    assert ref in engine._edits.live_refs()
+    assert len(engine._edits.entries) <= MAX_ENTRIES
+
+
+def test_failed_edits_do_not_exhaust_max_entries():
+    engine, out, idx, ref, original = _shortened()
+    for n in range(MAX_ENTRIES):
+        r = f"{n:016x}"
+        engine._edits.request(r, "restore", 10)
+        engine._edits.begin_turn()
+        engine._edits.fail(r, "Not sent")
+    assert engine.edit_change("cancel")["message"] == "Cancelled 0 pending changes."
+    assert len(engine._edits.live_refs()) == 0
+
+    assert engine.edit_change("keep", ref)["message"].startswith("Kept.")
+    assert ref in engine._edits.live_refs()
+    assert len(engine._edits.entries) <= MAX_ENTRIES
+
+
+def test_live_edits_still_enforce_max_entries_and_allow_in_place_upgrade():
+    engine, out, idx, ref, original = _shortened()
+    for n in range(MAX_ENTRIES):
+        engine._edits.request(f"{n:016x}", "keep", 1)
+    assert len(engine._edits.live_refs()) == MAX_ENTRIES
+
+    with pytest.raises(PolicyError, match="Too many edits"):
+        engine.edit_change("keep", ref)
+
+    # Reviving an expired ref when MAX_ENTRIES other live edits exist is still refused.
+    engine._edits.entries[ref] = {"kind": "restore", "state": "expired", "reason": "Restore ended",
+                                  "delta": 1, "since": 0, "begun": None}
+    with pytest.raises(PolicyError, match="Too many edits"):
+        engine.edit_change("restore", ref)
+
+    # Updating one of the live entries in place stays within MAX_ENTRIES.
+    engine._edits.drop(f"{MAX_ENTRIES - 1:016x}")
+    assert engine.edit_change("restore", ref)["message"].startswith("Restoring.")
+    assert len(engine._edits.live_refs()) == MAX_ENTRIES
+    assert engine.edit_change("keep", ref)["message"].startswith("Kept.")
+    assert len(engine._edits.live_refs()) == MAX_ENTRIES
+
+
+def test_cancel_does_not_drop_expired_restores():
+    engine, out, idx, ref, original = _shortened()
+    engine.edit_change("restore", ref)
+    for _ in range(RESTORE_TURNS + 1):
+        _turn(engine)
+    assert engine.activity_snapshot()["edits"][ref]["state"] == "expired"
+
+    assert engine.edit_change("cancel")["message"] == "Cancelled 0 pending changes."
+    assert engine.activity_snapshot()["edits"][ref]["state"] == "expired"
+
+
+def test_re_requesting_an_expired_edit_does_not_undercount_crowding(monkeypatch):
+    engine, out, idx, ref, original = _shortened()
+    monkeypatch.setattr(edits_module, "held_budget_chars", lambda _threshold: 10**9)
+    engine.threshold_tokens = 100_000
+    engine.last_real_prompt_tokens = 20_000
+    engine.edit_change("restore", ref)
+    for _ in range(RESTORE_TURNS + 1):
+        _turn(engine)
+    assert engine.activity_snapshot()["edits"][ref]["state"] == "expired"
+
+    engine.last_real_prompt_tokens = 99_999
+    with pytest.raises(PolicyError, match="Memory nearly full"):
+        engine.edit_change("restore", ref)
