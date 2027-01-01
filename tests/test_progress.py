@@ -210,6 +210,79 @@ def test_a_commit_without_changes_or_timing_still_records_cleanly():
     assert event["refs"] == [] and event["tools"] == [] and event["ms"] is None
 
 
+def test_adaptive_prune_resets_pass_started_and_does_not_leak_latency_to_later_events(monkeypatch):
+    from types import SimpleNamespace as NS
+    from hermes_tameru_plugin.policy import plans
+
+    now = [100.0]
+    monkeypatch.setattr("hermes_tameru_plugin.adaptive.time.perf_counter", lambda: now[0])
+
+    engine = _bound()
+    msgs = [{"role": "user", "content": "hi"}]
+    engine.prune_tool_results_only(msgs, current_tokens=100)
+
+    assert engine._policy.pass_started is None
+    assert engine._pass_ms() is None
+
+    # Five minutes later, a non-proactive check and commit must not inherit the old pass_started.
+    now[0] = 400.0
+    planning = engine._planning_input(msgs, 1000, full=True, force=True)
+    plan = plans(engine._policy.controls, planning)[0]
+    scope = engine._new_scope(msgs)
+    engine._record_check("decline", planning, 1000, "paused", scope, plan)
+    engine._record_commit(NS(plan=plan, policy_after_tokens=600, policy_before_tokens=1000,
+                             full=True, full_local=False, policy_stage_index=0))
+
+    decline_event, commit_event = list(engine._policy.events)[-2:]
+    assert decline_event["kind"] == "decline" and decline_event["ms"] is None
+    assert commit_event["kind"] == "commit" and commit_event["ms"] is None
+
+    payload = _json(engine, "")
+    assert payload["ok"] is True
+    assert [e["ms"] for e in payload["progress"]["timeline"]] == [0, None, None]
+    assert payload["progress"]["savings"]["latency_ms"] == 0
+
+
+def test_adaptive_prune_resets_pass_started_even_when_planning_raises(monkeypatch):
+    now = [200.0]
+    monkeypatch.setattr("hermes_tameru_plugin.adaptive.time.perf_counter", lambda: now[0])
+
+    engine = _bound()
+
+    def boom(*_args, **_kwargs):
+        now[0] = 200.005
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(engine, "_planning_input", boom)
+    res = engine.prune_tool_results_only([{"role": "user", "content": "hi"}], current_tokens=100)
+    assert res[1] == 0
+    assert engine._policy.pass_started is None
+    assert engine._pass_ms() is None
+
+
+def test_adaptive_prune_records_pass_duration_while_inside_the_pass(monkeypatch):
+    now = [300.0]
+    monkeypatch.setattr("hermes_tameru_plugin.adaptive.time.perf_counter", lambda: now[0])
+
+    engine = _bound()
+    engine._policy.paused = True
+    orig_record_check = engine._record_check
+
+    def advance_then_record(*args, **kwargs):
+        now[0] = 300.007
+        return orig_record_check(*args, **kwargs)
+
+    monkeypatch.setattr(engine, "_record_check", advance_then_record)
+    engine.prune_tool_results_only([{"role": "user", "content": "hi"}], current_tokens=100)
+
+    assert engine._policy.pass_started is None
+    assert engine._pass_ms() is None
+    assert engine._policy.events[-1]["kind"] == "decline"
+    assert engine._policy.events[-1]["ms"] == 7
+    payload = _json(engine, "")
+    assert payload["progress"]["savings"]["latency_ms"] == 7
+
+
 def test_snapshot_items_carry_token_estimates():
     from engine_support import Chat, demote, pytest_failure_with_passes
     engine = _bound()
