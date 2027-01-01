@@ -152,3 +152,37 @@ def test_loaded_offsets_are_clamped():
     assert tuner.load({"version": 1, "bias": 0, "offsets": [100, -100, 100, -100, 100]})
     low, high = 0.55, 1.45
     assert all(low <= o <= high for o in tuner._offsets)
+
+
+@pytest.mark.parametrize("bias,expected", [
+    (-1.0, "cleaning up earlier"),
+    (-0.5, "cleaning up earlier"),
+    (-0.1, "balanced"),
+    (0.0, "balanced"),
+    (0.1, "balanced"),
+    (0.5, "keeping more detail"),
+    (1.0, "keeping more detail"),
+])
+def test_posture_follows_bias_direction(bias, expected):
+    assert Tuner(bias).posture() == expected
+
+
+def test_posture_combines_bias_and_live_signals():
+    neutral = Tuner(0.0)
+    neutral.signal("original_reread")
+    assert neutral.posture() == "keeping more detail"
+
+    earlier = Tuner(0.0)
+    earlier.signal("host_summarized", count=2)
+    assert earlier.posture() == "cleaning up earlier"
+
+    save = Tuner(-0.5)
+    assert save.posture() == "cleaning up earlier"
+    for _ in range(4):
+        save.signal("original_reread", count=3)
+        for _ in range(3):
+            save.tick()
+    assert save.posture() == "keeping more detail"
+    for _ in range(400):
+        save.tick()
+    assert save.posture() == "cleaning up earlier"
