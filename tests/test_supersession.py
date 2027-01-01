@@ -496,10 +496,16 @@ def test_a_snapshot_is_superseded_by_any_later_snapshot_of_the_same_tool(transcr
     [
         ("git status", "git status -s"),
         ("git status", "git status --short --branch"),
+        ("git status", "git status -sb"),
+        ("git status --ignored", "git status -s --ignored"),
         ("ls", "ls -la"),
         ("ls src", "ls -la src"),
+        ("ls -la src", "ls -alh src"),
+        ("ls -A src", "ls -a src"),
         ("git diff --stat", "git diff --stat --color"),
         ("git diff --stat main..HEAD", "git diff --shortstat main..HEAD --stat"),
+        ("git diff --cached --stat", "git diff --staged --stat"),
+        ("git diff --cached --stat", "git diff --stat --cached --color"),
     ],
 )
 def test_terminal_state_snapshots_form_families(transcript, first, later):
@@ -520,6 +526,38 @@ def test_terminal_state_snapshots_form_families(transcript, first, later):
     ],
 )
 def test_different_families_do_not_supersede(transcript, first, later):
+    t = transcript(
+        ("terminal", {"command": first}, run("state 1")),
+        ("terminal", {"command": later}, run("state 2")),
+    )
+    assert t.why(0) is None
+
+
+@pytest.mark.parametrize(
+    "first, later",
+    [
+        ("git diff --cached --stat", "git diff --stat"),
+        ("git diff --stat --staged", "git diff --stat"),
+        ("git diff --stat", "git diff --cached --stat"),
+        ("git diff --stat --diff-filter=M", "git diff --stat"),
+        ("git diff --stat -w", "git diff --stat"),
+        ("git diff --stat --no-index a b", "git diff --stat a b"),
+        ("git status --ignored", "git status"),
+        ("git status", "git status -uno"),
+        ("git status -uall", "git status"),
+        ("git status -v", "git status"),
+        ("ls -la src", "ls src"),
+        ("ls -a src", "ls src"),
+        ("ls -l src", "ls src"),
+        ("ls -la src", "ls -lh src"),
+        ("ls -laR src", "ls -R src"),
+        ("ls -a src", "ls -A src"),
+        ("ls -d src", "ls src"),
+        ("ls src", "ls -d src"),
+        ("git diff -- --stat", "git diff --stat"),
+    ],
+)
+def test_scope_changing_flags_do_not_supersede(transcript, first, later):
     t = transcript(
         ("terminal", {"command": first}, run("state 1")),
         ("terminal", {"command": later}, run("state 2")),
