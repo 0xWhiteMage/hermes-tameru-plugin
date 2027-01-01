@@ -317,12 +317,54 @@ class ActivityState:
         return self.confirm(changes, messages, allow_missing=True, protected_refs=protected_refs)
 
 
+def _split_args_nt(raw: str) -> list[str]:
+    """Windows ``/tameru`` argument splitting: keep backslashes literal in paths
+    (``--db C:\\state.db``) while concatenating adjacent quoted segments and honoring
+    POSIX single-quote escaping (``'Don'\\''t'``) emitted by Desktop."""
+    tokens: list[str] = []
+    buf: list[str] = []
+    in_token = False
+    quote: str | None = None
+    i = 0
+    n = len(raw)
+    while i < n:
+        ch = raw[i]
+        if quote is not None:
+            if ch == quote:
+                quote = None
+            else:
+                buf.append(ch)
+            i += 1
+        elif ch.isspace():
+            if in_token:
+                tokens.append("".join(buf))
+                buf.clear()
+                in_token = False
+            i += 1
+        elif ch in ("'", '"'):
+            quote = ch
+            in_token = True
+            i += 1
+        elif ch == "\\" and i + 1 < n and raw[i + 1] == "'":
+            buf.append("'")
+            in_token = True
+            i += 2
+        else:
+            buf.append(ch)
+            in_token = True
+            i += 1
+    if quote is not None:
+        raise ValueError("No closing quotation")
+    if in_token:
+        tokens.append("".join(buf))
+    return tokens
+
+
 def _split_args(raw: str) -> list[str]:
     """``/tameru`` arguments. POSIX shlex eats backslashes, which mangles Windows paths
-    (``--db C:\\state.db``); there keep them literal and drop one layer of surrounding quotes."""
+    (``--db C:\\state.db``); on Windows keep them literal while still parsing POSIX single-quote escapes."""
     if os.name == "nt":
-        return [t[1:-1] if len(t) > 1 and t[0] == t[-1] and t[0] in "\"'" else t
-                for t in shlex.split(raw, posix=False)]
+        return _split_args_nt(raw)
     return shlex.split(raw)
 
 
