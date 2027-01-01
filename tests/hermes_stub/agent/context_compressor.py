@@ -708,10 +708,29 @@ class ContextCompressor(ContextEngine):
         result[idx] = {**msg, "content": _summarize_tool_result(tool_name, tool_args, content)}
         return True
 
+    def _known_context_length(self) -> int:
+        """The window, or 0 for a double built without ``__init__`` that was never given one."""
+        return getattr(self, "context_length", 0) or 0
+
+    @staticmethod
+    def _effective_input_window(context_length: int, max_tokens: int | None) -> int:
+        """Usable input budget: the window minus the output reservation, or the whole window when the reservation
+        is unset or leaves nothing."""
+        effective_window = context_length - (max_tokens or 0)
+        return effective_window if effective_window > 0 else context_length
+
     def _tail_soft_ceiling(self, token_budget: int) -> int:
         """Optional tail rows may overrun the budget by 1.5x so whole rows are kept, but never past
         ``TAIL_MAX_CONTEXT_FRACTION`` of the window — on a small window the overrun alone was a third
         of the request. Required anchors and atomic tool groups may still exceed it."""
+        ceiling = int(token_budget * 1.5)
+        ctx = self._known_context_length() or 0
+        if ctx > 0:
+            ceiling = min(ceiling, int(ctx * TAIL_MAX_CONTEXT_FRACTION))
+        return max(ceiling, token_budget)
+
+    def _tail_soft_ceiling_pinned(self, token_budget: int) -> int:
+        """Hermes before the declared-fields refactor read the window with a getattr probe."""
         ceiling = int(token_budget * 1.5)
         ctx = getattr(self, "context_length", 0) or 0
         if ctx > 0:
@@ -762,8 +781,9 @@ class ContextCompressor(ContextEngine):
         pending = _pending_tool_round(messages)
         if pending and pending.start > 0 and messages[pending.start - 1].get("tool_calls"):
             pending = range(pending.start - 1, pending.stop)
-        window = getattr(self, "context_length", 0) or 0
-        hard_share = int(window * TAIL_MAX_CONTEXT_FRACTION) if window else 10**12
+        input_window = self._effective_input_window(
+            self._known_context_length() or 0, getattr(self, "max_tokens", None))
+        hard_share = int(input_window * TAIL_MAX_CONTEXT_FRACTION) if input_window else 10**12
         return pending if sum(_estimate_msg_budget_tokens(messages[i]) for i in pending) <= hard_share else range(0)
 
     def _prune_old_tool_results(
@@ -813,7 +833,7 @@ class ContextCompressor(ContextEngine):
 
     def _head_exceeds_window(self, messages: List[Dict[str, Any]], head: range) -> bool:
         """Whether the rows at *head* alone estimate above the context window (mirrors Hermes main)."""
-        window = getattr(self, "context_length", 0)
+        window = self._known_context_length()
         if not isinstance(window, int) or isinstance(window, bool) or window <= 0:
             return False
         return sum(
@@ -845,7 +865,7 @@ class ContextCompressor(ContextEngine):
             return messages, 0
         session_db = getattr(self, "_session_db", None)
         session_id = getattr(self, "_session_id", "")
-        if session_db and session_id and not callable(getattr(session_db, "archive_and_compact", None)):
+        if session_db and not (session_id and callable(getattr(session_db, "archive_and_compact", None))):
             return messages, 0
         pruned_msgs, pruned_count = self._prune_outside_protected_head(
             messages, protect_tail_count=self.protect_last_n, protect_tail_tokens=None,
