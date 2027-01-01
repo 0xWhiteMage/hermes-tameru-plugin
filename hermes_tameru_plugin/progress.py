@@ -163,6 +163,8 @@ def _event_line(event: dict) -> str:
             return f"{when}  you paused Tameru"
         if change == "resume":
             return f"{when}  you resumed Tameru"
+        if change == "reset":
+            return f"{when}  you reset Tameru"
         bias = event.get("bias")
         label = ("saving space" if isinstance(bias, (int, float)) and bias < -0.33
                  else "keeping detail" if isinstance(bias, (int, float)) and bias > 0.33 else "balanced")
