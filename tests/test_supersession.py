@@ -459,7 +459,19 @@ def test_a_directory_change_between_two_identical_commands_keeps_the_earlier_res
     assert t.why(2) == (3, "repeated-call")
 
 
-@pytest.mark.parametrize("command", ["cat /srv/app/config.yaml", "ls /srv/app", "tail -n 20 /var/log/app.log", "ps aux", "df -h"])
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat /srv/app/config.yaml",
+        "ls /srv/app",
+        "ls -w 80 /srv/app",
+        "tail -n 20 /var/log/app.log",
+        "find /srv/app -maxdepth 2",
+        "du -d 1 /srv/app",
+        "ps aux",
+        "df -h",
+    ],
+)
 def test_a_command_that_cannot_depend_on_the_directory_survives_a_cd(transcript, command):
     t = transcript(
         ("terminal", {"command": command}, run("out")),
@@ -467,6 +479,31 @@ def test_a_command_that_cannot_depend_on_the_directory_survives_a_cd(transcript,
         ("terminal", {"command": command}, run("out")),
     )
     assert t.why(0) is not None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "find -maxdepth 2",
+        "du -d 1",
+        "rg 404",
+        "grep -rn 500",
+        "ls -w 80",
+        "rg /api/v1",
+        "grep -rn /api/v1",
+        "rg -C 3 /api/v1",
+        "grep -rn -e /api/v1 -e /api/v2",
+    ],
+)
+def test_numeric_operands_and_slash_patterns_without_path_do_not_survive_a_cd(transcript, command):
+    t = transcript(
+        ("terminal", {"command": command}, run("dir-a")),
+        ("terminal", {"command": "cd sub"}, run("")),
+        ("terminal", {"command": command}, run("dir-b")),
+        ("terminal", {"command": command}, run("dir-b")),
+    )
+    assert t.why(0) is None
+    assert t.why(2) == (3, "repeated-call")
 
 
 def test_a_recursive_listing_is_not_replaced_by_a_shallow_one(transcript):
