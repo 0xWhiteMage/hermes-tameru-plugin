@@ -524,6 +524,7 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
         self._settings = settings
         if known_zero:
             self.__dict__["_tameru_native_max_tokens"] = 0
+        self._init_policy(settings)
         self._scaled_prune = scaled
         self._scale_prune_trigger()
         self._warnings = warnings
@@ -551,7 +552,6 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
         self._wall_fired = 0                      # passes cut short by the pass_wall_ms bound (telemetry)
         self._pass_times_ms: deque = deque(maxlen=4096)  # wall-clock ms of recent passes, scope open to return (telemetry)
         self._transactions = _Transactions()
-        self._init_policy(self._settings)
         self._activity = ActivityState()
         self._activity_registry = SessionRegistry()
         self._expand_injected = False
@@ -642,7 +642,7 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
         # catalogue lookup over the network. Hermes sizes the engine with update_model right after building it, and
         # that call lands here again with the window known. A host without lazy window resolution (no
         # ``_resolved_context_length`` attribute) has the window already and is scaled straight away.
-        if getattr(self, "_scaled_prune", False) and self._settings.policy_mode == "plan":
+        if getattr(self, "_scaled_prune", False) and self._policy.controls.mode == "plan":
             # The plugin-supplied prune trigger is adaptive machinery: under ``plan`` only
             # Hermes' own moments act (its compaction, or a user-configured prune). Zeroing
             # needs no window, so it applies before the resolution gate — a host that never
@@ -789,6 +789,7 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
         with self._activity.lifecycle_lock:
             previous = getattr(self, "_session_id", "") or ""
             previous_db = getattr(self, "_session_db", None)
+            previous_mode = self._policy.controls.mode
             current = session_id or ''
             rotation = ((previous, current) == getattr(self, '_activity_rotation', None)
                         and previous_db is session_db)
@@ -800,6 +801,8 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
             from .session_policy import bind_controls
             from .session_tuner import bind_tuner
             bind_controls(self, rotation=rotation)
+            if self._policy.controls.mode != previous_mode:
+                self._scale_prune_trigger()
             bind_tuner(self, rotation=rotation)
             from .session_edits import bind_edits
             bind_edits(self, rotation=rotation)
@@ -1221,8 +1224,9 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
     # ---- public overrides: scope only ---------------------------------------------------------
     def _settings_for_plan(self, plan):
         if plan is None:
-            return self._settings
+            return dataclass_replace(self._settings, policy_mode=self._policy.controls.mode)
         return dataclass_replace(self._settings,
+            policy_mode=plan.controls.mode,
             max_extract_chars=plan.retention.extract_chars,
             brief_chars=plan.retention.brief_chars,
             retained_extract_budget_chars=plan.retention.retained_chars,
@@ -1237,10 +1241,7 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
                 fut.cancel()  # the pool has one thread: a pass never queues behind warm jobs
             self._warm.clear()
             self._transactions.clear()
-            fields.setdefault("settings", self._settings)
-            plan = fields.get("plan")
-            if plan is not None:
-                fields["settings"] = self._settings_for_plan(plan)
+            fields["settings"] = self._settings_for_plan(fields.get("plan"))
             self._transactions.active = True
             return _Pass(budget=self._settings.pass_char_budget, messages=messages,
                          wall_ms=fields["settings"].pass_wall_ms, started=time.perf_counter(),
@@ -1344,7 +1345,7 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
                 kwargs = {k: v for k, v in kwargs.items() if k != "cold_cache"}
         if not (self._settings.enabled and self._seams.demote):
             return parent(messages, current_tokens, *args, **kwargs)
-        if not cold_cache and self._settings.policy_mode == "plan":
+        if not cold_cache and self._policy.controls.mode == "plan":
             if not self._settings.plan_native_warm_prunes:
                 # HP5: the per-request warm prune spends a cache break the plan policy does not
                 # authorize — decline so Hermes' flow reaches should_compress / compaction.
@@ -1404,7 +1405,7 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
         """The regrowth re-arm applies to the plugin's own, window-scaled trigger; a user's or caller's value is Hermes'."""
         return (
             bool(getattr(self, "_scaled_prune", False)) and self._settings.prune_regrowth_ratio > 0
-            and self._settings.policy_mode != "plan"
+            and self._policy.controls.mode != "plan"
             and prune_trigger_follows_window(self._settings, self._policy_threshold_tokens())
         )
 
@@ -1470,7 +1471,7 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
         parent = super().compress
         fenced = check_attempt(self)
         self._observe_activity(messages)
-        if self._settings.policy_mode == "plan":
+        if self._policy.controls.mode == "plan":
             from . import plan_pass
             plan_pass.observe_body(self, message_budget_tokens(messages))
         if not (self._settings.enabled and self._seams.demote):
@@ -1479,7 +1480,7 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
                 memory_context=memory_context, **kwargs,
             )
         if (
-            self._settings.policy_mode == "plan" and self._settings.plan_replace_compaction
+            self._policy.controls.mode == "plan" and self._settings.plan_replace_compaction
             and not force
         ):
             # HP3: one deep prune may replace this compaction — never when the caller forced one.
@@ -1510,7 +1511,7 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
         # prepare only when the parent produced a committed-looking new candidate;
         # a no-op result carries no cache, telemetry or UI claim.
         if isinstance(result, list) and result and result is not messages:
-            if self._settings.policy_mode == "plan":
+            if self._policy.controls.mode == "plan":
                 from . import plan_pass
                 plan_pass.note_compaction(self)
         if isinstance(result, list) and result and result is not messages and (
