@@ -204,10 +204,10 @@ def _stages(controls: Controls, current: PlanningInput, limit: int | None, proje
     usable = STAGES[1:]
     if current.full:
         return usable
-    light_ceiling, strong_floor = (0.65, 0.85) if limit is not None else (0.75, 1.00)
-    if projected is None or projected < light_ceiling:
+    strong_floor = 0.85 if limit is not None else 1.00
+    if projected is None or projected < strong_floor:
         return usable[:1]
-    return usable[:2] if projected < strong_floor else usable
+    return usable
 
 
 def _retention(controls: Controls, base: Retention, stage: str, limit: int | None,
