@@ -226,6 +226,124 @@ def test_a_keep_survives_a_restart_and_applies_again_once_the_row_is_back():
     assert result is not None and result[idx]["content"] == original
 
 
+def _two_shortened(db=None, **settings):
+    """An engine, live history with two shortened tool rows, their indexes, refs, originals and deltas."""
+    engine = _build(db, **settings)
+    chat = Chat("why did the gateway time out?")
+    idx1 = chat.tool("terminal", {"command": "pytest -q a"}, pytest_failure_with_passes())
+    idx2 = chat.tool("terminal", {"command": "pytest -q b"}, pytest_failure_with_passes())
+    messages = chat.finish()
+    orig1 = parse_payload(messages[idx1]["content"]).inner
+    orig2 = parse_payload(messages[idx2]["content"]).inner
+    archive_rows = [dict(messages[idx1]), dict(messages[idx2])]
+    changed1, out = demote(engine, messages, idx1)
+    changed2, out = demote(engine, out, idx2)
+    assert changed1 and changed2
+    engine._observe_activity(out)
+    items = engine.activity_snapshot()["items"]
+    refs = [item["ref"] for item in items]
+    assert len(refs) == 2
+    delta1 = len(orig1) - len(out[idx1]["content"])
+    delta2 = len(orig2) - len(out[idx2]["content"])
+    return engine, out, archive_rows, refs[0], refs[1], delta1, delta2
+
+
+def test_a_resumed_keep_records_its_delta_and_enforces_the_held_budget_on_later_edits():
+    db = _MetaDB()
+    engine, out, archive_rows, ref1, ref2, delta1, delta2 = _two_shortened(db)
+    engine.edit_change("keep", ref1)
+    db.get_messages = lambda session_id, include_compacted=False, **kw: list(archive_rows)
+
+    restarted = _build(db)
+    _turn(restarted)
+    assert restarted.select_context(out, conversation_messages=out) is not None
+    assert restarted._edits.held_chars() == delta1 > 0
+
+    # Budget fits either output alone, but not both together.
+    # held_budget_chars(threshold) == int(threshold * 0.15) * 4
+    single_max = max(delta1, delta2)
+    combined = delta1 + delta2
+    threshold = int((single_max + (combined - single_max) // 2) / 0.6)
+    budget = held_budget_chars(threshold)
+    assert single_max <= budget < combined
+    restarted.threshold_tokens = threshold
+
+    with pytest.raises(PolicyError, match="Keep limit reached"):
+        restarted.edit_change("keep", ref2)
+    with pytest.raises(PolicyError, match="Too big"):
+        restarted.edit_change("restore", ref2)
+    assert ref2 not in restarted._edits.entries
+
+
+def test_a_resumed_keep_enforces_held_budget_and_crowding_even_before_first_overlay(monkeypatch):
+    db = _MetaDB()
+    engine, out, archive_rows, ref1, ref2, delta1, delta2 = _two_shortened(db)
+    engine.edit_change("keep", ref1)
+    db.get_messages = lambda session_id, include_compacted=False, **kw: list(archive_rows)
+
+    restarted = _build(db)
+    restarted._observe_activity(out)
+
+    # 1) Held-budget check before any _edits_overlay turn has run.
+    single_max = max(delta1, delta2)
+    combined = delta1 + delta2
+    threshold = int((single_max + (combined - single_max) // 2) / 0.6)
+    assert single_max <= held_budget_chars(threshold) < combined
+    restarted.threshold_tokens = threshold
+    with pytest.raises(PolicyError, match="Keep limit reached"):
+        restarted.edit_change("keep", ref2)
+
+    # 2) Crowding check with pending resumed Keep + new Restore exceeding threshold.
+    monkeypatch.setattr(edits_module, "held_budget_chars", lambda _threshold: 10**9)
+    restarted.threshold_tokens = 100_000
+    restarted.last_real_prompt_tokens = 100_000 - (delta2 // 4) - 10   # ref2 alone fits; ref1 + ref2 crowds
+    assert restarted.last_real_prompt_tokens + ((delta1 + delta2) // 4) > restarted.threshold_tokens
+    with pytest.raises(PolicyError, match="Memory nearly full"):
+        restarted.edit_change("restore", ref2)
+    assert ref2 not in restarted._edits.entries
+
+
+def test_rekeeping_an_applied_resumed_keep_does_not_double_count_its_delta():
+    db = _MetaDB()
+    engine, out, idx, ref, original = _shortened(db)
+    engine.edit_change("keep", ref)
+    delta = len(original) - len(out[idx]["content"])
+    db.get_messages = lambda session_id, include_compacted=False, **kw: [engine._archive_row]
+
+    restarted = _build(db)
+    _turn(restarted)
+    overlaid = restarted.select_context(out, conversation_messages=out)
+    assert overlaid is not None
+    _sent(restarted, overlaid)
+    restarted._activity_registry.observe_response(session_id="s1", api_request_id="t1:api:1")
+    assert restarted.activity_snapshot()["edits"][ref]["state"] == "applied"
+
+    # Budget fits ref once (not twice), and last_real_prompt_tokens already includes ref.
+    threshold = int((delta * 1.2) / 0.6)
+    assert delta <= held_budget_chars(threshold) < delta * 2
+    restarted.threshold_tokens = threshold
+    restarted.last_real_prompt_tokens = threshold - 1
+    assert restarted.edit_change("keep", ref)["message"].startswith("Kept.")
+
+
+def test_re_restoring_an_expired_edit_does_not_subtract_its_delta_from_held_budget():
+    engine, out, _archive_rows, ref1, ref2, delta1, delta2 = _two_shortened()
+    engine.edit_change("restore", ref1)
+    for _ in range(RESTORE_TURNS + 1):
+        _turn(engine)
+    assert engine.activity_snapshot()["edits"][ref1]["state"] == "expired"
+
+    engine.edit_change("keep", ref2)
+    single_max = max(delta1, delta2)
+    combined = delta1 + delta2
+    threshold = int((single_max + (combined - single_max) // 2) / 0.6)
+    assert single_max <= held_budget_chars(threshold) < combined
+    engine.threshold_tokens = threshold
+
+    with pytest.raises(PolicyError, match="Too big"):
+        engine.edit_change("restore", ref1)
+
+
 def test_unkeep_clears_a_failed_edit_after_the_row_leaves_history():
     engine, out, idx, ref, original = _shortened()
     engine.edit_change("restore", ref)
