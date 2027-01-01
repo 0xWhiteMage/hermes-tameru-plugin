@@ -47,7 +47,8 @@ class EditState:
         if kind not in KINDS:
             raise ValueError("kind")
         current = self.entries.get(ref)
-        if current and current["kind"] == "keep" and kind == "restore":
+        if (current and current["kind"] == "keep"
+                and current["state"] in ("pending", "applied") and kind == "restore"):
             return
         self.entries[ref] = {"kind": kind, "state": "pending", "reason": "", "delta": max(0, int(delta_chars)),
                              "since": self.turn, "begun": None}
