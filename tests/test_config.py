@@ -962,3 +962,46 @@ def test_the_long_env_name_wins_over_the_short_one():
 def test_short_names_apply_only_to_the_documented_switches():
     settings, _warnings = load_settings(env={"TAMERU_MIN_TOOL_CHARS": "123"})
     assert settings.min_tool_chars != 123
+
+
+def test_invalid_long_env_falls_through_to_short_env_alias(hermes_config):
+    hermes_config(plugin_config(edits=True))
+    settings, warnings = load_settings(
+        FakeCtx({"edits": True}),
+        env={ENV + "EDITS": "bogus", "TAMERU_EDITS": "off"},
+    )
+    assert settings.edits is False
+    assert len(warnings) == 1 and ENV + "EDITS" in warnings[0]
+
+
+def test_invalid_long_and_short_env_fall_through_to_ctx_get_config(hermes_config):
+    hermes_config(plugin_config(edits=True))
+    settings, warnings = load_settings(
+        FakeCtx({"edits": False}),
+        env={ENV + "EDITS": "bogus", "TAMERU_EDITS": "still_bogus"},
+    )
+    assert settings.edits is False
+    assert len(warnings) == 2
+    assert ENV + "EDITS" in warnings[0] and "TAMERU_EDITS" in warnings[1]
+
+
+def test_invalid_env_falls_through_to_ctx_get_config_before_settings_file(hermes_config):
+    hermes_config(plugin_config(min_tool_chars=500, edits=True))
+    settings, warnings = load_settings(
+        FakeCtx({"min_tool_chars": 600, "edits": False}),
+        env={ENV + "MIN_TOOL_CHARS": "lots", "TAMERU_EDITS": "bogus"},
+    )
+    assert (settings.min_tool_chars, settings.edits) == (600, False)
+    assert len(warnings) == 2
+    assert any(ENV + "MIN_TOOL_CHARS" in w for w in warnings)
+    assert any("TAMERU_EDITS" in w for w in warnings)
+
+
+def test_valid_long_env_wins_over_invalid_short_env_without_warning(hermes_config):
+    hermes_config(plugin_config(edits=False))
+    settings, warnings = load_settings(
+        FakeCtx({"edits": False}),
+        env={ENV + "EDITS": "on", "TAMERU_EDITS": "bogus"},
+    )
+    assert settings.edits is True
+    assert warnings == []

@@ -409,7 +409,7 @@ def _load_settings(ctx: Any, env: Mapping[str, str], warnings: list[str]) -> Tam
     for name, parse in _SETTING_PARSERS.items():
         env_name = ENV_PREFIX + name.upper()
         candidates: list[tuple[str, Any]] = [(env_name, env[env_name])] if env_name in env else []
-        if not candidates and name in _SHORT_ENV_SWITCHES:
+        if name in _SHORT_ENV_SWITCHES:
             short = SHORT_ENV_PREFIX + name.upper()          # the documented emergency switches: TAMERU_EDITS=off ...
             if short in env:
                 candidates.append((short, env[short]))
