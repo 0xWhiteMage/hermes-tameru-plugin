@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import re
+from types import SimpleNamespace
 
 import pytest
 from engine_support import Chat, demote, make_engine, pytest_failure_with_passes
@@ -178,3 +179,45 @@ def test_the_parent_directory_is_cleaned_and_capped_like_a_name():
     assert all(re.fullmatch(r"[\w.\- +@/]+", item) for item in shown)
     long = written_files(_writes("d" * 300 + "/x.py", "a/x.py"))
     assert all(len(item) <= 41 + 1 + 80 for item in long)
+
+
+def test_parallel_tool_calls_reusing_tool_call_id_preserve_all_written_files():
+    same_id = {"role": "assistant", "content": "", "tool_calls": [
+        {"id": "call_0", "type": "function", "function": {"name": "write_file", "arguments": json.dumps({"path": "src/a.py", "content": "1"})}},
+        {"id": "call_0", "type": "function", "function": {"name": "patch", "arguments": json.dumps({"path": "src/b.py"})}},
+        {"id": "call_0", "type": "function", "function": {"name": "write_file", "arguments": json.dumps({"path": "lib/a.py", "content": "2"})}},
+    ]}
+    assert written_files([same_id]) == ["src/a.py", "b.py", "lib/a.py"]
+
+
+def test_non_write_call_reusing_tool_call_id_does_not_erase_write():
+    mixed = {"role": "assistant", "content": "", "tool_calls": [
+        {"id": "call_0", "type": "function", "function": {"name": "write_file", "arguments": json.dumps({"path": "src/keep.py", "content": "x"})}},
+        {"id": "call_0", "type": "function", "function": {"name": "read_file", "arguments": json.dumps({"path": "src/other.py"})}},
+    ]}
+    assert written_files([mixed]) == ["keep.py"]
+
+
+def test_parallel_writes_without_tool_call_id_or_as_objects_are_preserved():
+    missing_ids = {"role": "assistant", "content": "", "tool_calls": [
+        {"type": "function", "function": {"name": "write_file", "arguments": json.dumps({"path": "src/x.py"})}},
+        {"id": "", "type": "function", "function": {"name": "patch", "arguments": json.dumps({"path": "src/y.py"})}},
+    ]}
+    assert written_files([missing_ids]) == ["x.py", "y.py"]
+
+    obj_calls = {"role": "assistant", "content": "", "tool_calls": [
+        SimpleNamespace(id="call_0", function=SimpleNamespace(name="write_file", arguments=json.dumps({"path": "src/one.py"}))),
+        SimpleNamespace(id="call_0", function=SimpleNamespace(name="patch", arguments=json.dumps({"path": "src/two.py"}))),
+    ]}
+    assert written_files([obj_calls]) == ["one.py", "two.py"]
+
+
+def test_manifest_note_keeps_parallel_writes_with_reused_tool_call_id():
+    engine, out = _engine_with_one_shortened_output()
+    parallel = {"role": "assistant", "content": "", "tool_calls": [
+        {"id": "call_0", "type": "function", "function": {"name": "write_file", "arguments": json.dumps({"path": "/work/first.py", "content": "1"})}},
+        {"id": "call_0", "type": "function", "function": {"name": "patch", "arguments": json.dumps({"path": "/work/second.py"})}},
+        {"id": "call_0", "type": "function", "function": {"name": "read_file", "arguments": json.dumps({"path": "/work/ignored.py"})}},
+    ]}
+    note = engine.manifest_for_turn(out + [parallel])
+    assert note and "first.py, second.py" in note and "ignored.py" not in note
