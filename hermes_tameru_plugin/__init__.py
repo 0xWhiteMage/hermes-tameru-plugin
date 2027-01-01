@@ -136,6 +136,21 @@ def register(ctx: Any) -> None:
     except Exception as exc:
         logger.warning('tameru: could not register request observer: %r', exc)
     try:
+        registry = getattr(engine, '_activity_registry', None)
+        if registry is not None:
+            if active and settings.v2_shadow_log:
+                from .v2_shadow import shadow_for
+                shadow = getattr(registry, 'v2_shadow', None)
+                if shadow is None or getattr(shadow, 'log_path', None) != settings.v2_shadow_log:
+                    shadow = shadow_for(settings.v2_shadow_log)
+                    if shadow is None:
+                        logger.warning('tameru: v2_shadow_log is set but names no writable log path; v2 shadow recording is off')
+                    registry.v2_shadow = shadow
+            else:
+                registry.v2_shadow = None
+    except Exception as exc:
+        logger.warning('tameru: could not configure v2 shadow recording: %r', exc)
+    try:
         add_section = getattr(ctx, 'register_system_prompt_section', None)
         if (active and settings.expand_tool and not settings.lazy_tool and callable(add_section)
                 and isinstance(getattr(ctx, 'plugin_id', None), str)):

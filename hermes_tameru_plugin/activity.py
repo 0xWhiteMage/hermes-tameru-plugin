@@ -335,6 +335,7 @@ class SessionRegistry:
         self._lock = threading.RLock()
         self.post_message: Callable[[str], Any] | None = None
         self.commands_available = False
+        self.v2_shadow = None
 
     def __deepcopy__(self, memo):
         return self
@@ -396,7 +397,7 @@ class SessionRegistry:
 
     def observe_request(self, *, session_id='', model=None, provider=None, base_url=None,
                         api_mode=None, request=None, started_at=None, api_request_id='',
-                        request_messages=None, **_ignored):
+                        request_messages=None, retry_count=0, **_ignored):
         engine = self.resolve(session_id)
         if engine is not None:
             # The request that carries any Keep or Restore has started; it counts as applied only once the provider answers.
@@ -405,6 +406,14 @@ class SessionRegistry:
                 session_id=session_id, lifecycle_id=engine._activity.lifecycle_id,
                 model=model, provider=provider, base_url=base_url, api_mode=api_mode,
                 request=request, started_at=started_at)
+            shadow = self.v2_shadow
+            if shadow is not None and not retry_count:
+                try:
+                    shadow.submit(session_id=session_id, messages=request_messages, model=model,
+                                  provider=provider,
+                                  cache_hit_rate=engine.usage_snapshot().get("cache_hit_rate"))
+                except Exception:
+                    pass
 
     def observe_response(self, *, session_id='', api_request_id='', api_duration=None, started_at=None,
                          first_chunk_at=None, **_ignored):

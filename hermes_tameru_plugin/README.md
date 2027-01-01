@@ -119,6 +119,10 @@ many sessions can lower `store_max_chars`. See the
 - Credential-like originals are not put into Tameru's store. This does not claim
   that Hermes' own transcript or model requests contain no sensitive content.
 - Telemetry is off unless `telemetry_log` is configured.
+- `v2_shadow_log` optionally records what the unreleased v2 engine would have sent for each request, in the
+  background and without changing any request. It writes content-free counts to the named JSONL file; read it with
+  `python scripts/v2_shadow_report.py LOG`. The numbers are token estimates with best-case cache reuse — they say
+  nothing about answer quality — and the recorder costs CPU and up to ~64 MB of memory while it runs.
 - Use the default `plugins.isolation: in_process`. Under `host` isolation,
   archive-backed recovery after restart is limited.
 

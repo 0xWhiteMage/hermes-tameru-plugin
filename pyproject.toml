@@ -22,12 +22,44 @@ dev = ["pytest>=7", "ruff>=0.5", "pyyaml>=6", "setuptools>=61", "hypothesis>=6"]
 tameru = "hermes_tameru_plugin"
 
 # tests/ is deliberately not packaged. New plugin modules live directly in hermes_tameru_plugin/
-# (covered by the first entry); the vendored engine is the second.
+# (covered by the first entry); the vendored engines are the tameru* entries.
 [tool.setuptools]
-packages = ["hermes_tameru_plugin", "hermes_tameru_plugin.tameru"]
+packages = [
+    "hermes_tameru_plugin",
+    "hermes_tameru_plugin.tameru",
+    "hermes_tameru_plugin.tameru_v2",
+    "hermes_tameru_plugin.tameru_v2.analysis",
+    "hermes_tameru_plugin.tameru_v2.context_planner",
+    "hermes_tameru_plugin.tameru_v2.context_planner.v1",
+    "hermes_tameru_plugin.tameru_v2.context_planner.v2",
+    "hermes_tameru_plugin.tameru_v2.core",
+    "hermes_tameru_plugin.tameru_v2.core.preprocess",
+    "hermes_tameru_plugin.tameru_v2.evidence",
+    "hermes_tameru_plugin.tameru_v2.formats",
+    "hermes_tameru_plugin.tameru_v2.foundation",
+    "hermes_tameru_plugin.tameru_v2.intent",
+    "hermes_tameru_plugin.tameru_v2.model",
+    "hermes_tameru_plugin.tameru_v2.observation",
+    "hermes_tameru_plugin.tameru_v2.projection",
+    "hermes_tameru_plugin.tameru_v2.projection.codecs",
+    "hermes_tameru_plugin.tameru_v2.protocol",
+    "hermes_tameru_plugin.tameru_v2.runtime",
+    "hermes_tameru_plugin.tameru_v2.storage",
+    "hermes_tameru_plugin.tameru_v2.transcript",
+    "hermes_tameru_plugin.tameru_v2.transcript.mappers",
+    "hermes_tameru_plugin.tameru_v2.trust",
+    "hermes_tameru_plugin.tameru_v2.verification",
+]
 
 [tool.setuptools.package-data]
 hermes_tameru_plugin = ["plugin.yaml", "desktop/*.js", "tameru/*.json"]
+"hermes_tameru_plugin.tameru_v2" = [
+    "context_planner/v1/*.json",
+    "model/conformance/canonical-json/*.json",
+    "model/schemas/*.json",
+    "storage/conformance/*.json",
+    "transcript/conformance/*.json",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -40,7 +72,7 @@ markers = [
 
 [tool.ruff]
 line-length = 100
-extend-exclude = ["hermes_tameru_plugin/tameru", "tests/hermes_stub"]
+extend-exclude = ["hermes_tameru_plugin/tameru", "hermes_tameru_plugin/tameru_v2", "tests/hermes_stub"]
 
 [tool.ruff.lint]
 # Explicit, so a new ruff release that widens its defaults cannot turn a green tree red.
