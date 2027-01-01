@@ -501,6 +501,7 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
         self._store = OriginalStore(settings.store_max_entries, settings.store_max_chars)
         self._telemetry = Telemetry(settings.telemetry_log)
         self._manifest = ManifestState()
+        self._tool_revealed = False
         self._pins = PinState()
         self._reread_turn: dict[str, int] = {}     # ref -> turn of its last counted re-read
         self._plan_growth: deque = deque(maxlen=64)     # plan policy: observed per-step body growth (tokens)
@@ -672,6 +673,7 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
         for key, value in vars(self).items():
             if key not in self._CLONE_HOST_STATE:
                 setattr(clone, key, copy.deepcopy(value, memo))
+        clone._tool_revealed = False
         return clone
 
     def clone_for_agent(self) -> TameruContextEngine:
@@ -687,6 +689,8 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
         self._usage_ring.clear()
         self._edits = EditState()
         self._pins = PinState()
+        self._manifest = ManifestState()
+        self._tool_revealed = False
         self._edits_inflight = []
         self._edits_digests = {}
         self._edits_staged = {}

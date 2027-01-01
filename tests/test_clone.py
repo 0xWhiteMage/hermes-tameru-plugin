@@ -11,6 +11,8 @@ from engine_support import Chat, demote, make_engine, pytest_failure, pytest_fai
 
 from hermes_tameru_plugin.config import TameruSettings
 from hermes_tameru_plugin.engine import TameruContextEngine
+from hermes_tameru_plugin.lazy_tool import reveal_needed
+from hermes_tameru_plugin.manifest import SESSION_MAX_CHARS
 from hermes_tameru_plugin.render import parse_header
 
 
@@ -71,6 +73,33 @@ def test_a_clone_drops_the_bound_host_handles_the_source_keeps():
     for attr in ("prepared_compaction", "_session_db", "_persistence"):
         assert getattr(clone, attr, None) is None
         assert getattr(engine, attr) is not None
+
+
+@pytest.mark.parametrize("how", ["deepcopy", "clone_for_agent"])
+def test_a_copy_starts_with_a_fresh_manifest_and_unrevealed_tool(how):
+    engine = make_engine(TameruSettings(small_window_threshold_tokens=0, policy_mode="adaptive", lazy_tool=True))
+    chat = Chat("tests/test_orders.py::test_reserve_stock_rollback failed")
+    idx = chat.tool("terminal", {"command": "pytest -q"}, pytest_failure())
+    _, out = demote(engine, chat.finish(), idx)
+    engine._observe_activity(out)
+    first_note = engine.manifest_for_turn(out)
+    assert first_note
+    engine._manifest.sent_chars = SESSION_MAX_CHARS
+    assert reveal_needed(engine) is True
+    old_nonce = engine._manifest.nonce
+
+    clone = copy.deepcopy(engine) if how == "deepcopy" else engine.clone_for_agent()
+    assert clone._manifest is not engine._manifest
+    assert clone._manifest.sent_chars == 0
+    assert clone._manifest.last == ""
+    assert clone._manifest.nonce != old_nonce
+    assert clone._tool_revealed is False
+    assert reveal_needed(clone) is False
+    # the source engine keeps its own manifest state and revealed flag
+    assert engine._manifest.sent_chars == SESSION_MAX_CHARS
+    assert engine._manifest.last == first_note
+    assert engine._manifest.nonce == old_nonce
+    assert engine._tool_revealed is True
 
 
 def test_a_clone_works_as_an_engine():
