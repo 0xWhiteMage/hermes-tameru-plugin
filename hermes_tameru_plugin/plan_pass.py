@@ -26,7 +26,7 @@ from .hermes_compat import (
 )
 from .payload import content_hint, parse_payload
 from .query import _is_scaffolding, build_query, usable_query
-from .render import classify_render, make_ref
+from .render import make_ref
 from .supersede import build_index, superseded_by
 from .tool_pairing import call_id_table
 from .tameru.compress_context import _protected_facts, error_fingerprints
@@ -219,7 +219,6 @@ def plan_rows(engine, result, call_id_to_tool, min_prune_chars, rest, kw, scope)
         if (
             (not rest and not scope.full and tool in engine._exempt)
             or engine._known_render(msg) is not None
-            or classify_render(content) is not None
         ):
             items.append(keep)
             continue
