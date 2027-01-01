@@ -359,6 +359,56 @@ def test_a_secret_is_refused_over_the_command():
     assert result["ok"] is False and SECRET not in json.dumps(result)
 
 
+@pytest.mark.parametrize("text", [
+    "pass --lifecycle foo",
+    "check --lifecycle",
+    "--lifecycle",
+    "a --lifecycle b --lifecycle c",
+])
+def test_pin_text_containing_lifecycle_flag_is_pinned_verbatim_in_cli_mode(text):
+    engine = _engine()
+    out = engine._activity_registry.command(f"pin {text}", session_id="s1", platform="cli", source=None)
+    assert engine._pins.items == [text]
+    assert text in out
+
+
+@pytest.mark.parametrize("raw,expected", [
+    ("pin '--lifecycle'", "--lifecycle"),
+    ("pin 'pass --lifecycle foo'", "pass --lifecycle foo"),
+    ("pin pass --lifecycle foo", "pass --lifecycle foo"),
+    ("pin check --lifecycle", "check --lifecycle"),
+])
+def test_pin_text_containing_lifecycle_flag_works_in_json_mode_with_guard(raw, expected):
+    engine = _engine()
+    result = _run(engine, raw)
+    assert result["ok"] is True
+    assert result["pin"]["items"] == [expected]
+
+
+def test_pin_json_mode_still_enforces_lifecycle_guard_and_pin_help():
+    from hermes_tameru_plugin.pin_commands import PIN_HELP
+
+    engine = _engine()
+    life = engine._activity.lifecycle_id
+    def cmd(raw):
+        return json.loads(
+            engine._activity_registry.command(raw, session_id="s1", platform="desktop", source=None)
+        )
+
+    missing = cmd("--json pin keep the API stable")
+    assert missing["ok"] is False and "Refresh context details" in missing["error"]
+
+    stale = cmd("--json pin keep the API stable --lifecycle stale")
+    assert stale["ok"] is False and "active session changed" in stale["error"]
+
+    empty = cmd(f"--json pin --lifecycle {life}")
+    assert empty["ok"] is False and empty["error"] == PIN_HELP
+
+    malformed_unpin = cmd("--json unpin --lifecycle")
+    assert malformed_unpin["ok"] is False and malformed_unpin["error"] == PIN_HELP
+    assert engine._pins.items == []
+
+
 # ---- they stay with the chat ------------------------------------------------------------------------------
 def test_pins_survive_a_rebind_of_the_same_chat():
     db = _MetaDB()
