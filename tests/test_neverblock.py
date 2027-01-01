@@ -23,6 +23,7 @@ def _engine():
     e._warm = []
     e._wall_fired = 0
     e._settings = eng.TameruSettings()
+    e._init_policy(e._settings)
     e._settings_sha = "t"
     e._transactions = eng._Transactions()
     e._activity = ActivityState()
