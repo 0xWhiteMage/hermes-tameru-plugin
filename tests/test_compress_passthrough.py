@@ -238,3 +238,52 @@ def test_rejected_full_result_cannot_claim_the_installed_history(monkeypatch, re
     assert status["store"]["entries"] == 0
     assert status["telemetry"]["chars"]["before"] == 0
     assert status["activity"]["items"] == []
+
+
+def _one_row_history():
+    """A user-first transcript (no system row): current Hermes compresses it to the summary alone."""
+    chat = Chat("Find why tests/test_orders.py::test_reserve_stock_rollback failed.")
+    chat.messages.pop(0)
+    for i in range(6):
+        chat.tool("terminal", {"command": f"tail -n {100 + i} app.log"}, server_log(i))
+    messages = chat.finish("What failed?")
+    messages[-1]["content"] = "CURRENT TASK DETAIL " * 20_000
+    return messages
+
+
+@pytest.mark.real_hermes
+def test_discarded_one_row_candidate_cannot_claim_the_installed_history(monkeypatch):
+    """A one-row candidate is all mutable tail: its immutable prefix is empty, so the installed
+    head must still differ from the row the pass compressed away. Hermes discarding the candidate
+    leaves that row in place — the prepared plan must not commit against it."""
+    fake_summary_llm(monkeypatch)
+    engine = make_engine(TameruSettings(small_window_threshold_tokens=0))
+    messages = _one_row_history()
+    candidate = engine.compress(messages, 200_000, force=True)
+    assert isinstance(candidate, list) and len(candidate) == 1 and candidate[0]["role"] == "user"
+    pending = engine._transactions.pending
+    assert pending is not None and pending.tail_user_mutable and len(pending.expected) == 1
+
+    engine.on_turn_complete(messages)   # the candidate was discarded; the input stayed installed
+    status = engine.get_status()["tameru"]
+    assert status["store"]["entries"] == 0
+    assert status["telemetry"]["chars"]["before"] == 0
+    assert status["activity"]["items"] == []
+
+
+@pytest.mark.real_hermes
+def test_landed_one_row_candidate_with_mutated_tail_commits(monkeypatch):
+    """The same one-row candidate still commits when the host installs it and post-processes the
+    tail row (the TODO snapshot fold appends to the last user row's content)."""
+    fake_summary_llm(monkeypatch)
+    engine = make_engine(TameruSettings(small_window_threshold_tokens=0))
+    messages = _one_row_history()
+    candidate = engine.compress(messages, 200_000, force=True)
+    assert isinstance(candidate, list) and len(candidate) == 1
+
+    installed = copy.deepcopy(candidate)
+    installed[-1]["content"] += "\n\nCurrent TODOs:\n- Verify rollback." + " notes" * 100
+    engine.on_turn_complete(installed)
+    status = engine.get_status()["tameru"]
+    assert status["store"]["entries"] > 0
+    assert status["activity"]["items"]

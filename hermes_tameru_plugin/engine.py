@@ -79,6 +79,7 @@ from .hermes_compat import (
     refused_summary,
     persistence_session_reader,
     session_db_usable,
+    shortened_result,
     summarize_tool_result,
     tool_calls_by_id,
 )
@@ -121,7 +122,7 @@ from .render import (
     for_summary,
 )
 from .supersede import SupersessionIndex, build_index, superseded_by
-from .tool_pairing import lookup_call, pair_tool_results
+from .tool_pairing import call_id_table, lookup_call, pair_tool_results
 from .tameru.content_cache import content_key
 from .tameru.compress_context import (
     InliningGapMarker,
@@ -179,6 +180,21 @@ _VERSION_RE = re.compile(r"^version:\s*(\S+)", re.MULTILINE)
 
 def _base() -> type:
     return _Base if _Base is not None else object
+
+
+_CALLS_BY_INDEX: bool | None = None
+
+
+def _calls_by_index() -> bool:
+    """True when the host's prune seam takes an index-keyed ``calls`` map (current upstream main)."""
+    global _CALLS_BY_INDEX
+    if _CALLS_BY_INDEX is None:
+        try:
+            params = list(inspect.signature(_base()._demote_tool_result_at).parameters)
+            _CALLS_BY_INDEX = len(params) > 2 and params[2] == "calls"
+        except Exception:
+            _CALLS_BY_INDEX = False
+    return _CALLS_BY_INDEX
 
 
 class _ScreenedDecline:
@@ -339,6 +355,8 @@ class _Pass:
     started: float = 0.0                        # perf_counter at scope creation
     wall_fired: int = 0                         # demotes the wall cut to header rungs
     paired_calls: dict[int, tuple[str, Any]] | None = None   # occurrence-aware call of each result row
+    paired_table: dict | None = None                        # host pairing map re-keyed to call ids, once per pass
+    turn_start: int | None = None                           # user row where the running turn starts (the native prune restores it)
 
     def wall_left_ms(self) -> float:
         """Milliseconds of the wall budget still open; ``inf`` when the pass has none."""
@@ -928,8 +946,19 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
             return True
         if prepared.tail_user_mutable and expected:
             cut = len(expected) - 1
-            return (len(messages) > cut and isinstance(messages[cut], dict) and messages[cut].get('role') == 'user'
-                    and message_signatures(messages[:cut]) == expected[:cut])
+            if not (len(messages) > cut and isinstance(messages[cut], dict)
+                    and messages[cut].get('role') == 'user'):
+                return False
+            if cut == 0:
+                # A one-row candidate is all mutable tail, so its immutable prefix is empty and a
+                # discarded candidate would match any installed history opening with a user row.
+                # Require the installed head to differ from the row this pass compressed away.
+                source = prepared.scope.messages
+                head = message_signatures(messages[:1])
+                source_head = (message_signatures(source[:1])
+                               if isinstance(source, list) else None)
+                return bool(source_head) and head != source_head
+            return message_signatures(messages[:cut]) == expected[:cut]
         return False
 
     def _accept_prepared(self, prepared: _Prepared, messages: list[dict]) -> int:
@@ -1329,7 +1358,7 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
             return plan_pass.warm_prune(self, parent, messages, current_tokens, *args, **kwargs)
         if not cold_cache and self._policy.controls.mode not in ("legacy", "plan"):
             return self._adaptive_prune(messages, current_tokens, *args, **kwargs)
-        scope = self._new_scope(messages, cold=cold_cache)
+        scope = self._new_scope(messages, cold=cold_cache, turn_start=kwargs.get("turn_start"))
         token = _SCOPE.set(scope)
         started = time.perf_counter()
         try:
@@ -1490,10 +1519,12 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
                    for change in final_scope.changes.values())
         ):
             expected = message_signatures(result)
+            # Current Hermes may return a one-row candidate (the summary alone): it is all tail, so
+            # its last user row stays mutable while the single row must differ from the input's first.
             tail_user_mutable = bool(
-                len(result) > 1 and expected is not None
-                and isinstance(result[-1], dict) and result[-1].get("role") == "user"
-                and expected[:-1] != message_signatures(messages[:len(result) - 1])
+                expected is not None and isinstance(result[-1], dict) and result[-1].get("role") == "user"
+                and (expected[:-1] != message_signatures(messages[:len(result) - 1])
+                     if len(result) > 1 else expected != message_signatures(messages[:1]))
             )
             with self._activity.lifecycle_lock:
                 if (expected is not None and expected != message_signatures(messages)
@@ -1647,7 +1678,7 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
             self._telemetry.count("error", where="demote_unread")
             return False
         if excerpt_fits:
-            row_table = self._call_table_for(call_id_to_tool, msg, tool_name, tool_args)
+            row_table = self._call_table_for(call_id_to_tool, msg, tool_name, tool_args, row_index=idx)
             return parent(result, idx, row_table, min_prune_chars, *seam_rest, **kw)
         if self._settings.enabled and self._seams.demote:
             return self._demote_tool_result_at(result, idx, call_id_to_tool, min_prune_chars, *seam_rest, **kw)
@@ -1714,12 +1745,18 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
         return plan_pass.apply_plan_row(self, result, idx, entry, scope, settings)
 
     @staticmethod
-    def _call_table_for(call_id_to_tool: dict, msg: dict, tool: str, raw_args: Any) -> dict:
-        """``call_id_to_tool`` corrected for one result row when its id was reused."""
+    def _call_table_for(call_id_to_tool: dict, msg: dict, tool: str, raw_args: Any, *, row_index: int) -> dict:
+        """``call_id_to_tool`` corrected for one result row when its pairing was ambiguous.
+
+        Current upstream hands the seam an index-keyed ``calls`` map it reads as ``calls[row_index]``;
+        older Hermes keys the same map by ``tool_call_id``.
+        """
+        paired = (tool, raw_args)
+        if _calls_by_index():
+            return {row_index: paired}
         call_id = msg.get("tool_call_id")
         if not isinstance(call_id, str) or not call_id:
             return call_id_to_tool
-        paired = (tool, raw_args)
         if lookup_call(call_id_to_tool, call_id) == paired:
             return call_id_to_tool
         return {**call_id_to_tool, call_id: paired}
@@ -1729,10 +1766,15 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
         scope = _SCOPE.get()
         if scope is not None:
             if scope.paired_calls is None:
-                scope.paired_calls = pair_tool_results(result, call_id_to_tool)
-            return scope.paired_calls.get(idx, lookup_call(call_id_to_tool, result[idx].get("tool_call_id")))
-        return pair_tool_results(result, call_id_to_tool).get(
-            idx, lookup_call(call_id_to_tool, result[idx].get("tool_call_id")),
+                scope.paired_table = call_id_table(result, call_id_to_tool)
+                scope.paired_calls = pair_tool_results(result, scope.paired_table)
+            paired = scope.paired_calls.get(idx)
+            if paired is not None:
+                return paired
+            return lookup_call(scope.paired_table, result[idx].get("tool_call_id"))
+        table = call_id_table(result, call_id_to_tool)
+        return pair_tool_results(result, table).get(
+            idx, lookup_call(table, result[idx].get("tool_call_id")),
         )
 
 
@@ -1775,7 +1817,7 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
                 return self._apply_plan_row(result, idx, entry, scope, settings)
 
         shadow = [dict(msg)]
-        shadow_table = self._call_table_for(call_id_to_tool, msg, tool, raw_args)
+        shadow_table = self._call_table_for(call_id_to_tool, msg, tool, raw_args, row_index=0)
         if not parent(shadow, 0, shadow_table, min_prune_chars, *rest, **kw):
             return False
         line = shadow[0].get("content")
@@ -1816,7 +1858,7 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
         view = _view(scope, result)
         if settings.supersession:
             if scope.supersede is None:
-                scope.supersede = build_index(view, call_id_to_tool)
+                scope.supersede = build_index(view, call_id_table(result, call_id_to_tool))
             hit = superseded_by(scope.supersede, idx)
             if hit is not None:
                 note = f"superseded by msg {hit[0]} ({hit[1]})"
@@ -2184,7 +2226,7 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
         """Keep the original's text in the store and put the rendered row in the pass's list."""
         before = result[idx]
         self._working_store().put(ref, pl.inner, tool=tool, meta=pl.meta)
-        row = {**result[idx], "content": rendered}
+        row = shortened_result(before, rendered, tool)
         drop_stale_api_content(row)
         result[idx] = row
         self._note_activity(before, row, tool, pl.inner)
@@ -2245,7 +2287,7 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
             if inside >= 0:   # a pointer kept inside the brackets moves to the row's end
                 new = new[:inside] + new[inside + len(archive):]
             new += archive
-        row = {**msg, "content": new}
+        row = shortened_result(msg, new, tool)
         drop_stale_api_content(row)
         result[idx] = row
         self._note_activity(msg, row, tool, original)
@@ -2319,7 +2361,7 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
                     original = pl.inner
                 if new is None:
                     continue
-                row = {**before, "content": new}
+                row = shortened_result(before, new, tool)
                 drop_stale_api_content(row)
                 self._note_activity(before, row, tool, original)
                 out[i] = row

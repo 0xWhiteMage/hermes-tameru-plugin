@@ -310,6 +310,23 @@ def summarize_tool_result(tool_name: str, tool_args: Any, content: str) -> str:
     )(tool_name, tool_args, content)
 
 
+def _local_shortened_result(row: dict, content: str, tool_name: str = "") -> dict:
+    """Plain row copy for hosts that predate ``shortened_result`` (no ``effect_disposition`` tracking)."""
+    return {**row, "content": content}
+
+
+def shortened_result(row: dict, content: str, tool_name: str = "") -> dict:
+    """Hermes' ``shortened_result`` (``agent.compaction.stubs`` on current main) where it exists.
+
+    Cutting a row's content through it keeps an ``effect_disposition`` the unfinished-call scan would
+    have given the original; hosts without it get the plain copy they always produced.
+    """
+    found = _hermes("agent.compaction.stubs", "shortened_result")
+    if not callable(found):
+        found = _hermes("agent.context_compressor", "shortened_result")
+    return (found if callable(found) else _local_shortened_result)(row, content, tool_name)
+
+
 def _local_json_dict(text: Any) -> dict:
     """Local mirror of ``agent.context_compressor._json_dict`` (also survives pathological JSON)."""
     try:
@@ -411,6 +428,19 @@ def tool_calls_by_id(messages: list[dict]) -> dict[str, tuple[str, Any]]:
         raise TypeError("messages must be a sequence of dicts")
     calls = _prefer("agent.context_compressor", "_tool_calls_by_id", _local_tool_calls_by_id)
     return calls(messages)
+
+
+def tool_calls_by_result_index(messages: list[dict]) -> dict[int, tuple[str, Any]] | None:
+    """Upstream's ``result index -> (tool, raw args)`` pairing map; None on hosts that predate it."""
+    found = _hermes("agent.compaction.stubs", "tool_calls_by_result_index")
+    if not callable(found):
+        found = _hermes("agent.context_compressor", "tool_calls_by_result_index")
+    if not callable(found):
+        return None
+    try:
+        return found(messages)
+    except Exception:
+        return None
 
 
 _SKILL_PRUNE_RECENT_WINDOW = 10     # mirror of ``agent.context_compressor._SKILL_PRUNE_RECENT_WINDOW``
@@ -656,7 +686,9 @@ class SeamReport:
 
 
 _DEMOTE_SEAM = "_demote_tool_result_at"
+# Position 2 is the pairing map: ``call_id_to_tool`` on older Hermes, index-keyed ``calls`` on current main.
 _DEMOTE_PARAMS = ("result", "idx", "call_id_to_tool", "min_prune_chars")
+_DEMOTE_PARAMS_ALT = ("result", "idx", "calls", "min_prune_chars")
 
 
 def _code_of(obj: Any) -> types.CodeType | None:
@@ -691,7 +723,7 @@ def _check_demote(cls: type) -> str | None:
     if not isinstance(seam, staticmethod):
         return f"{_DEMOTE_SEAM} is no longer a staticmethod"
     params = _param_names(seam)
-    if tuple(params[:4]) != _DEMOTE_PARAMS:
+    if tuple(params[:4]) not in (_DEMOTE_PARAMS, _DEMOTE_PARAMS_ALT):
         return f"{_DEMOTE_SEAM} parameters changed: {params}"
     if not _reaches(inspect.getattr_static(cls, "_prune_old_tool_results", None), _DEMOTE_SEAM):
         return f"_prune_old_tool_results is missing or no longer calls {_DEMOTE_SEAM}"

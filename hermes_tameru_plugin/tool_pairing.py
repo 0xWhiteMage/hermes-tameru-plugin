@@ -22,6 +22,24 @@ def lookup_call(table: dict[str, tuple[str, Any]], call_id: Any) -> tuple[str, A
     return "", None
 
 
+def call_id_table(result: list[dict], table: dict) -> dict:
+    """``table`` re-keyed by ``tool_call_id`` for the plugin's pairing helpers.
+
+    Current upstream hands the prune seam an index-keyed ``calls`` map (``result index -> (tool,
+    raw args)``); older Hermes and the plugin's own builders hand the call-id keyed form. Int keys
+    are re-keyed through each row's ``tool_call_id``; anything else passes through unchanged.
+    """
+    if not table or not all(isinstance(k, int) for k in table):
+        return table
+    view: dict[str, tuple[str, Any]] = {}
+    for i, pair in table.items():
+        if 0 <= i < len(result):
+            call_id = result[i].get("tool_call_id")
+            if isinstance(call_id, str) and call_id:
+                view[call_id] = pair
+    return view
+
+
 def has_reused_call_ids(messages: list[dict]) -> bool:
     """Whether more than one assistant call in ``messages`` uses one canonical id."""
     seen = set()
