@@ -94,14 +94,35 @@ def _real_media_module():
     return module
 
 
+_COMPACTION_HELPER_MODULES = ("attempt", "skills", "stubs")
+
+
+def _real_compaction_modules() -> tuple:
+    """``agent.compaction.{attempt,skills,stubs}`` of the resolved real host — current main keeps
+    several seam helpers there instead of re-exporting them on ``agent.context_compressor``."""
+    if HERMES_REPO_ROOT is None:
+        return ()
+    out = []
+    for name in _COMPACTION_HELPER_MODULES:
+        try:
+            out.append(importlib.import_module(f"agent.compaction.{name}"))
+        except Exception:
+            continue
+    return tuple(out)
+
+
 def _real_attr(real_mods, name):
     """``name`` from Hermes' context_compressor, else from the module current main moved it to
-    (``context_compressor_tail`` for the lean-tail helpers, ``compaction.media`` for image parts)."""
+    (``context_compressor_tail`` for the lean-tail helpers, ``compaction.media`` for image parts,
+    ``agent.compaction.*`` for the rest)."""
     if hasattr(real_mods.cc, name):
         return getattr(real_mods.cc, name)
     for loader in (_real_tail_module, _real_media_module):
         module = loader()
         if module is not None and hasattr(module, name):
+            return getattr(module, name)
+    for module in _real_compaction_modules():
+        if hasattr(module, name):
             return getattr(module, name)
     return getattr(real_mods.cc, name)
 
@@ -129,13 +150,25 @@ def _verbatim_copy_name(name: str, real_mods) -> str:
     real = inspect.getsource(_real_attr(real_mods, name)) if name not in _VERBATIM_METHODS else inspect.getsource(
         getattr(real_mods.cc.ContextCompressor, name))
     if name == "_lean_recovery_stub":
-        return "_lean_recovery_stub" if "role_filter='tool'" in real else "_lean_recovery_stub_pinned"
+        if "_lean_recovery_hint(session_id)" in real:
+            return "_lean_recovery_stub"
+        if "role_filter='tool'" in real:
+            return "_lean_recovery_stub_inline"
+        return "_lean_recovery_stub_pinned"
     if name == "_pending_tool_round":
         return "_pending_tool_round_pinned" if "display_kind" in real else "_pending_tool_round"
     if name == "_demote_tool_result_at":
-        return "_demote_tool_result_at" if "_is_demotable_text" in real else "_demote_tool_result_at_pinned"
+        if "shortened_result" in real:
+            return "_demote_tool_result_at"
+        if "_is_demotable_text" in real:
+            return "_demote_tool_result_at_callid"
+        return "_demote_tool_result_at_pinned"
     if name == "_dedupe_tool_results":
-        return "_dedupe_tool_results" if "usedforsecurity" in real else "_dedupe_tool_results_pinned"
+        if "shortened_result" in real:
+            return "_dedupe_tool_results"
+        if "usedforsecurity" in real:
+            return "_dedupe_tool_results_callid"
+        return "_dedupe_tool_results_pinned"
     if name == "_json_dict":
         return "_json_dict" if "RecursionError" in real else "_json_dict_pinned"
     if name == "_skill_view_call_sites":
@@ -184,7 +217,9 @@ def check_demote_seam_is_static_with_expected_params(cc, cm):
     attr = inspect.getattr_static(cc.ContextCompressor, "_demote_tool_result_at")
     assert isinstance(attr, staticmethod), "seam must stay a @staticmethod"
     params = list(inspect.signature(cc.ContextCompressor._demote_tool_result_at).parameters)
-    assert params[:4] == ["result", "idx", "call_id_to_tool", "min_prune_chars"], params
+    # Position 2 is the pairing map: ``call_id_to_tool`` on older Hermes, index-keyed ``calls`` on current main.
+    assert params[:2] == ["result", "idx"] and params[2] in ("call_id_to_tool", "calls"), params
+    assert params[3] == "min_prune_chars", params
     assert "protected_skills" in params[4:]
 
 
@@ -392,11 +427,20 @@ _SKIP_CASES = {
 def test_parity_demote_skip_rules(case, real_mods, stub_mods):
     """The stub's seam skips (and rewrites) exactly the rows real Hermes does."""
     row, protected = _SKIP_CASES[case]
-    call_map = {"c1": ("terminal", "{}"), "skill1": ("skill_view", json.dumps({"name": "foo"}))}
+    # The pairing map's keying follows the host generation: ``calls`` is index-keyed on current
+    # main, ``call_id_to_tool`` on older Hermes; the stub tracks whichever generation is exercised.
+    seam_params = list(inspect.signature(real_mods.cc.ContextCompressor._demote_tool_result_at).parameters)
+    pair = ("skill_view", json.dumps({"name": "foo"})) if row.get("tool_call_id") == "skill1" else ("terminal", "{}")
+    call_map = {0: pair} if seam_params[2] == "calls" else {
+        "c1": ("terminal", "{}"), "skill1": ("skill_view", json.dumps({"name": "foo"})),
+    }
+    stub_seam = getattr(
+        stub_mods.cc.ContextCompressor, _verbatim_copy_name("_demote_tool_result_at", real_mods))
     outcomes, rows = [], []
-    for mod in (real_mods.cc, stub_mods.cc):
+    for mod, seam in ((real_mods.cc, real_mods.cc.ContextCompressor._demote_tool_result_at),
+                      (stub_mods.cc, stub_seam)):
         result = [dict(row)]
-        changed = mod.ContextCompressor._demote_tool_result_at(result, 0, call_map, 200, protected)
+        changed = seam(result, 0, call_map, 200, protected)
         outcomes.append((changed, result[0] != row))
         rows.append(result[0])
         if mod is stub_mods.cc and changed and isinstance(row["content"], str):
@@ -448,8 +492,13 @@ _SIGNATURE_PARITY = [
 ]
 
 
+# The pairing-map parameter was renamed ``call_id_to_tool`` -> ``calls`` when upstream re-keyed it
+# by result index; the positions, kinds and defaults are what the contract pins.
+_PARAM_ALIASES = {"calls": "call_id_to_tool"}
+
+
 def _shape(func):
-    return [(p.name, p.kind, p.default if p.default is not p.empty else "<required>")
+    return [(_PARAM_ALIASES.get(p.name, p.name), p.kind, p.default if p.default is not p.empty else "<required>")
             for p in inspect.signature(func).parameters.values()]
 
 

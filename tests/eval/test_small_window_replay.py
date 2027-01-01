@@ -81,10 +81,10 @@ KNOWN_LOSSES_48K: dict[tuple[str, str], str] = {
 }
 
 #: ``KNOWN_LOSSES_48K`` is measured on ``HERMES_PIN``; ``_48K_MAIN_NOW_WINS`` / ``_48K_MAIN_ONLY`` scope entries
-#: that hold on only one Hermes generation (see ``_loss_48k``). Both are empty: ``('smallrows', 'gold')`` moved
-#: into ``KNOWN_LOSSES_48K`` when the v1.1.2 pin started losing it too, and ``('refactor', 'cost')`` is won on
-#: both generations.
-_48K_MAIN_NOW_WINS: frozenset[tuple[str, str]] = frozenset()
+#: that hold on only one Hermes generation (see ``_loss_48k``). ``('smallrows', 'gold')`` moved to
+#: ``_48K_MAIN_NOW_WINS`` when current main's compaction changes stopped the plugin's extra compaction (3 vs
+#: stock's 3, was 4 vs 3); it still loses on the pin. ``('refactor', 'cost')`` is won on both generations.
+_48K_MAIN_NOW_WINS: frozenset[tuple[str, str]] = frozenset({('smallrows', 'gold')})
 _48K_MAIN_ONLY: dict[tuple[str, str], str] = {}
 
 
