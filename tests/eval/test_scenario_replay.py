@@ -62,10 +62,14 @@ KNOWN_LOSSES: dict[tuple[str, str, str], str] = {
 }
 
 #: ``KNOWN_LOSSES`` is measured on ``HERMES_PIN``. ``_MAIN_NOW_WINS`` / ``_MAIN_ONLY`` scope entries that hold
-#: on only one Hermes generation (see ``_loss_reason``); both are empty — every recorded loss reproduces on
-#: the pin and on current main.
+#: on only one Hermes generation (see ``_loss_reason``).
 _MAIN_NOW_WINS: frozenset[tuple[str, str, str]] = frozenset()
-_MAIN_ONLY: dict[tuple[str, str, str], str] = {}
+_MAIN_ONLY: dict[tuple[str, str, str], str] = {
+    # On current main the plugin never compacts (4 cheap prune commits keep it under the trigger) while stock
+    # compacts twice; the plugin still pays more because its four prefix breaks re-price more of the session
+    # than stock's two (1,125,641 vs 1,083,391 simulated input cost, seed 0). On the pin the same trade wins.
+    ('i18n', 'cost', 'tameru_1_4_product'): "current main: 4 prune commits break the cache prefix more often than stock's 2 compactions; gold retention is higher (13/15 vs 12/15)",
+}
 
 
 def _loss_reason(key: tuple[str, str, str]) -> str | None:
