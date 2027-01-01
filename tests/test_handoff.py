@@ -67,7 +67,7 @@ def test_export_writes_a_layered_read_only_handoff(tmp_path):
     manifest = json.loads(result.manifest_path.read_text(encoding="utf-8"))
 
     assert "Fix the checkout regression" in handoff
-    assert "detail\n" * 100 in digest          # user messages are not truncated
+    assert "| detail\n" * 100 in digest          # user messages are not truncated
     assert "thinking " + "x" * 3_000 not in digest
     assert "[truncated" in digest              # assistant/tool rows are bounded
     assert "API_KEY=***" in handoff and "Authorization: ***" in handoff

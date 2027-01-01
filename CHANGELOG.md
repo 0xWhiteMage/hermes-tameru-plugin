@@ -7,6 +7,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **Stored text can no longer pose as structure or user mandates in a handoff export.** Message bodies in `handoff.md` are fenced and digest body lines start with `| `, session metadata and call ids stay on one line, and role=user rows Hermes wrote itself (background results, switch markers) are counted under Open Ends instead of being listed in User Mandate History.
 - **Summaries for refused and unfinished tool calls match Hermes again on current Hermes.** The
   compaction split moved `_summarize_refused_tool_result` to `agent.compaction.stubs` and dropped
   the `agent.context_compressor` re-export, so the plugin's lookup silently fell back to a local
