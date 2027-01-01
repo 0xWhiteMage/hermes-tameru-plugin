@@ -18,10 +18,8 @@ import types
 from pathlib import Path
 
 import pytest
-from engine_support import Chat, fake_summary_llm, in_scope, pytest_failure
+from engine_support import Chat, fake_summary_llm, in_scope, pytest_failure, seam_calls
 from fixtures import hermes_payloads as hp
-
-from hermes_tameru_plugin.hermes_compat import tool_calls_by_id
 from hermes_tameru_plugin.render import classify_render, is_tameru_rendered, parse_header
 
 pytestmark = pytest.mark.real_hermes
@@ -31,6 +29,7 @@ CONFIG = """\
 context:
   engine: tameru
 compression:
+  protect_first_n: 0
   protect_last_n: 4
   target_ratio: 0.35
   proactive_prune_tokens: 1000
@@ -289,7 +288,7 @@ def test_an_unread_pending_round_falls_back_through_the_instance_seam(home, enab
     probe = [dict(m) for m in messages]
     idx = next(i for i, m in enumerate(probe) if m.get("role") == "tool")
     with in_scope(engine, probe):
-        changed = engine._demote_unread_at(probe, idx, tool_calls_by_id(probe), 200)
+        changed = engine._demote_unread_at(probe, idx, seam_calls(probe), 200)
     assert changed
     if enabled:
         assert is_tameru_rendered(probe[idx]["content"])

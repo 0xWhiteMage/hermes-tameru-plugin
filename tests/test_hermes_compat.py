@@ -14,6 +14,7 @@ from __future__ import annotations
 import dataclasses
 import importlib
 import importlib.util
+import inspect
 import json
 import subprocess
 import sys
@@ -75,7 +76,11 @@ def test_constants_match_hermes(compat, cc, cm):
 def test_duplicate_prefix_is_what_hermes_dedupe_emits(compat, cc):
     body = "same output " * 40
     rows = [{"role": "tool", "tool_call_id": f"c{i}", "content": body} for i in range(2)]
-    cc.ContextCompressor._dedupe_tool_results(rows)
+    # Current main keys the pairing map by result index; older Hermes takes ``result`` alone.
+    if len(inspect.signature(cc.ContextCompressor._dedupe_tool_results).parameters) > 1:
+        cc.ContextCompressor._dedupe_tool_results(rows, {i: ("terminal", "{}") for i in range(2)})
+    else:
+        cc.ContextCompressor._dedupe_tool_results(rows)
     assert rows[0]["content"].startswith(compat.DUPLICATE_PREFIX)
     assert rows[1]["content"] == body, "the newest copy stays"
 

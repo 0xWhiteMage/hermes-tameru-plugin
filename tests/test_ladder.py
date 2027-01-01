@@ -9,13 +9,13 @@ import pytest
 from types import SimpleNamespace
 from conftest import REAL_HERMES
 from engine_support import (
-    Chat, demote, in_scope, make_engine, pytest_failure, pytest_failure_with_passes, server_log,
-    source_file,
+    Chat, demote, in_scope, make_engine, pytest_failure, pytest_failure_with_passes, seam_calls,
+    server_log, source_file,
 )
 from fixtures import hermes_payloads as hp
 
 from hermes_tameru_plugin.config import TameruSettings
-from hermes_tameru_plugin.hermes_compat import summarize_tool_result, tool_calls_by_id
+from hermes_tameru_plugin.hermes_compat import summarize_tool_result
 from hermes_tameru_plugin.payload import parse_payload
 from hermes_tameru_plugin.render import classify_render, parse_header
 from hermes_tameru_plugin.tameru.compress_context import error_fingerprints
@@ -324,7 +324,7 @@ def test_multimodal_results_take_the_parent_path():
     engine, msgs, idx = _one("q", "browser_snapshot", {}, content)
     result = [dict(m) for m in msgs]
     with in_scope(engine, msgs):
-        engine._demote_tool_result_at(result, idx, tool_calls_by_id(result), 200, set())
+        engine._demote_tool_result_at(result, idx, seam_calls(result), 200, set())
     assert not isinstance(result[idx]["content"], str) or classify_render(result[idx]["content"]) is None
     assert len(engine._store) == 0
 
@@ -340,7 +340,7 @@ def test_pass_budget_sends_the_rest_to_hermes_line():
     with in_scope(engine, msgs) as scope:
         scope.budget = settings.pass_char_budget
         for i in (a, b):
-            engine._demote_tool_result_at(result, i, tool_calls_by_id(result), 200, set())
+            engine._demote_tool_result_at(result, i, seam_calls(result), 200, set())
     assert classify_render(result[a]["content"]) == "v1"
     assert classify_render(result[b]["content"]) is None
     assert engine._telemetry.snapshot()["events"]["budget_skip"]["count"] == 1
@@ -627,3 +627,30 @@ def test_the_unbound_unread_fallback_takes_the_stock_demotion_without_crashing()
 
     assert plugin_out == stock_out
     assert plugin_msgs == stock_msgs
+
+
+def test_paired_call_converts_the_host_map_once_per_pass(monkeypatch):
+    """The index-keyed host map is re-keyed to call ids once per pass, not once per row — the
+    per-call ``call_id_table`` walk made pairing O(rows^2) inside one prune."""
+    from hermes_tameru_plugin import engine as engine_module
+
+    engine = make_engine()
+    chat = Chat()
+    for i in range(8):
+        chat.tool("terminal", {"command": f"tail {i}"}, server_log(seed=i))
+    messages = chat.finish()
+    result = [dict(m) for m in messages]
+    index_map = seam_calls(result)                     # index-keyed, like current main
+    conversions = []
+    real = engine_module.call_id_table
+
+    def spy(rows, table):
+        conversions.append(1)
+        return real(rows, table)
+
+    monkeypatch.setattr(engine_module, "call_id_table", spy)
+    with in_scope(engine, messages):
+        for i, m in enumerate(result):
+            if m.get("role") == "tool":
+                assert engine._paired_call(result, i, index_map)[0] == "terminal"
+    assert len(conversions) == 1, "one conversion per pass scope, however many rows pair"

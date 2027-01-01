@@ -17,10 +17,16 @@ from fixtures import hermes_payloads as hp
 from hermes_tameru_plugin import engine as engine_module
 from hermes_tameru_plugin.config import TameruSettings
 from hermes_tameru_plugin.engine import TameruContextEngine
-from hermes_tameru_plugin.hermes_compat import tool_calls_by_id
+from hermes_tameru_plugin.hermes_compat import tool_calls_by_id, tool_calls_by_result_index
 
 MIN_PRUNE_CHARS = 200
 PROTECT_LAST_N = 4
+
+
+def seam_calls(result: list[dict]) -> dict:
+    """The pairing map in the shape the host's prune seam expects: index-keyed ``calls`` on
+    current main, ``call_id_to_tool`` on older Hermes."""
+    return tool_calls_by_result_index(result) or tool_calls_by_id(result)
 
 
 def make_engine(settings: TameruSettings | None = None, **kwargs: Any) -> TameruContextEngine:
@@ -29,11 +35,13 @@ def make_engine(settings: TameruSettings | None = None, **kwargs: Any) -> Tameru
     The stub's 64K window has a 32K-token compaction threshold, below the small-window reference
     (``small_window_threshold_tokens``): the default here keeps the retained budgets at their fixed sizes, so the
     ladder tests stay about the ladder. ``test_small_window_scaling`` covers the scaling.
+    ``protect_first_n`` is 0: current Hermes restores the protected head verbatim after every prune, which
+    would leave these small fixtures with nothing eligible; upstream's own suite covers that protection.
     """
     options: dict[str, Any] = {
         "quiet_mode": True, "config_context_length": 64_000, "proactive_prune_tokens": 1,
         "proactive_prune_min_reclaim_tokens": 0, "proactive_prune_min_result_chars": MIN_PRUNE_CHARS,
-        "protect_last_n": PROTECT_LAST_N,
+        "protect_last_n": PROTECT_LAST_N, "protect_first_n": 0,
     }
     engine = TameruContextEngine(
         settings=settings or TameruSettings(small_window_threshold_tokens=0, policy_mode="legacy"),
@@ -180,7 +188,7 @@ def demote(
     result = [dict(m) for m in messages]
     with in_scope(engine, messages, **(scope or {})) as pass_scope:
         changed = engine._demote_tool_result_at(
-            result, idx, tool_calls_by_id(result), MIN_PRUNE_CHARS, *rest,
+            result, idx, seam_calls(result), MIN_PRUNE_CHARS, *rest,
         )
     if changed:
         engine._activity.confirm(pass_scope.changes.values(), result)
@@ -246,3 +254,20 @@ class FakeState:
         self._check(key)
         self.data[key] = json.loads(json.dumps(value))
         self.writes += 1
+
+
+# Keys ``persistence.conversation.messages.stamp_live`` writes onto live message dicts when a
+# transcript write commits; they name where a row lives, not what it says.
+_ROW_STATE_KEYS = frozenset({
+    "_row_id", "_db_row_snapshot", "_canonical_row",
+    "message_uid", "_tool_call_uids", "_tool_call_uid", "timestamp",
+})
+
+
+def without_row_state(messages):
+    """Copies of live message dicts minus the durable row-state keys a commit stamps on them."""
+    return [
+        {key: value for key, value in row.items() if key not in _ROW_STATE_KEYS}
+        if isinstance(row, dict) else row
+        for row in messages
+    ]
