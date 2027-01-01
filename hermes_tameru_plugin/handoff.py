@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sqlite3
 import time
@@ -1066,6 +1067,7 @@ def render_handoff(session: dict[str, Any], rows: list[dict[str, Any]], tail: li
     ledger = build_ledger(_conversation(rows), max_chars=4_000)
     if ledger.startswith("## "):
         ledger = ledger.split("\n", 1)[1] if "\n" in ledger else ""
+    safe_session = _redacted_session(session)
     lines = [
         "# Hermes Session Handoff",
         "",
@@ -1073,18 +1075,18 @@ def render_handoff(session: dict[str, Any], rows: list[dict[str, Any]], tail: li
         f"`{digest_name}`; do not paste the whole digest into a model context.",
         "",
         "## Session",
-        f"- id: `{session.get('id')}`",
-        f"- title: {_redact(str(session.get('title') or 'untitled'))}",
-        f"- model: {session.get('model') or 'unknown'}",
-        f"- started: {_fmt_ts(session.get('started_at'))}; ended: {_fmt_ts(session.get('ended_at'))}",
-        f"- end reason: {session.get('end_reason') or 'open/unknown'}",
+        f"- id: `{safe_session.get('id')}`",
+        f"- title: {str(safe_session.get('title') or 'untitled')}",
+        f"- model: {safe_session.get('model') or 'unknown'}",
+        f"- started: {_fmt_ts(safe_session.get('started_at'))}; ended: {_fmt_ts(safe_session.get('ended_at'))}",
+        f"- end reason: {safe_session.get('end_reason') or 'open/unknown'}",
         f"- rows: {len(rows)} stored; users: {len(users)}; compaction summaries: {len(summaries)}",
-        f"- tokens: input {session.get('input_tokens') or 0}, output {session.get('output_tokens') or 0}",
+        f"- tokens: input {safe_session.get('input_tokens') or 0}, output {safe_session.get('output_tokens') or 0}",
     ]
-    if session.get("cwd"):
-        lines.append(f"- cwd: `{session['cwd']}`")
-    if session.get("git_repo_root"):
-        lines.append(f"- repo: `{session['git_repo_root']}` branch `{session.get('git_branch') or 'unknown'}`")
+    if safe_session.get("cwd"):
+        lines.append(f"- cwd: `{safe_session['cwd']}`")
+    if safe_session.get("git_repo_root"):
+        lines.append(f"- repo: `{safe_session['git_repo_root']}` branch `{safe_session.get('git_branch') or 'unknown'}`")
     lines += ["", "## Open Ends"]
     open_ends = []
     if not session.get("ended_at"):
@@ -1136,7 +1138,14 @@ def _safe_name(value: str) -> str:
 
 
 def _write_new(path: Path, text: str) -> None:
-    with path.open("x", encoding="utf-8", newline="\n") as handle:
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(path, flags, 0o600)
+    try:
+        handle = os.fdopen(fd, "w", encoding="utf-8", newline="\n")
+    except Exception:
+        os.close(fd)
+        raise
+    with handle:
         handle.write(text)
 
 

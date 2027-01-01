@@ -237,14 +237,26 @@ def _parse_str_tuple(raw: Any) -> tuple[str, ...]:
     return tuple(out)
 
 
+MAX_PROTECT_PATTERN_CHARS = 200
+MAX_PROTECT_PATTERNS = 64
+
+
 def _parse_patterns(raw: Any) -> tuple[str, ...]:
-    """Like ``_parse_str_tuple``, and every entry must compile (an env value splits on commas)."""
+    """Like ``_parse_str_tuple``, and every entry must be a bounded, non-backtracking regex."""
     patterns = _parse_str_tuple(raw)
+    if len(patterns) > MAX_PROTECT_PATTERNS:
+        raise ValueError(f"expected at most {MAX_PROTECT_PATTERNS} patterns")
+    from .recovery import _backtracking_risk
+
     for pattern in patterns:
+        if len(pattern) > MAX_PROTECT_PATTERN_CHARS:
+            raise ValueError(f"regex {pattern!r} exceeds {MAX_PROTECT_PATTERN_CHARS} characters")
         try:
             re.compile(pattern)
         except (re.error, OverflowError, RecursionError) as exc:
             raise ValueError(f"invalid regex {pattern!r}: {exc}") from None
+        if _backtracking_risk(pattern):
+            raise ValueError(f"unsafe backtracking regex {pattern!r}")
     return patterns
 
 
