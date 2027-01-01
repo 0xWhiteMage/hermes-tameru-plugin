@@ -107,6 +107,8 @@ def bind_controls(engine, *, rotation=False):
         if not _current(engine, owner):
             return
         state.controls = parsed or state.defaults
+        if parsed is not None:
+            state.tuner.set_bias(PREFERENCE_BIAS.get(parsed.preference, 0.0))
         state.has_override = parsed is not None
         state.controls_source = 'session' if parsed is not None else 'default'
         state.controls_issue = ('Saved preferences were invalid; using defaults.'
