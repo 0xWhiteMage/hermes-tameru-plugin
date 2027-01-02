@@ -119,7 +119,7 @@ def test_garbage_in_a_host_event_is_stored_as_none_not_trusted():
 def test_autotune_off_ignores_signals():
     engine = _bound(autotune=False)
     engine.observe_host_compaction(session_id="s1", kind="auto")
-    assert engine._tuning() is None
+    assert astuple(engine._tuning()) == astuple(Tuner().baseline())
     assert astuple(engine._policy.tuner.tuning()) == astuple(Tuner().tuning())
 
 
@@ -232,12 +232,12 @@ def test_a_reread_of_a_shortened_output_keeps_more_detail():
 
 
 # ---- the lean-mode bias applies with self-tuning off, and a chosen preference sets it (1.10) -----------------
-def test_with_autotune_off_the_bias_row_applies_and_a_zero_bias_keeps_the_preference_row():
+def test_with_autotune_off_the_bias_baseline_applies_and_ignores_signals():
     engine = _bound(autotune=False)
-    assert engine._tuning() is None
+    assert astuple(engine._tuning()) == astuple(Tuner(0.0).baseline())
     engine._policy.tuner.set_bias(-1.0)
     row = engine._tuning()
-    assert row is not None and astuple(row) == astuple(engine._policy.tuner.baseline())
+    assert astuple(row) == astuple(engine._policy.tuner.baseline())
     assert astuple(row) != astuple(Tuner().tuning())             # the save-space row is not the balanced one
     engine.observe_host_compaction(session_id="s1", kind="auto")
     assert astuple(engine._tuning()) == astuple(row)             # off means no signal moves it
