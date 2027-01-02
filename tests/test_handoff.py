@@ -581,4 +581,3 @@ def test_handoff_artifact_trail_redacts_error_line_credentials():
     assert "my secret passphrase" not in trail
     assert "Authorization: ***" in trail
     assert 'password: "***"' in trail
-

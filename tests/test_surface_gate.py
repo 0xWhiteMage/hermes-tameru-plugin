@@ -131,4 +131,3 @@ def test_non_interactive_json_errors_omit_session_and_lifecycle_ids(raw_args, pl
     assert out_empty["ok"] is False
     assert "session_id" not in out_empty
     assert "lifecycle_id" not in out_empty
-

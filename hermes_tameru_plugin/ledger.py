@@ -1003,24 +1003,164 @@ def _is_relay_command_text(command: str, depth: int = 0) -> bool:
     return _tokens_have_relay_command(_shell_tokens(scan_text), depth)
 
 
-def _is_relay_command(command: Any) -> bool:
+_POSIX_SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ash", "ksh", "mksh", "fish"})
+_POWERSHELL_SHELLS = frozenset({"powershell", "pwsh"})
+_POSIX_CMD_FLAG_RE = re.compile(r"^-[A-Za-z]*c[A-Za-z]*$")
+_RELAY_MAX_DEPTH = 3
+_RELAY_MAX_PAYLOAD_CHARS = 8192
+
+
+def _classify_powershell_flag(flag: str) -> str | None:
+    """Classify a PowerShell CLI flag (``-`` or ``/`` prefix, case-insensitive) as ``"cmd"``, ``"enc"``, or ``None``.
+
+    PowerShell accepts any unambiguous prefix of ``-Command`` / ``-CommandWithArgs`` or ``-EncodedCommand``
+    (plus the short aliases ``-cwa`` and ``-ec``).
+    """
+    if len(flag) < 2 or flag[0] not in {"-", "/"}:
+        return None
+    name = flag[1:].lower()
+    if not name.isalpha():
+        return None
+    if "command".startswith(name) or "commandwithargs".startswith(name) or name == "cwa":
+        return "cmd"
+    if "encodedcommand".startswith(name) or name == "ec":
+        return "enc"
+    return None
+
+
+def _decode_powershell_encoded(value: str) -> str | None:
+    """Decode a bounded base64 UTF-16LE PowerShell ``-EncodedCommand`` payload, or ``None`` if invalid."""
+    raw = value.strip()
+    if not raw or len(raw) > _RELAY_MAX_PAYLOAD_CHARS * 2:
+        return None
+    try:
+        decoded = base64.b64decode(raw, validate=True).decode("utf-16-le")
+    except Exception:
+        return None
+    return decoded[:_RELAY_MAX_PAYLOAD_CHARS]
+
+
+def _shell_wrapper_payloads(name: str, args: list[str]) -> tuple[list[str], bool]:
+    """Extract command-string payloads passed to a shell wrapper.
+
+    Returns ``(payloads, opaque)`` where ``opaque`` is True if an encoded payload
+    could not be decoded cleanly (caller fails closed).
+    """
+    payloads: list[str] = []
+    if name in _POSIX_SHELLS:
+        i = 0
+        while i < len(args):
+            arg = args[i]
+            if arg == "--":
+                break
+            if arg.startswith("--command="):
+                payloads.append(arg.split("=", 1)[1][:_RELAY_MAX_PAYLOAD_CHARS])
+                break
+            if arg == "--command" or _POSIX_CMD_FLAG_RE.match(arg):
+                if i + 1 < len(args):
+                    payloads.append(args[i + 1][:_RELAY_MAX_PAYLOAD_CHARS])
+                break
+            if arg in {"-o", "+o"} and i + 1 < len(args):
+                i += 2
+                continue
+            if not arg.startswith(("-", "+")):
+                break
+            i += 1
+        return payloads, False
+
+    if name in _POWERSHELL_SHELLS:
+        for i, arg in enumerate(args):
+            flag, sep, inline = arg.partition(":")
+            kind = _classify_powershell_flag(flag)
+            if kind == "cmd":
+                parts = ([inline] if (sep and inline) else []) + args[i + 1:]
+                if parts:
+                    payload = parts[0] if len(parts) == 1 else " ".join(parts)
+                    payloads.append(payload[:_RELAY_MAX_PAYLOAD_CHARS])
+                break
+            if kind == "enc":
+                raw_enc = inline if (sep and inline) else (args[i + 1] if i + 1 < len(args) else "")
+                decoded = _decode_powershell_encoded(raw_enc)
+                if decoded is None:
+                    return payloads, True
+                payloads.append(decoded)
+                break
+        return payloads, False
+
+    if name == "cmd":
+        for i, arg in enumerate(args):
+            low = arg.lower()
+            if low in {"/c", "/k"}:
+                rest = args[i + 1:]
+                if rest:
+                    payload = rest[0] if len(rest) == 1 else " ".join(rest)
+                    payloads.append(payload[:_RELAY_MAX_PAYLOAD_CHARS])
+                break
+            if low.startswith(("/c:", "/k:")):
+                payloads.append(arg[3:][:_RELAY_MAX_PAYLOAD_CHARS])
+                break
+        return payloads, False
+
+    return payloads, False
+
+
+def _has_relay_executable(text: str, depth: int = 0) -> bool:
+    tokens = _shell_tokens(text)
+    for pos in _command_indexes(tokens):
+        name = _exe_name(tokens[pos])
+        if name in _RELAY_COMMANDS:
+            return True
+        if name in _POSIX_SHELLS or name in _POWERSHELL_SHELLS or name == "cmd":
+            args = _exec_args(_near_args(tokens, pos))
+            payloads, opaque = _shell_wrapper_payloads(name, args)
+            if opaque:
+                return True
+            if payloads:
+                if depth >= _RELAY_MAX_DEPTH:
+                    return True
+                for payload in payloads:
+                    if _is_relay_command(payload, _depth=depth + 1):
+                        return True
+    return False
+
+
+def _is_relay_command(command: Any, *, _depth: int = 0) -> bool:
     """True when any command segment (including chained commands, subshells, or shell launchers) relays web or file content."""
     if not isinstance(command, str) or not command.strip():
         return False
-    return _is_relay_command_text(command)
+    if _is_relay_command_text(command, _depth):
+        return True
+    bounded = command[:_RELAY_MAX_PAYLOAD_CHARS]
+    if _has_relay_executable(bounded, depth=_depth):
+        return True
+    for inner in re.findall(r"`([^`]+)`", bounded):
+        if _has_relay_executable(inner, depth=_depth):
+            return True
+    return False
+
+
+def is_error_scannable_tool(
+    tool: str,
+    raw_args: Any,
+    *,
+    skip_tools: Collection[str] = (),
+    external: bool = False,
+) -> bool:
+    """True when ``tool``'s output may be scanned for ``Errors:`` lines in the Artifact Trail."""
+    return (
+        tool in _EXEC_TOOLS
+        and tool not in skip_tools
+        and not is_untrusted_tool(tool)
+        and not (tool == "terminal" and _is_relay_command(_args(raw_args).get("command")))
+        and not external
+    )
 
 
 def error_scannable(
     tool: str, raw_args: Any = None, *, skip_tools: frozenset[str] = frozenset(), external: bool = False,
 ) -> bool:
     """True when ``tool``'s output may be scanned for Artifact Trail error lines."""
-    return (
-        tool in _EXEC_TOOLS
-        and tool not in skip_tools
-        and not is_untrusted_tool(tool)
-        and not external
-        and not (tool == "terminal" and _is_relay_command(_args(raw_args).get("command")))
-    )
+    return is_error_scannable_tool(tool, raw_args, skip_tools=skip_tools, external=external)
 
 
 def _error_line(line: str) -> str:

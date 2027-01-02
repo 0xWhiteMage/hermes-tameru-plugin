@@ -1339,8 +1339,3 @@ def test_password_tool_redaction_catches_attached_and_long_env_split_string(trai
     """Password-carrying commands inside attached/long env -S / --split-string= must redact."""
     text = trail(("terminal", {"command": command}, run("ok")))
     assert "<redacted>" in text and "s3cr3tpass" not in text
-
-
-
-
-
