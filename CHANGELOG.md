@@ -41,6 +41,7 @@ All notable changes to this project are documented here. The format follows
 - **Shadow posture evaluation.** `tests/eval/shadow_select.py` replays adaptive and fixed posture candidates as isolated end-to-end branches and writes conservative per-scenario/window recommendations. It is evidence-only in this stage: production policy is unchanged and no recommendation is applied automatically.
 
 ### Changed
+- **CI runs the advisory Hermes `main` check on the nightly schedule only.** `hermes-main-current` no longer runs on every pull request, so pull requests run only the required pinned `real-hermes` gate; the existing nightly cron still runs the Hermes-main warning and its allowed-to-fail behaviour is unchanged.
 - **The vendored engine tracks the current 1.10.0-line source.** `VENDORED_FROM` records the exact commit. Since the `v0.1.0` tag (`d37fd43`, the engine release commit) the copy has picked up the post-release pin/ANSI alignment fixes, huge-input sampling hardening and dense-log performance work. The plugin version is unchanged because this line has not been released; `/tameru stats` continues to report engine `1.10.0` plus the vendored commit.
 
 ### Fixed

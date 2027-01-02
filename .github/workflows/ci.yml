@@ -75,7 +75,7 @@ jobs:
   # Same suite against Hermes main: an early warning that a private seam moved. Never blocks;
   # the pinned real-Hermes job above remains the required baseline gate.
   hermes-main-current:
-    if: github.event_name != 'push'
+    if: github.event_name == 'schedule'
     runs-on: ubuntu-latest
     continue-on-error: true
     steps:
