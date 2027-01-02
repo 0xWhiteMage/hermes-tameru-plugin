@@ -31,14 +31,12 @@ _REQUIRED_V2_SYMBOLS = (
     "AuthContext",
 )
 
-# ``tameru.storage.port.STORAGE_RIGHTS`` — the closed rights vocabulary the
-# storage port enforces. The bridge is the trusted host, so its AuthContext
-# carries the full set; ``api.STORAGE_RIGHTS`` wins when the engine exports it.
-_STORAGE_RIGHTS = frozenset({
-    "read", "write", "commit", "blob_write", "lease", "delete",
-    "journal_compact", "retention_apply", "gc", "export", "import",
-    "restore", "journal", "admin",
-})
+# Least-privilege storage rights required by the Hermes v2 lifecycle bridge
+# (read/write/commit/journal for lifecycle events & adoption reconciliation,
+# plus restore matching HostCapabilities.supported_operations). Privileged
+# administration and destructive/transfer rights (admin, delete, gc, export,
+# import, retention_apply, journal_compact, blob_write, lease) are withheld.
+_BRIDGE_RIGHTS = frozenset({"read", "write", "commit", "restore", "journal"})
 
 
 @dataclass(frozen=True)
@@ -156,10 +154,11 @@ class HermesV2Bridge:
         store = api.MemoryStore()
         policy = api.PolicySnapshot(strategy="extract", budget_tokens=budget_tokens, pin_count=0)
         scope = api.ScopeKey(tenant=tenant, branch=branch, session=session_id)
-        rights = getattr(api, "STORAGE_RIGHTS", None) or _STORAGE_RIGHTS
+        engine_rights = getattr(api, "STORAGE_RIGHTS", None)
+        rights = (_BRIDGE_RIGHTS & frozenset(engine_rights)) if engine_rights else _BRIDGE_RIGHTS
         auth = api.AuthContext(
             principal="hermes-v2-bridge",
-            rights=frozenset(rights),
+            rights=rights,
             branch=branch,
             epoch=1,
             tenant=tenant,

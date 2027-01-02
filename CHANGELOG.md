@@ -7,6 +7,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **`/tameru policy mode=plan` takes effect in the running session.** The command changed the reported mode, but
+  pruning and compaction still followed the mode Hermes started with, so switching into `plan` never planned and
+  switching out of a configured `plan` kept planning. Both now follow the session's selected mode, including after
+  a restart restores it, and the plugin's own prune trigger is turned off or restored to match.
 - **Summaries for refused and unfinished tool calls match Hermes again on current Hermes.** The
   compaction split moved `_summarize_refused_tool_result` to `agent.compaction.stubs` and dropped
   the `agent.context_compressor` re-export, so the plugin's lookup silently fell back to a local

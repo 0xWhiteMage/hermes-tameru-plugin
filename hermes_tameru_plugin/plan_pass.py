@@ -9,22 +9,26 @@ adapter; ranking and vetoes are the engine's.
 """
 from __future__ import annotations
 
+import inspect
 import time
 from dataclasses import replace as dataclass_replace
 
 from .config import TameruSettings
 from .hermes_compat import (
     SKILL_PRUNED_MARKER_PREFIX,
+    _hermes,
     collect_protected_skill_names,
     is_persisted_block,
     message_budget_tokens,
     refused_summary,
     tool_calls_by_id,
+    tool_calls_by_result_index,
 )
 from .payload import content_hint, parse_payload
 from .query import _is_scaffolding, build_query, usable_query
-from .render import classify_render, make_ref
+from .render import make_ref
 from .supersede import build_index, superseded_by
+from .tool_pairing import call_id_table
 from .tameru.compress_context import _protected_facts, error_fingerprints
 from .tameru.decide import EVPolicy, HERMES_POLICY
 from .tameru.plan import CacheState, Candidate, PlanInput, PlanItem, plan as engine_plan
@@ -81,6 +85,22 @@ def _spill_note(content: str) -> str:
     return note(content)
 
 
+def _shadow_calls(engine, result: list) -> dict:
+    """The pass's pairing map in the host's own shape: index-keyed ``calls`` on current main."""
+    return tool_calls_by_result_index(result) or tool_calls_by_id(result)
+
+
+def _dedupe(engine, result: list, calls: dict) -> int:
+    """``_dedupe_tool_results`` takes ``calls`` only on current main; older hosts take ``result`` alone."""
+    fn = engine._dedupe_tool_results
+    try:
+        if len(inspect.signature(fn).parameters) > 1:
+            return fn(result, calls)
+    except (TypeError, ValueError):
+        pass
+    return fn(result)
+
+
 def _digest(text: str) -> str:
     from .engine import _digest as d          # late: same reason
     return d(text)
@@ -94,6 +114,58 @@ def _view(scope, result):
 def _json_args(raw):
     from .engine import _json_args as j       # late: module helper
     return j(raw)
+
+
+def _prune_shadow_boundary(engine, result, scope) -> int:
+    """The native ``prune_tool_results_only`` boundary for the shadow pass: the count tail, the
+    host's own boundary realignment where it has one, then the spared pending round."""
+    boundary = engine._prune_boundary(result, getattr(engine, "protect_last_n", 0), None)
+    align = getattr(engine, "_align_boundary_backward", None)
+    if callable(align) and 0 < boundary < len(result) and result[boundary].get("role") == "tool":
+        boundary = align(result, boundary)
+    try:
+        spared = engine._spared_pending_tool_round(result)
+    except Exception:
+        spared = range(0)
+    if spared:
+        boundary = min(boundary, spared.start)
+    scope.boundary = boundary
+    return boundary
+
+
+def _restored_rows(engine, messages, scope) -> frozenset:
+    """Rows the incumbent pass puts back whole after the demote seam — savings the shadow must not
+    claim. Mirrors ``prune_tool_results_only`` on hosts that restore the protected head, the
+    running turn (``turn_start``) and the signed-replay span; a compress window restores only its
+    head. ``messages`` is the transcript the incumbent reads (``_view``), not the deduped working
+    copy: dedupe can shrink a head under the window that the original rows exceed. Anything
+    unreadable yields no exclusions: the candidate's runway check is the backstop."""
+    restored: set = set()
+    try:
+        head_fn = getattr(engine, "_protect_head_size", None)
+        if callable(head_fn) and callable(getattr(engine, "_prune_outside_protected_head", None)):
+            head = head_fn(messages)
+            if scope.full:
+                exceeds = getattr(engine, "_head_exceeds_window", None)
+                if callable(exceeds) and exceeds(messages, range(head)):
+                    head = 0
+            restored.update(range(head))
+    except Exception:
+        pass
+    if not scope.full:
+        try:
+            span = _hermes("agent.compaction.stubs", "signed_replay_span") or _hermes(
+                "agent.context_compressor", "signed_replay_span")
+            if callable(span):
+                restored.update(span(messages))
+        except Exception:
+            pass
+        turn_start = getattr(scope, "turn_start", None)
+        if (isinstance(turn_start, int) and 0 <= turn_start < len(messages)
+                and isinstance(messages[turn_start], dict)
+                and messages[turn_start].get("role") == "user"):
+            restored.update(range(turn_start, len(messages)))
+    return frozenset(restored)
 
 
 def plan_rows(engine, result, call_id_to_tool, min_prune_chars, rest, kw, scope) -> None:
@@ -117,7 +189,7 @@ def plan_rows(engine, result, call_id_to_tool, min_prune_chars, rest, kw, scope)
         demote_end = max(boundary, tail_end)
         scope.deep_tail_end = demote_end
     parent = super(type(engine), engine)._demote_tool_result_at
-    supersede = build_index(view, call_id_to_tool) if settings.supersession else None
+    supersede = build_index(view, call_id_table(result, call_id_to_tool)) if settings.supersession else None
     fact_cache: dict[int, frozenset] = {}
 
     def facts_of(i: int) -> frozenset:
@@ -131,6 +203,7 @@ def plan_rows(engine, result, call_id_to_tool, min_prune_chars, rest, kw, scope)
 
     items: list[PlanItem] = []
     demote_chars = 0
+    restored = _restored_rows(engine, view, scope)
     for idx, msg in enumerate(result):
         content = msg.get("content")
         chars = len(content) if isinstance(content, str) else 0
@@ -138,19 +211,19 @@ def plan_rows(engine, result, call_id_to_tool, min_prune_chars, rest, kw, scope)
         base = dict(id=str(idx), position=idx, tokens=tokens, chars=chars,
                     age_steps=max(0, len(result) - 1 - idx), stratum="hermes")
         keep = PlanItem(stock_action="keep", stock_kept_chars=chars, protected=True, **base)
-        if msg.get("role") != "tool" or not isinstance(content, str) or idx >= demote_end:
+        if (msg.get("role") != "tool" or not isinstance(content, str)
+                or idx >= demote_end or idx in restored):
             items.append(keep)
             continue
         tool, raw_args = engine._paired_call(result, idx, call_id_to_tool)
         if (
             (not rest and not scope.full and tool in engine._exempt)
             or engine._known_render(msg) is not None
-            or classify_render(content) is not None
         ):
             items.append(keep)
             continue
         shadow = [dict(msg)]
-        shadow_table = engine._call_table_for(call_id_to_tool, msg, tool, raw_args)
+        shadow_table = engine._call_table_for(call_id_to_tool, msg, tool, raw_args, row_index=0)
         if not parent(shadow, 0, shadow_table, min_prune_chars, *rest, **kw):
             items.append(keep)
             continue
@@ -356,7 +429,7 @@ def apply_deep_tail(engine, result, pruned, scope):
 def warm_prune(engine, parent, messages, current_tokens, *args, **kwargs):
     """``prune_tool_results_only`` under the ``plan`` policy: a warm-step ``plan()`` gates the act."""
     from .engine import _SCOPE                      # late: engine delegates here
-    scope = engine._new_scope(messages)
+    scope = engine._new_scope(messages, turn_start=kwargs.get("turn_start"))
     token = _SCOPE.set(scope)
     started = time.perf_counter()
     try:
@@ -378,22 +451,16 @@ def warm_prune(engine, parent, messages, current_tokens, *args, **kwargs):
         if gate is not None:
             engine._telemetry.count("plan_warm", acted=False, gate=gate)
             return messages, 0
-        # The shadow mirrors the real pass's inputs exactly: boundary (count tail, spared pending
-        # round), deduped working copy, protected skills and the pass-2 demote-call arguments.
+        # The shadow mirrors the real pass's inputs exactly: boundary (count tail, the host's
+        # realignment, spared pending round), deduped working copy, protected skills and the
+        # pass-2 demote-call arguments.
         result = [m.copy() for m in messages]
-        call_id_to_tool = tool_calls_by_id(result)
-        boundary = engine._prune_boundary(result, getattr(engine, "protect_last_n", 0), None)
-        try:
-            spared = engine._spared_pending_tool_round(result)
-        except Exception:
-            spared = range(0)
-        if spared:
-            boundary = min(boundary, spared.start)
-            scope.boundary = boundary
-        engine._dedupe_tool_results(result)
+        calls = _shadow_calls(engine, result)
+        boundary = _prune_shadow_boundary(engine, result, scope)
+        _dedupe(engine, result, calls)
         protected = collect_protected_skill_names(result, boundary)
         min_prune = engine._raw_native("proactive_prune_min_result_chars", 8000)
-        plan_rows(engine, result, call_id_to_tool, min_prune, (protected,), {}, scope)
+        plan_rows(engine, result, calls, min_prune, (protected,), {}, scope)
         if scope.plan_input is None:
             engine._telemetry.count("plan_warm", acted=False, gate="error")
             return messages, 0
@@ -466,19 +533,12 @@ def replace_compaction(engine, prune_parent, messages, current_tokens, *args, **
         # The shadow mirrors the native proactive pass: same boundary, spared round, dedupe and
         # skill protection; ``plan_rows`` builds the trigger-event input over the demote set.
         result = [m.copy() for m in messages]
-        call_id_to_tool = tool_calls_by_id(result)
-        boundary = engine._prune_boundary(result, getattr(engine, "protect_last_n", 0), None)
-        try:
-            spared = engine._spared_pending_tool_round(result)
-        except Exception:
-            spared = range(0)
-        if spared:
-            boundary = min(boundary, spared.start)
-            scope.boundary = boundary
-        engine._dedupe_tool_results(result)
+        calls = _shadow_calls(engine, result)
+        boundary = _prune_shadow_boundary(engine, result, scope)
+        _dedupe(engine, result, calls)
         protected = collect_protected_skill_names(result, boundary)
         min_prune = engine._raw_native("proactive_prune_min_result_chars", 8000)
-        plan_rows(engine, result, call_id_to_tool, min_prune, (protected,), {}, scope)
+        plan_rows(engine, result, calls, min_prune, (protected,), {}, scope)
         if scope.plan_input is None:
             engine._telemetry.count("plan_replace", acted=False, gate="error")
             return None
@@ -499,13 +559,37 @@ def replace_compaction(engine, prune_parent, messages, current_tokens, *args, **
             reaches_target=scope.plan_obj.reaches_target, items=len(scope.plan_input.items))
         if not (scope.plan_obj.acted and scope.plan_obj.reaches_target):
             return None
+        # The plan's savings are an estimate: rows the incumbent restores before commit — the
+        # protected head, the running turn, signed-replay rows, whatever upstream adds next —
+        # never reach the candidate body. Validate the real candidate against the runway target
+        # through the native ``accept`` hook; a miss declines the replacement and compress()
+        # proceeds to the stock compaction.
+        call_kw = dict(kwargs)
+        runway_miss: list = []
+        params = inspect.signature(prune_parent).parameters
+        if "accept" in params or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()):
+            pi = scope.plan_input
+            target = pi.trigger_tokens - pi.growth_tokens_per_step * pi.margin_steps
+
+            def _runway_ok(candidate):
+                try:
+                    ok = message_budget_tokens(candidate) <= target
+                except Exception:
+                    ok = False
+                if not ok:
+                    runway_miss.append(candidate)
+                return ok
+
+            call_kw.setdefault("accept", _runway_ok)
         # The plan says this prune alone leaves the runway: open Hermes' pre-gate and commit through
         # the native pass (its reclaim/rearm gates still apply), rungs rendered by the same ladder.
         scope.native_options["proactive_prune_tokens"] = 1
         with engine._telemetry.hold() as held:
-            res = prune_parent(messages, current_tokens, *args, **kwargs)
+            res = prune_parent(messages, current_tokens, *args, **call_kw)
         final_scope = _SCOPE.get()
         if res[0] is messages or res[1] <= 0:
+            if runway_miss:
+                engine._telemetry.count("plan_replace_target_miss")
             engine._telemetry.count("plan_replace_no_commit")
             return None
         count = 0

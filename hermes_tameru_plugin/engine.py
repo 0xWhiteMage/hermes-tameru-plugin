@@ -74,14 +74,16 @@ from .hermes_compat import (
     marker_artifact_re,
     message_budget_tokens,
     native_compaction_active,
+    persisted_block_body,
     probe_seams,
     refused_summary,
     persistence_session_reader,
     session_db_usable,
+    shortened_result,
     summarize_tool_result,
     tool_calls_by_id,
 )
-from .ledger import build_ledger, merge_into_summary
+from .ledger import build_ledger, is_error_scannable_tool, merge_into_summary
 from .payload import HermesPayload, content_hint, meta_line, parse_payload
 from .query import build_query, usable_query
 from .edits import UNCONFIRMED, EditState
@@ -120,7 +122,7 @@ from .render import (
     for_summary,
 )
 from .supersede import SupersessionIndex, build_index, superseded_by
-from .tool_pairing import lookup_call, pair_tool_results
+from .tool_pairing import call_id_table, lookup_call, pair_tool_results
 from .tameru.content_cache import content_key
 from .tameru.compress_context import (
     InliningGapMarker,
@@ -170,12 +172,29 @@ _MEMO_MAX_TEXT = 50_000       # a bigger extract is recomputed rather than held
 _MEMO_MAX_CHARS = 4_000_000   # ...and the memo as a whole holds at most this many chars of extracts
 _SCREENED_WITHHELD = "[§] (flagged block withheld)"
 _LINE_BREAK_RE = re.compile(r"\r\n|\r|\n")
-_SPILL_PATH_RE = re.compile(r"^Full output saved to: (\S[^\n]*)$", re.MULTILINE)   # Hermes' <persisted-output> block
+_SPILL_PATH_RE = re.compile(r"^Full output saved to: (\S+)$", re.MULTILINE)   # Hermes' <persisted-output> block
+_SAFE_SPILL_PATH_RE = re.compile(r"^(?:/|~/|[A-Za-z]:\\)[A-Za-z0-9._/\\:-]{1,259}$")
+_SPILL_HEADER_MAX_CHARS = 400
 _VERSION_RE = re.compile(r"^version:\s*(\S+)", re.MULTILINE)
 
 
 def _base() -> type:
     return _Base if _Base is not None else object
+
+
+_CALLS_BY_INDEX: bool | None = None
+
+
+def _calls_by_index() -> bool:
+    """True when the host's prune seam takes an index-keyed ``calls`` map (current upstream main)."""
+    global _CALLS_BY_INDEX
+    if _CALLS_BY_INDEX is None:
+        try:
+            params = list(inspect.signature(_base()._demote_tool_result_at).parameters)
+            _CALLS_BY_INDEX = len(params) > 2 and params[2] == "calls"
+        except Exception:
+            _CALLS_BY_INDEX = False
+    return _CALLS_BY_INDEX
 
 
 class _ScreenedDecline:
@@ -336,6 +355,8 @@ class _Pass:
     started: float = 0.0                        # perf_counter at scope creation
     wall_fired: int = 0                         # demotes the wall cut to header rungs
     paired_calls: dict[int, tuple[str, Any]] | None = None   # occurrence-aware call of each result row
+    paired_table: dict | None = None                        # host pairing map re-keyed to call ids, once per pass
+    turn_start: int | None = None                           # user row where the running turn starts (the native prune restores it)
 
     def wall_left_ms(self) -> float:
         """Milliseconds of the wall budget still open; ``inf`` when the pass has none."""
@@ -391,8 +412,34 @@ def _json_args(raw: Any) -> dict:
 
 def _spill_note(content: str) -> str:
     """``spilled to <path>`` for a Hermes ``<persisted-output>`` block: the pointer is all that is worth keeping."""
-    found = _SPILL_PATH_RE.search(content) if is_persisted_block(content) else None
-    return f"spilled to {found.group(1).strip()}" if found else ""
+    body = persisted_block_body(content)
+    if body is None:
+        return ""
+    head = body[:_SPILL_HEADER_MAX_CHARS]
+    preview_at = head.find("\nPreview")
+    if preview_at >= 0:
+        head = head[:preview_at]
+    found = _SPILL_PATH_RE.search(head)
+    if not found:
+        return ""
+    path = found.group(1)
+    if (
+        not _SAFE_SPILL_PATH_RE.fullmatch(path)
+        or "://" in path
+        or ".." in re.split(r"[/\\]", path)
+    ):
+        return ""
+    return f"spilled to {path}"
+
+
+def _is_eligible_legacy(content: str, tool: str, max_chars: int) -> bool:
+    """True only for bounded, non-untrusted legacy (1.3.0) rows; untrusted or oversized rows cannot bypass compaction."""
+    return (
+        classify_render(content) == "legacy"
+        and not is_untrusted_tool(tool)
+        and not has_untrusted_wrapper(content)
+        and len(content) <= max_chars
+    )
 
 
 _ARCHIVE_POINTER_LINE_RE = re.compile(r" — full result: [^\n]*cache/pruned/[A-Za-z0-9_.-]+")
@@ -477,6 +524,7 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
         self._settings = settings
         if known_zero:
             self.__dict__["_tameru_native_max_tokens"] = 0
+        self._init_policy(settings)
         self._scaled_prune = scaled
         self._scale_prune_trigger()
         self._warnings = warnings
@@ -504,7 +552,6 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
         self._wall_fired = 0                      # passes cut short by the pass_wall_ms bound (telemetry)
         self._pass_times_ms: deque = deque(maxlen=4096)  # wall-clock ms of recent passes, scope open to return (telemetry)
         self._transactions = _Transactions()
-        self._init_policy(self._settings)
         self._activity = ActivityState()
         self._activity_registry = SessionRegistry()
         self._expand_injected = False
@@ -595,7 +642,7 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
         # catalogue lookup over the network. Hermes sizes the engine with update_model right after building it, and
         # that call lands here again with the window known. A host without lazy window resolution (no
         # ``_resolved_context_length`` attribute) has the window already and is scaled straight away.
-        if getattr(self, "_scaled_prune", False) and self._settings.policy_mode == "plan":
+        if getattr(self, "_scaled_prune", False) and self._policy.controls.mode == "plan":
             # The plugin-supplied prune trigger is adaptive machinery: under ``plan`` only
             # Hermes' own moments act (its compaction, or a user-configured prune). Zeroing
             # needs no window, so it applies before the resolution gate — a host that never
@@ -742,6 +789,7 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
         with self._activity.lifecycle_lock:
             previous = getattr(self, "_session_id", "") or ""
             previous_db = getattr(self, "_session_db", None)
+            previous_mode = self._policy.controls.mode
             current = session_id or ''
             rotation = ((previous, current) == getattr(self, '_activity_rotation', None)
                         and previous_db is session_db)
@@ -753,6 +801,8 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
             from .session_policy import bind_controls
             from .session_tuner import bind_tuner
             bind_controls(self, rotation=rotation)
+            if self._policy.controls.mode != previous_mode:
+                self._scale_prune_trigger()
             bind_tuner(self, rotation=rotation)
             from .session_edits import bind_edits
             bind_edits(self, rotation=rotation)
@@ -899,8 +949,19 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
             return True
         if prepared.tail_user_mutable and expected:
             cut = len(expected) - 1
-            return (len(messages) > cut and isinstance(messages[cut], dict) and messages[cut].get('role') == 'user'
-                    and message_signatures(messages[:cut]) == expected[:cut])
+            if not (len(messages) > cut and isinstance(messages[cut], dict)
+                    and messages[cut].get('role') == 'user'):
+                return False
+            if cut == 0:
+                # A one-row candidate is all mutable tail, so its immutable prefix is empty and a
+                # discarded candidate would match any installed history opening with a user row.
+                # Require the installed head to differ from the row this pass compressed away.
+                source = prepared.scope.messages
+                head = message_signatures(messages[:1])
+                source_head = (message_signatures(source[:1])
+                               if isinstance(source, list) else None)
+                return bool(source_head) and head != source_head
+            return message_signatures(messages[:cut]) == expected[:cut]
         return False
 
     def _accept_prepared(self, prepared: _Prepared, messages: list[dict]) -> int:
@@ -1163,8 +1224,9 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
     # ---- public overrides: scope only ---------------------------------------------------------
     def _settings_for_plan(self, plan):
         if plan is None:
-            return self._settings
+            return dataclass_replace(self._settings, policy_mode=self._policy.controls.mode)
         return dataclass_replace(self._settings,
+            policy_mode=plan.controls.mode,
             max_extract_chars=plan.retention.extract_chars,
             brief_chars=plan.retention.brief_chars,
             retained_extract_budget_chars=plan.retention.retained_chars,
@@ -1179,10 +1241,7 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
                 fut.cancel()  # the pool has one thread: a pass never queues behind warm jobs
             self._warm.clear()
             self._transactions.clear()
-            fields.setdefault("settings", self._settings)
-            plan = fields.get("plan")
-            if plan is not None:
-                fields["settings"] = self._settings_for_plan(plan)
+            fields["settings"] = self._settings_for_plan(fields.get("plan"))
             self._transactions.active = True
             return _Pass(budget=self._settings.pass_char_budget, messages=messages,
                          wall_ms=fields["settings"].pass_wall_ms, started=time.perf_counter(),
@@ -1286,7 +1345,7 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
                 kwargs = {k: v for k, v in kwargs.items() if k != "cold_cache"}
         if not (self._settings.enabled and self._seams.demote):
             return parent(messages, current_tokens, *args, **kwargs)
-        if not cold_cache and self._settings.policy_mode == "plan":
+        if not cold_cache and self._policy.controls.mode == "plan":
             if not self._settings.plan_native_warm_prunes:
                 # HP5: the per-request warm prune spends a cache break the plan policy does not
                 # authorize — decline so Hermes' flow reaches should_compress / compaction.
@@ -1300,7 +1359,7 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
             return plan_pass.warm_prune(self, parent, messages, current_tokens, *args, **kwargs)
         if not cold_cache and self._policy.controls.mode not in ("legacy", "plan"):
             return self._adaptive_prune(messages, current_tokens, *args, **kwargs)
-        scope = self._new_scope(messages, cold=cold_cache)
+        scope = self._new_scope(messages, cold=cold_cache, turn_start=kwargs.get("turn_start"))
         token = _SCOPE.set(scope)
         started = time.perf_counter()
         try:
@@ -1346,7 +1405,7 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
         """The regrowth re-arm applies to the plugin's own, window-scaled trigger; a user's or caller's value is Hermes'."""
         return (
             bool(getattr(self, "_scaled_prune", False)) and self._settings.prune_regrowth_ratio > 0
-            and self._settings.policy_mode != "plan"
+            and self._policy.controls.mode != "plan"
             and prune_trigger_follows_window(self._settings, self._policy_threshold_tokens())
         )
 
@@ -1412,7 +1471,7 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
         parent = super().compress
         fenced = check_attempt(self)
         self._observe_activity(messages)
-        if self._settings.policy_mode == "plan":
+        if self._policy.controls.mode == "plan":
             from . import plan_pass
             plan_pass.observe_body(self, message_budget_tokens(messages))
         if not (self._settings.enabled and self._seams.demote):
@@ -1421,7 +1480,7 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
                 memory_context=memory_context, **kwargs,
             )
         if (
-            self._settings.policy_mode == "plan" and self._settings.plan_replace_compaction
+            self._policy.controls.mode == "plan" and self._settings.plan_replace_compaction
             and not force
         ):
             # HP3: one deep prune may replace this compaction — never when the caller forced one.
@@ -1452,7 +1511,7 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
         # prepare only when the parent produced a committed-looking new candidate;
         # a no-op result carries no cache, telemetry or UI claim.
         if isinstance(result, list) and result and result is not messages:
-            if self._settings.policy_mode == "plan":
+            if self._policy.controls.mode == "plan":
                 from . import plan_pass
                 plan_pass.note_compaction(self)
         if isinstance(result, list) and result and result is not messages and (
@@ -1461,10 +1520,12 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
                    for change in final_scope.changes.values())
         ):
             expected = message_signatures(result)
+            # Current Hermes may return a one-row candidate (the summary alone): it is all tail, so
+            # its last user row stays mutable while the single row must differ from the input's first.
             tail_user_mutable = bool(
-                len(result) > 1 and expected is not None
-                and isinstance(result[-1], dict) and result[-1].get("role") == "user"
-                and expected[:-1] != message_signatures(messages[:len(result) - 1])
+                expected is not None and isinstance(result[-1], dict) and result[-1].get("role") == "user"
+                and (expected[:-1] != message_signatures(messages[:len(result) - 1])
+                     if len(result) > 1 else expected != message_signatures(messages[:1]))
             )
             with self._activity.lifecycle_lock:
                 if (expected is not None and expected != message_signatures(messages)
@@ -1618,7 +1679,7 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
             self._telemetry.count("error", where="demote_unread")
             return False
         if excerpt_fits:
-            row_table = self._call_table_for(call_id_to_tool, msg, tool_name, tool_args)
+            row_table = self._call_table_for(call_id_to_tool, msg, tool_name, tool_args, row_index=idx)
             return parent(result, idx, row_table, min_prune_chars, *seam_rest, **kw)
         if self._settings.enabled and self._seams.demote:
             return self._demote_tool_result_at(result, idx, call_id_to_tool, min_prune_chars, *seam_rest, **kw)
@@ -1685,12 +1746,18 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
         return plan_pass.apply_plan_row(self, result, idx, entry, scope, settings)
 
     @staticmethod
-    def _call_table_for(call_id_to_tool: dict, msg: dict, tool: str, raw_args: Any) -> dict:
-        """``call_id_to_tool`` corrected for one result row when its id was reused."""
+    def _call_table_for(call_id_to_tool: dict, msg: dict, tool: str, raw_args: Any, *, row_index: int) -> dict:
+        """``call_id_to_tool`` corrected for one result row when its pairing was ambiguous.
+
+        Current upstream hands the seam an index-keyed ``calls`` map it reads as ``calls[row_index]``;
+        older Hermes keys the same map by ``tool_call_id``.
+        """
+        paired = (tool, raw_args)
+        if _calls_by_index():
+            return {row_index: paired}
         call_id = msg.get("tool_call_id")
         if not isinstance(call_id, str) or not call_id:
             return call_id_to_tool
-        paired = (tool, raw_args)
         if lookup_call(call_id_to_tool, call_id) == paired:
             return call_id_to_tool
         return {**call_id_to_tool, call_id: paired}
@@ -1700,10 +1767,15 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
         scope = _SCOPE.get()
         if scope is not None:
             if scope.paired_calls is None:
-                scope.paired_calls = pair_tool_results(result, call_id_to_tool)
-            return scope.paired_calls.get(idx, lookup_call(call_id_to_tool, result[idx].get("tool_call_id")))
-        return pair_tool_results(result, call_id_to_tool).get(
-            idx, lookup_call(call_id_to_tool, result[idx].get("tool_call_id")),
+                scope.paired_table = call_id_table(result, call_id_to_tool)
+                scope.paired_calls = pair_tool_results(result, scope.paired_table)
+            paired = scope.paired_calls.get(idx)
+            if paired is not None:
+                return paired
+            return lookup_call(scope.paired_table, result[idx].get("tool_call_id"))
+        table = call_id_table(result, call_id_to_tool)
+        return pair_tool_results(result, table).get(
+            idx, lookup_call(table, result[idx].get("tool_call_id")),
         )
 
 
@@ -1733,7 +1805,7 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
             return False
 
         kind = ("v1" if self._known_render(msg) is not None
-                else ("legacy" if classify_render(content) == "legacy" else None))
+                else ("legacy" if _is_eligible_legacy(content, tool, settings.max_extract_chars) else None))
         if kind:
             # Committed bytes never change, except in the pressure pass or for an aged-out row.
             if not (scope.pressure or idx in scope.age_demote):
@@ -1746,7 +1818,7 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
                 return self._apply_plan_row(result, idx, entry, scope, settings)
 
         shadow = [dict(msg)]
-        shadow_table = self._call_table_for(call_id_to_tool, msg, tool, raw_args)
+        shadow_table = self._call_table_for(call_id_to_tool, msg, tool, raw_args, row_index=0)
         if not parent(shadow, 0, shadow_table, min_prune_chars, *rest, **kw):
             return False
         line = shadow[0].get("content")
@@ -1787,7 +1859,7 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
         view = _view(scope, result)
         if settings.supersession:
             if scope.supersede is None:
-                scope.supersede = build_index(view, call_id_to_tool)
+                scope.supersede = build_index(view, call_id_table(result, call_id_to_tool))
             hit = superseded_by(scope.supersede, idx)
             if hit is not None:
                 note = f"superseded by msg {hit[0]} ({hit[1]})"
@@ -2155,13 +2227,19 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
         """Keep the original's text in the store and put the rendered row in the pass's list."""
         before = result[idx]
         self._working_store().put(ref, pl.inner, tool=tool, meta=pl.meta)
-        row = {**result[idx], "content": rendered}
+        row = shortened_result(before, rendered, tool)
         drop_stale_api_content(row)
         result[idx] = row
         self._note_activity(before, row, tool, pl.inner)
         scope.renders += 1
         if rung in _BODYLESS:
-            scope.gone.append(ref)
+            paired = scope.paired_calls if scope.paired_calls is not None else pair_tool_results(result)
+            _, raw_args = paired.get(idx, (tool, None))
+            if is_error_scannable_tool(
+                tool, raw_args, skip_tools=self._exempt,
+                external=is_untrusted_tool(tool) or has_untrusted_wrapper(content),
+            ):
+                scope.gone.append(ref)
         self._telemetry.count("render", rung=rung, tool=tool)
         self._telemetry.add_chars(len(content), len(rendered))
         self._telemetry.emit({
@@ -2195,7 +2273,12 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
             if new is None:
                 new = retarget_rung(content, "header", max_len=HEADER_MAX_LEN - len(archive))
                 if scope is not None and header is not None:
-                    scope.gone.append(header["ref"])
+                    change = self._known_render(msg)
+                    if is_error_scannable_tool(
+                        tool, raw_args, skip_tools=self._exempt,
+                        external=bool((change and change.external) or is_untrusted_tool(tool) or has_untrusted_wrapper(content)),
+                    ):
+                        scope.gone.append(header["ref"])
         else:
             return False   # already header-only
         if new is None or new == content:
@@ -2205,7 +2288,7 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
             if inside >= 0:   # a pointer kept inside the brackets moves to the row's end
                 new = new[:inside] + new[inside + len(archive):]
             new += archive
-        row = {**msg, "content": new}
+        row = shortened_result(msg, new, tool)
         drop_stale_api_content(row)
         result[idx] = row
         self._note_activity(msg, row, tool, original)
@@ -2279,7 +2362,7 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
                     original = pl.inner
                 if new is None:
                     continue
-                row = {**before, "content": new}
+                row = shortened_result(before, new, tool)
                 drop_stale_api_content(row)
                 self._note_activity(before, row, tool, original)
                 out[i] = row
@@ -2293,7 +2376,7 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
         return (
             tool in self._exempt or refused_summary(tool, _json_args(raw_args), content) is not None
             or is_persisted_block(content) or SKILL_PRUNED_MARKER_PREFIX in content
-            or classify_render(content) == "legacy"
+            or _is_eligible_legacy(content, tool, self._settings.max_extract_chars)
         )
 
     # ---- summary ledger -----------------------------------------------------------------------
@@ -2356,13 +2439,18 @@ class TameruContextEngine(AdaptiveMixin, EditsMixin, UsageMixin, _base()):  # ty
         if scope is None:
             return []
         refs = list(scope.gone)
-        for msg in scope.messages or ():
+        messages = scope.messages or ()
+        paired = pair_tool_results(messages) if messages else {}
+        for idx, msg in enumerate(messages):
             content = msg.get("content") if isinstance(msg, dict) and msg.get("role") == "tool" else None
-            header = (parse_header(content)
-                      if isinstance(content, str) and "\n" not in content and self._known_render(msg) is not None
-                      else None)
+            change = self._known_render(msg) if isinstance(content, str) and "\n" not in content else None
+            header = parse_header(content) if change is not None else None
             if header is not None and header["rung"] in _BODYLESS:
-                refs.append(header["ref"])
+                tool, raw_args = paired.get(idx, ("", None))
+                if is_error_scannable_tool(
+                    tool, raw_args, skip_tools=self._exempt, external=bool(change.external),
+                ):
+                    refs.append(header["ref"])
         texts = (self._working_store().get(ref) for ref in dict.fromkeys(refs))
         return [text for text in texts if text]
 

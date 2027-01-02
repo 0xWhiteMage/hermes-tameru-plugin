@@ -86,8 +86,22 @@ def _is_summary_stub(content: str) -> bool:
     return content.startswith("[") and " chars)" in content and len(content) < 400
 
 
+def _lean_recovery_hint(session_id: str) -> str:
+    # Search defaults to user/assistant rows, so demoted tool output needs an explicit tool filter.
+    return (f" Recover with session_search(query=..., session_id='{session_id}', role_filter='tool', detail='full')"
+            if session_id else "")
+
+
 def _lean_recovery_stub(tool_name: str, content_len: int, session_id: str) -> str:
     """One-line replacement for a demoted tail tool result."""
+    return (
+        f"[{tool_name or 'tool'} output demoted at compaction — {content_len:,} "
+        f"chars preserved in session history.{_lean_recovery_hint(session_id)}]"
+    )
+
+
+def _lean_recovery_stub_inline(tool_name: str, content_len: int, session_id: str) -> str:
+    """One-line replacement for a demoted tail tool result (Hermes main before the hint helper)."""
     # Search defaults to user/assistant rows, so demoted tool output needs an explicit tool filter.
     hint = (f" Recover with session_search(query=..., session_id='{session_id}', role_filter='tool', detail='full')"
             if session_id else "")
@@ -104,6 +118,37 @@ def _lean_recovery_stub_pinned(tool_name: str, content_len: int, session_id: str
         f"[{tool_name or 'tool'} output demoted at compaction — {content_len:,} "
         f"chars preserved in session history.{hint}]"
     )
+
+
+def tool_may_have_side_effect(tool_name: str) -> bool:
+    """Stub stand-in for ``session_rules.recovery.tool_may_have_side_effect``: unknown names may have run."""
+    return bool(tool_name)
+
+
+def is_unfinished_tool_result(message) -> bool:
+    """Stub stand-in for ``session_rules.tool_outcomes.is_unfinished_tool_result``: rows count as finished."""
+    return False
+
+
+def shortened_result(row, content, tool_name=""):
+    """Tool *row* with the shorter *content*; keeps the unfinished-call disposition the cut text carried."""
+    shortened = {**row, "content": content}
+    name = row.get("tool_name") or row.get("name") or tool_name
+    if row.get("effect_disposition") is None and tool_may_have_side_effect(name) and is_unfinished_tool_result(row):
+        shortened["effect_disposition"] = "unknown"
+    return shortened
+
+
+def tool_calls_by_result_index(messages: list[dict[str, Any]]) -> dict[int, tuple[str, str]]:
+    """``result index -> (tool_name, raw_arguments)`` for every paired ``tool`` row (stub pairing)."""
+    by_id = _tool_calls_by_id(messages)
+    out: dict[int, tuple[str, str]] = {}
+    for i, msg in enumerate(messages):
+        if msg.get("role") == "tool":
+            pair = by_id.get(msg.get("tool_call_id"))
+            if pair is not None:
+                out[i] = pair
+    return out
 
 
 _DEMOTED_STUB_RE = re.compile(r"\[[^\s\]]* output demoted at compaction — [\d,]+ chars preserved in session history\.")
@@ -277,6 +322,47 @@ def _pending_tool_round_pinned(messages: list[dict[str, Any]]) -> range:
     while start > 0 and messages[start - 1].get("role") == "tool":
         start -= 1
     return range(start, end)
+
+
+def carries_signed_reasoning(message: Any) -> bool:
+    """An assistant row whose reasoning a provider verifies on replay: signed thinking blocks or
+    encrypted Codex/Responses reasoning items (stub approximation of Hermes main's check, which
+    delegates block typing to ``agent.reasoning_promotion``)."""
+    if not isinstance(message, dict) or message.get("role") != "assistant":
+        return False
+    for key in ("reasoning_details", "content"):
+        blocks = message.get(key)
+        if isinstance(blocks, list) and any(
+            isinstance(block, dict) and block.get("signature") for block in blocks
+        ):
+            return True
+    items = message.get("codex_reasoning_items")
+    return isinstance(items, list) and any(
+        isinstance(item, dict) and item.get("type") != "compaction" and item.get("encrypted_content")
+        for item in items
+    )
+
+
+def signed_replay_span(messages: list[dict[str, Any]]) -> range:
+    """Rows a provider replays verbatim against signed reasoning (mirrors Hermes main)."""
+    last_user = next((i for i in range(len(messages) - 1, -1, -1)
+                      if isinstance(messages[i], dict) and messages[i].get("role") == "user"), -1)
+    last_signed = next((i for i in range(len(messages) - 1, last_user, -1) if carries_signed_reasoning(messages[i])), -1)
+    return range(max(last_user, 0), last_signed + 1) if last_signed >= 0 else range(0)
+
+
+def keep_frozen_rows(
+    messages: list[dict[str, Any]], pruned: list[dict[str, Any]], frozen: range,
+) -> tuple[list[dict[str, Any]], int]:
+    """*pruned* with every index in *frozen* put back to its original row, and how many shortened rows
+    that restored (mirrors Hermes main; a prune never adds, drops or reorders rows)."""
+    out = list(pruned)
+    restored = 0
+    for idx in frozen:
+        if 0 <= idx < min(len(messages), len(out)) and out[idx] is not messages[idx]:
+            restored += out[idx] != messages[idx]
+            out[idx] = messages[idx]
+    return out, restored
 
 
 def _skill_view_calls(messages: list[dict[str, Any]]) -> Iterator[tuple[int, str, str]]:
@@ -486,7 +572,26 @@ class ContextCompressor(ContextEngine):
 
     # ---- the pruning seam -----------------------------------------------------------------
     @staticmethod
-    def _dedupe_tool_results(result: list[dict[str, Any]]) -> int:
+    def _dedupe_tool_results(result: list[dict[str, Any]], calls: dict[int, tuple[str, str]]) -> int:
+        """Pass 1: keep the newest copy of identical tool results, back-reference older ones."""
+        pruned = 0
+        content_hashes: set = set()
+        for i in range(len(result) - 1, -1, -1):
+            msg = result[i]
+            content = msg.get("content") or ""
+            # Non-string/multimodal-envelope shapes can't be hashed by text.
+            if msg.get("role") != "tool" or not isinstance(content, str) or len(content) < _PRUNE_MIN_CHARS:
+                continue
+            h = hashlib.md5(content.encode("utf-8", errors="replace"), usedforsecurity=False).hexdigest()[:12]
+            if h in content_hashes:
+                result[i] = shortened_result(
+                    msg, "[Duplicate tool output — same content as a more recent call]", calls.get(i, ("unknown", ""))[0])
+                pruned += 1
+            content_hashes.add(h)
+        return pruned
+
+    @staticmethod
+    def _dedupe_tool_results_callid(result: list[dict[str, Any]]) -> int:
         """Pass 1: keep the newest copy of identical tool results, back-reference older ones."""
         pruned = 0
         content_hashes: set = set()
@@ -523,6 +628,32 @@ class ContextCompressor(ContextEngine):
 
     @staticmethod
     def _demote_tool_result_at(
+        result: list[dict[str, Any]], idx: int, calls: dict[int, tuple[str, str]],
+        min_prune_chars: int, protected_skills: Optional[set[str]] = None,
+    ) -> bool:
+        """Replace the tool result at ``idx`` with a 1-line summary; True if modified.
+        ``protected_skills`` (lower-cased) spares matching skill_view bodies; None (pressure pass) overrides the guard."""
+        msg = result[idx]
+        if msg.get("role") != "tool":
+            return False
+        content = msg.get("content", "")
+        if isinstance(content, list) or (isinstance(content, dict) and content.get("_multimodal")):
+            # Shared strip policy with pass 3.5 (also drops the stale api_content sidecar).
+            new_msg = _strip_images_from_tool_msg(msg)
+            if new_msg is not None:
+                result[idx] = new_msg
+            return new_msg is not None
+        if not _is_demotable_text(content, min_prune_chars):
+            return False
+        tool_name, tool_args = calls.get(idx, ("unknown", ""))
+        if _is_protected_skill_row(tool_name, tool_args, protected_skills):
+            return False
+        result[idx] = shortened_result(
+            msg, _summarize_tool_result(tool_name, tool_args, content, msg.get("effect_disposition")), tool_name)
+        return True
+
+    @staticmethod
+    def _demote_tool_result_at_callid(
         result: list[dict[str, Any]], idx: int, call_id_to_tool: dict[str, tuple[str, str]],
         min_prune_chars: int, protected_skills: Optional[set[str]] = None,
     ) -> bool:
@@ -577,10 +708,29 @@ class ContextCompressor(ContextEngine):
         result[idx] = {**msg, "content": _summarize_tool_result(tool_name, tool_args, content)}
         return True
 
+    def _known_context_length(self) -> int:
+        """The window, or 0 for a double built without ``__init__`` that was never given one."""
+        return getattr(self, "context_length", 0) or 0
+
+    @staticmethod
+    def _effective_input_window(context_length: int, max_tokens: int | None) -> int:
+        """Usable input budget: the window minus the output reservation, or the whole window when the reservation
+        is unset or leaves nothing."""
+        effective_window = context_length - (max_tokens or 0)
+        return effective_window if effective_window > 0 else context_length
+
     def _tail_soft_ceiling(self, token_budget: int) -> int:
         """Optional tail rows may overrun the budget by 1.5x so whole rows are kept, but never past
         ``TAIL_MAX_CONTEXT_FRACTION`` of the window — on a small window the overrun alone was a third
         of the request. Required anchors and atomic tool groups may still exceed it."""
+        ceiling = int(token_budget * 1.5)
+        ctx = self._known_context_length() or 0
+        if ctx > 0:
+            ceiling = min(ceiling, int(ctx * TAIL_MAX_CONTEXT_FRACTION))
+        return max(ceiling, token_budget)
+
+    def _tail_soft_ceiling_pinned(self, token_budget: int) -> int:
+        """Hermes before the declared-fields refactor read the window with a getattr probe."""
         ceiling = int(token_budget * 1.5)
         ctx = getattr(self, "context_length", 0) or 0
         if ctx > 0:
@@ -589,7 +739,7 @@ class ContextCompressor(ContextEngine):
 
     def _pressure_demote_tail(
         self, result: List[Dict[str, Any]], prune_boundary: int, protect_tail_tokens: int,
-        call_id_to_tool: Dict[str, tuple[str, str]], min_prune_chars: int, spared: range,
+        calls: Dict[int, tuple[str, str]], min_prune_chars: int, spared: range,
     ) -> int:
         """Pass 4: demote tool-result bodies inside the protected tail when it alone exceeds the soft
         budget. Calls the seam with 4 args (``protected_skills`` None) from the nested ``_shrink_at``."""
@@ -606,7 +756,7 @@ class ContextCompressor(ContextEngine):
             nonlocal demoted
             if i in spared:
                 return
-            if self._demote_tool_result_at(result, i, call_id_to_tool, min_prune_chars):
+            if self._demote_tool_result_at(result, i, calls, min_prune_chars):
                 demoted += 1
 
         if demote_end <= prune_boundary or _protected_region_tokens() <= soft_ceiling:
@@ -622,7 +772,7 @@ class ContextCompressor(ContextEngine):
             if (
                 last_tool_idx is not None and last_tool_idx not in spared and last_tool_idx >= prune_boundary
                 and _protected_region_tokens() > soft_ceiling
-            ) and self._demote_tool_result_at(result, last_tool_idx, call_id_to_tool, min_prune_chars):
+            ) and self._demote_tool_result_at(result, last_tool_idx, calls, min_prune_chars):
                 demoted += 1
         return demoted
 
@@ -631,8 +781,9 @@ class ContextCompressor(ContextEngine):
         pending = _pending_tool_round(messages)
         if pending and pending.start > 0 and messages[pending.start - 1].get("tool_calls"):
             pending = range(pending.start - 1, pending.stop)
-        window = getattr(self, "context_length", 0) or 0
-        hard_share = int(window * TAIL_MAX_CONTEXT_FRACTION) if window else 10**12
+        input_window = self._effective_input_window(
+            self._known_context_length() or 0, getattr(self, "max_tokens", None))
+        hard_share = int(input_window * TAIL_MAX_CONTEXT_FRACTION) if input_window else 10**12
         return pending if sum(_estimate_msg_budget_tokens(messages[i]) for i in pending) <= hard_share else range(0)
 
     def _prune_old_tool_results(
@@ -644,21 +795,21 @@ class ContextCompressor(ContextEngine):
         if not messages:
             return messages, 0
         result = [m.copy() for m in messages]
-        call_id_to_tool = _tool_calls_by_id(result)
+        calls = tool_calls_by_result_index(result)
         prune_boundary = self._prune_boundary(result, protect_tail_count, protect_tail_tokens)
         spared = self._spared_pending_tool_round(result)
         prune_boundary = min(prune_boundary, spared.start) if spared else prune_boundary
-        pruned = self._dedupe_tool_results(result)
+        pruned = self._dedupe_tool_results(result, calls)
         protected_skills = _collect_protected_skill_names(result, prune_boundary)
         # Pass 2: summarize old tool results (5 positional args to the seam).
         pruned += sum(
-            self._demote_tool_result_at(result, i, call_id_to_tool, min_prune_chars, protected_skills)
+            self._demote_tool_result_at(result, i, calls, min_prune_chars, protected_skills)
             for i in range(max(0, prune_boundary))
         )
         # Pass 4: pressure demotion inside the protected tail (4 args to the seam).
         if protect_tail_tokens is not None and protect_tail_tokens > 0 and result:
             pruned += self._pressure_demote_tail(
-                result, prune_boundary, protect_tail_tokens, call_id_to_tool, min_prune_chars, spared,
+                result, prune_boundary, protect_tail_tokens, calls, min_prune_chars, spared,
             )
         return result, pruned
 
@@ -667,6 +818,28 @@ class ContextCompressor(ContextEngine):
         head = 1 if messages and messages[0].get("role") == "system" else 0
         extra = 0 if (self.compression_count >= 1 or self._previous_summary) else self.protect_first_n
         return head + extra
+
+    def _prune_outside_protected_head(
+        self, messages: List[Dict[str, Any]], *, allow_oversized_head: bool = True, **kwargs: Any,
+    ) -> tuple[List[Dict[str, Any]], int]:
+        """``_prune_old_tool_results`` with the protected head put back whole (mirrors Hermes main).
+        With ``allow_oversized_head=False`` a head that alone exceeds the window keeps its pruned rows."""
+        pruned, count = self._prune_old_tool_results(messages, **kwargs)
+        head = range(self._protect_head_size(messages))
+        if not allow_oversized_head and self._head_exceeds_window(messages, head):
+            return pruned, count
+        pruned, restored = keep_frozen_rows(messages, pruned, head)
+        return pruned, max(0, count - restored)
+
+    def _head_exceeds_window(self, messages: List[Dict[str, Any]], head: range) -> bool:
+        """Whether the rows at *head* alone estimate above the context window (mirrors Hermes main)."""
+        window = self._known_context_length()
+        if not isinstance(window, int) or isinstance(window, bool) or window <= 0:
+            return False
+        return sum(
+            _estimate_msg_budget_tokens(messages[i]) for i in head
+            if i < len(messages) and isinstance(messages[i], dict)
+        ) > window
 
     def prune_tool_results_only(
         self, messages: List[Dict[str, Any]], current_tokens: int | None = None, *, cold_cache: bool = False,
@@ -692,9 +865,9 @@ class ContextCompressor(ContextEngine):
             return messages, 0
         session_db = getattr(self, "_session_db", None)
         session_id = getattr(self, "_session_id", "")
-        if session_db and session_id and not callable(getattr(session_db, "archive_and_compact", None)):
+        if session_db and not (session_id and callable(getattr(session_db, "archive_and_compact", None))):
             return messages, 0
-        pruned_msgs, pruned_count = self._prune_old_tool_results(
+        pruned_msgs, pruned_count = self._prune_outside_protected_head(
             messages, protect_tail_count=self.protect_last_n, protect_tail_tokens=None,
             min_prune_chars=self.proactive_prune_min_result_chars,
         )
@@ -708,6 +881,9 @@ class ContextCompressor(ContextEngine):
             )
             pruned_msgs = [*pruned_msgs[:turn_start], *messages[turn_start:]]
             pruned_count -= restored
+        # Signed thinking / encrypted reasoning replays against the turn's prefix as the model saw it.
+        pruned_msgs, restored_signed = keep_frozen_rows(messages, pruned_msgs, signed_replay_span(messages))
+        pruned_count = max(0, pruned_count - restored_signed)
         if not pruned_count:
             return messages, 0
         after = sum(_estimate_msg_budget_tokens(m) for m in pruned_msgs)
@@ -739,6 +915,9 @@ class ContextCompressor(ContextEngine):
         """Lean mode: demote tail tool results older than the newest ``_LEAN_TAIL_KEEP_TOOL_ROUNDS`` rounds to
         recovery stubs; skill-marker rows untouched. New list (untouched rows shared, demoted copied)."""
         session_id = getattr(self, "_session_id", "") or ""
+        names = getattr(self, "available_tool_names", None)
+        searchable = names is None or "session_search" in names
+        hint_id = session_id if searchable else ""
         rounds_seen = 0
         protected: set[int] = set()
         prev_idx = None
@@ -756,7 +935,7 @@ class ContextCompressor(ContextEngine):
                 continue
             if len(content) < _LEAN_TAIL_DEMOTE_MIN_CHARS or SKILL_PRUNED_MARKER_PREFIX in content or _is_summary_stub(content):
                 continue
-            result[i] = _rewritten(msg, _lean_recovery_stub(msg.get("tool_name") or "", len(content), session_id))
+            result[i] = _rewritten(msg, _lean_recovery_stub(msg.get("tool_name") or "", len(content), hint_id))
         return result
 
     def _augment_summary_lean(self, summary: str, turns_to_summarize: List[Dict[str, Any]]) -> str:
@@ -841,8 +1020,9 @@ class ContextCompressor(ContextEngine):
         if n <= head_n + 3 + 1:
             return messages
         canonical = list(messages)
-        pruned, _count = self._prune_old_tool_results(
-            messages, protect_tail_count=self.protect_last_n, protect_tail_tokens=self.tail_token_budget,
+        pruned, _count = self._prune_outside_protected_head(
+            messages, allow_oversized_head=False,
+            protect_tail_count=self.protect_last_n, protect_tail_tokens=self.tail_token_budget,
         )
         start, end = head_n, self._tail_start(pruned, head_n)
         if start >= end:

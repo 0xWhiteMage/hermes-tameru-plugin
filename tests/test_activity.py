@@ -445,6 +445,7 @@ def test_registration_wires_the_command_to_each_bound_clone():
     clone.proactive_prune_min_reclaim_tokens = 0
     clone.proactive_prune_min_result_chars = 200
     clone.protect_last_n = 4
+    clone.protect_first_n = 0
     chat = Chat(TASK)
     chat.tool("terminal", {"command": "pytest -q"}, pytest_failure_with_passes())
     chat.user("Current reference:\n" + "context for this turn.\n" * 8_000)
@@ -506,7 +507,8 @@ def test_real_discovery_keeps_profile_and_session_ownership(tmp_path, monkeypatc
             atomic_config_write(home / 'config.yaml', {
                 'context': {'engine': 'tameru'},
                 'compression': {'proactive_prune_tokens': 1, 'proactive_prune_min_reclaim_tokens': 0,
-                                'proactive_prune_min_result_chars': 200, 'protect_last_n': 4},
+                                'proactive_prune_min_result_chars': 200, 'protect_last_n': 4,
+                                'protect_first_n': 0},
                 'plugins': {'enabled': ['tameru'] if general_enabled else [], 'isolation': 'in_process',
                             'entries': {'tameru': {'settings': {
                                 'policy_mode': 'legacy',   # these tests drive the fixed prune gates above

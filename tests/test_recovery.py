@@ -33,7 +33,7 @@ from hermes_tameru_plugin.recovery import (
     session_lookup_factory,
 )
 from hermes_tameru_plugin.render import RenderStats, header_only, make_ref
-from engine_support import Chat, assert_wrapped_before_archive_pointer, make_engine, observe_prune_archives, use_archive_commit
+from engine_support import Chat, assert_wrapped_before_archive_pointer, make_engine, observe_prune_archives, use_archive_commit, without_row_state
 from persistence_support import RealSession
 from hermes_tameru_plugin.config import TameruSettings
 
@@ -1087,7 +1087,8 @@ class TestArchiveLookupAfterEviction:
                 own_ref = make_ref(stamped, raw)
             assert own_ref != foreign
             assert own_ref == make_ref(stamped, raw)
-            assert live == before, "caller messages must be unchanged"
+            assert without_row_state(live) == without_row_state(before), \
+                "caller messages must be unchanged"
 
             active = db.wire_rows("sess-1")
             archived = db.wire_rows("sess-1", include_compacted=True)
