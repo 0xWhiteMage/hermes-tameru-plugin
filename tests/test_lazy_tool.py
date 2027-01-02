@@ -244,4 +244,3 @@ def test_compression_rotation_keeps_tool_revealed():
     assert reveal_needed(engine) is True
     engine.on_session_start("s2", boundary_reason="compression", old_session_id=sid)
     assert reveal_needed(engine) is True
-

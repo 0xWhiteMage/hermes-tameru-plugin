@@ -330,6 +330,10 @@ def _split_args_nt(raw: str) -> list[str]:
     while i < n:
         ch = raw[i]
         if quote is not None:
+            if quote == '"' and ch == "\\" and i + 2 < n and raw[i + 1] == '"':
+                buf.append('"')
+                i += 2
+                continue
             if ch == quote:
                 quote = None
             else:
