@@ -246,6 +246,47 @@ def test_a_read_with_a_limit_hermes_clamped_covers_nothing_past_the_clamp(transc
     assert t.why(0) is None, "only lines 1-2000 came back"
 
 
+@pytest.mark.parametrize(
+    "later_args, payload",
+    [
+        (
+            {"path": "a.py", "offset": 1, "limit": 2000},
+            {"content": "1|x", "truncated": True, "total_lines": 3000},
+        ),
+        (
+            {"path": "a.py", "offset": 1, "limit": 500},
+            {"content": "1|x", "truncated": True, "truncated_by": "bytes"},
+        ),
+    ],
+)
+def test_a_truncated_read_without_next_offset_does_not_supersede_earlier_reads(
+    transcript, later_args, payload,
+):
+    t = transcript(
+        ("read_file", {"path": "a.py", "offset": 100, "limit": 50}, read()),
+        ("read_file", later_args, json.dumps(payload)),
+    )
+    assert t.why(0) is None, "without next_offset the returned line range is unknown"
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"content": "1|x", "truncated": True, "truncated_by": "bytes"},
+        {"content": "1|x", "truncated": True, "truncated_by": "bytes", "next_offset": 51},
+    ],
+)
+def test_a_truncated_identical_read_does_not_supersede_an_earlier_complete_read(
+    transcript, payload,
+):
+    args = {"path": "a.py", "offset": 1, "limit": 500}
+    t = transcript(
+        ("read_file", args, read()),
+        ("read_file", args, json.dumps(payload)),
+    )
+    assert t.why(0) is None, "a truncated repeat must not replace a complete read via repeated-call"
+
+
 def test_an_unchanged_stub_does_not_replace_the_read_it_points_at(transcript):
     stub = json.dumps({
         "status": "unchanged", "message": "File unchanged since last read.", "path": "a.py",
@@ -280,6 +321,112 @@ def test_a_later_row_already_reduced_to_a_stub_does_not_supersede(transcript):
             ("read_file", {"path": "a.py"}, stub),
         )
         assert t.why(0) is None, stub
+
+
+def _long_tameru_row(parent: str, rung: str, meta: str = "") -> str:
+    """A Tameru-rendered row at least 400 chars long (exceeding ``_STUB_MAX``)."""
+    header = (
+        f"{parent} [tameru:{rung} kept 10/200 lines (520 of 8,400 chars) ref=0123456789abcdef]"
+    )
+    body = "\n".join(f"{i}|kept line {i} " + "x" * 40 for i in range(1, 12))
+    row = f"{header}\n{meta}\n{body}" if meta else f"{header}\n{body}"
+    assert len(row) >= supersede._STUB_MAX
+    return row
+
+
+@pytest.mark.parametrize("rung", ("extract", "brief", "errors", "fold"))
+def test_a_long_tameru_rendered_read_does_not_supersede_an_earlier_read(transcript, rung):
+    rendered = _long_tameru_row("[read_file] path=a.py", rung, json.dumps({"path": "a.py"}))
+    t = transcript(
+        ("read_file", {"path": "a.py"}, read("full original content")),
+        ("read_file", {"path": "a.py"}, rendered),
+    )
+    assert t.why(0) is None, f"tameru:{rung} row (>= 400 chars) must not supersede an earlier read"
+
+
+@pytest.mark.parametrize("rung", ("extract", "brief", "errors"))
+def test_a_long_tameru_rendered_row_does_not_supersede_a_repeated_call(transcript, rung):
+    rendered_term = _long_tameru_row(
+        "[terminal] ran `rg -n TODO src` -> exit 0, 200 lines output",
+        rung,
+        json.dumps({"exit_code": 0, "error": None}),
+    )
+    t = transcript(
+        ("terminal", {"command": "rg -n TODO src"}, run("full grep output")),
+        ("terminal", {"command": "rg -n TODO src"}, rendered_term),
+    )
+    assert t.why(0) is None, f"tameru:{rung} row must not supersede an earlier repeated terminal call"
+
+    rendered_search = _long_tameru_row(
+        "[search_files] pattern=TODO path=src", rung, json.dumps({"total_count": 50}),
+    )
+    t_search = transcript(
+        ("search_files", {"pattern": "TODO", "path": "src"}, read("full search output")),
+        ("search_files", {"pattern": "TODO", "path": "src"}, rendered_search),
+    )
+    assert t_search.why(0) is None
+
+
+def test_a_legacy_tameru_rendered_row_does_not_supersede(transcript):
+    legacy = "1|kept head " + "x" * 200 + "\n[…]\n200|kept tail " + "y" * 200
+    assert len(legacy) >= supersede._STUB_MAX
+    t = transcript(
+        ("read_file", {"path": "a.py"}, read("full original content")),
+        ("read_file", {"path": "a.py"}, legacy),
+    )
+    assert t.why(0) is None
+
+
+def test_a_tameru_rendered_read_is_skipped_in_favor_of_a_later_live_read(transcript):
+    rendered = _long_tameru_row("[read_file] path=a.py", "extract", json.dumps({"path": "a.py"}))
+    t = transcript(
+        ("read_file", {"path": "a.py"}, read("first full read")),
+        ("read_file", {"path": "a.py"}, rendered),
+        ("read_file", {"path": "a.py"}, read("later full read")),
+    )
+    assert t.why(0) == (2, "re-read")
+
+
+def test_a_long_tameru_rendered_write_still_makes_an_earlier_read_stale(transcript):
+    rendered_ok = _long_tameru_row(
+        "[patch] edited a.py (8,400 chars result)", "extract", json.dumps({"success": True}),
+    )
+    rendered_fail = _long_tameru_row(
+        "[patch] a.py FAILED: could not find old_string",
+        "errors",
+        json.dumps({"success": False, "error": "could not find old_string"}),
+    )
+    t_ok = transcript(
+        ("read_file", {"path": "a.py"}, read("x = 1")),
+        ("patch", {"path": "a.py", "old_string": "x = 1", "new_string": "x = 2"}, rendered_ok),
+    )
+    assert t_ok.why(0) == (1, "stale-after-write")
+    t_fail = transcript(
+        ("read_file", {"path": "a.py"}, read("x = 1")),
+        ("patch", {"path": "a.py", "old_string": "x = 1", "new_string": "x = 2"}, rendered_fail),
+    )
+    assert t_fail.why(0) is None
+
+
+def test_a_long_tameru_rendered_snapshot_still_supersedes_an_earlier_snapshot(transcript):
+    rendered = _long_tameru_row("[browser_snapshot] (15,000 chars)", "extract")
+    t = transcript(
+        ("browser_snapshot", {}, "- button [@e1]"),
+        ("browser_snapshot", {"full": True}, rendered),
+    )
+    assert t.why(0) == (1, "snapshot")
+
+
+def test_a_full_read_quoting_tameru_header_text_still_supersedes(transcript):
+    quoted = (
+        "[read_file] path=a.py [tameru:extract kept 1/2 lines (3 of 9 chars) ref=0123456789abcdef]\n"
+        + "x" * 500
+    )
+    t = transcript(
+        ("read_file", {"path": "a.py"}, read("old version")),
+        ("read_file", {"path": "a.py"}, read(quoted)),
+    )
+    assert t.why(0) == (1, "re-read"), "JSON payload quoting a header string is still a live read"
 
 
 def test_a_stubbed_write_still_makes_a_read_stale_unless_it_failed(transcript):
@@ -459,7 +606,19 @@ def test_a_directory_change_between_two_identical_commands_keeps_the_earlier_res
     assert t.why(2) == (3, "repeated-call")
 
 
-@pytest.mark.parametrize("command", ["cat /srv/app/config.yaml", "ls /srv/app", "tail -n 20 /var/log/app.log", "ps aux", "df -h"])
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat /srv/app/config.yaml",
+        "ls /srv/app",
+        "ls -w 80 /srv/app",
+        "tail -n 20 /var/log/app.log",
+        "find /srv/app -maxdepth 2",
+        "du -d 1 /srv/app",
+        "ps aux",
+        "df -h",
+    ],
+)
 def test_a_command_that_cannot_depend_on_the_directory_survives_a_cd(transcript, command):
     t = transcript(
         ("terminal", {"command": command}, run("out")),
@@ -467,6 +626,31 @@ def test_a_command_that_cannot_depend_on_the_directory_survives_a_cd(transcript,
         ("terminal", {"command": command}, run("out")),
     )
     assert t.why(0) is not None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "find -maxdepth 2",
+        "du -d 1",
+        "rg 404",
+        "grep -rn 500",
+        "ls -w 80",
+        "rg /api/v1",
+        "grep -rn /api/v1",
+        "rg -C 3 /api/v1",
+        "grep -rn -e /api/v1 -e /api/v2",
+    ],
+)
+def test_numeric_operands_and_slash_patterns_without_path_do_not_survive_a_cd(transcript, command):
+    t = transcript(
+        ("terminal", {"command": command}, run("dir-a")),
+        ("terminal", {"command": "cd sub"}, run("")),
+        ("terminal", {"command": command}, run("dir-b")),
+        ("terminal", {"command": command}, run("dir-b")),
+    )
+    assert t.why(0) is None
+    assert t.why(2) == (3, "repeated-call")
 
 
 def test_a_recursive_listing_is_not_replaced_by_a_shallow_one(transcript):
@@ -496,10 +680,16 @@ def test_a_snapshot_is_superseded_by_any_later_snapshot_of_the_same_tool(transcr
     [
         ("git status", "git status -s"),
         ("git status", "git status --short --branch"),
+        ("git status", "git status -sb"),
+        ("git status --ignored", "git status -s --ignored"),
         ("ls", "ls -la"),
         ("ls src", "ls -la src"),
+        ("ls -la src", "ls -alh src"),
+        ("ls -A src", "ls -a src"),
         ("git diff --stat", "git diff --stat --color"),
         ("git diff --stat main..HEAD", "git diff --shortstat main..HEAD --stat"),
+        ("git diff --cached --stat", "git diff --staged --stat"),
+        ("git diff --cached --stat", "git diff --stat --cached --color"),
     ],
 )
 def test_terminal_state_snapshots_form_families(transcript, first, later):
@@ -527,6 +717,38 @@ def test_different_families_do_not_supersede(transcript, first, later):
     assert t.why(0) is None
 
 
+@pytest.mark.parametrize(
+    "first, later",
+    [
+        ("git diff --cached --stat", "git diff --stat"),
+        ("git diff --stat --staged", "git diff --stat"),
+        ("git diff --stat", "git diff --cached --stat"),
+        ("git diff --stat --diff-filter=M", "git diff --stat"),
+        ("git diff --stat -w", "git diff --stat"),
+        ("git diff --stat --no-index a b", "git diff --stat a b"),
+        ("git status --ignored", "git status"),
+        ("git status", "git status -uno"),
+        ("git status -uall", "git status"),
+        ("git status -v", "git status"),
+        ("ls -la src", "ls src"),
+        ("ls -a src", "ls src"),
+        ("ls -l src", "ls src"),
+        ("ls -la src", "ls -lh src"),
+        ("ls -laR src", "ls -R src"),
+        ("ls -a src", "ls -A src"),
+        ("ls -d src", "ls src"),
+        ("ls src", "ls -d src"),
+        ("git diff -- --stat", "git diff --stat"),
+    ],
+)
+def test_scope_changing_flags_do_not_supersede(transcript, first, later):
+    t = transcript(
+        ("terminal", {"command": first}, run("state 1")),
+        ("terminal", {"command": later}, run("state 2")),
+    )
+    assert t.why(0) is None
+
+
 def test_a_failed_snapshot_does_not_replace_the_last_good_one(transcript):
     t = transcript(
         ("terminal", {"command": "git status"}, run("clean")),
@@ -541,6 +763,53 @@ def test_a_snapshot_is_replaced_even_by_a_later_one_that_was_pruned(transcript):
         ("browser_snapshot", {"full": True}, "[browser_snapshot] (15,000 chars)"),
     )
     assert t.why(0) == (1, "snapshot"), "stale state is stale whether or not the newer one survived"
+
+
+@pytest.mark.parametrize(
+    "tool, first_args, later_args, content",
+    [
+        ("browser_snapshot", {}, {}, "- button [@e1]"),
+        ("browser_snapshot", {}, {"full": True}, "- button [@e1]"),
+        ("terminal", {"command": "git status"}, {"command": "git status"}, run("M a.py")),
+        ("terminal", {"command": "git status"}, {"command": "git status -s"}, run("M a.py")),
+        ("terminal", {"command": "git diff --stat"}, {"command": "git diff --stat"}, run("a.py | 1 +")),
+        ("terminal", {"command": "ls"}, {"command": "ls"}, run("a.py\nb.py")),
+        ("terminal", {"command": "ls -R src"}, {"command": "ls -laR src"}, run("src:\na.py")),
+    ],
+)
+@pytest.mark.parametrize(
+    "marker",
+    [
+        "[Duplicate tool output — identical to earlier result]",
+        "[Duplicate tool output — same content as a more recent call]",
+    ],
+)
+def test_a_duplicate_marker_does_not_supersede_an_earlier_snapshot(
+    transcript, tool, first_args, later_args, content, marker,
+):
+    t = transcript(
+        (tool, first_args, content),
+        (tool, later_args, marker),
+    )
+    assert t.why(0) is None, "a duplicate marker points at the earlier copy and must not supersede it"
+
+
+def test_a_duplicate_snapshot_marker_is_skipped_for_a_later_live_snapshot(transcript):
+    t = transcript(
+        ("terminal", {"command": "git status"}, run("M a.py")),
+        ("terminal", {"command": "git status -s"}, "[Duplicate tool output — identical to earlier result]"),
+        ("terminal", {"command": "git status --short"}, run("M a.py\nM b.py")),
+    )
+    assert t.why(0) == (2, "snapshot"), "skip the duplicate marker and point to the real later snapshot"
+
+
+def test_an_unchanged_snapshot_stub_does_not_supersede_an_earlier_snapshot(transcript):
+    unchanged = json.dumps({"status": "unchanged", "content_returned": False})
+    t = transcript(
+        ("browser_snapshot", {}, "- button [@e1]"),
+        ("browser_snapshot", {"full": True}, unchanged),
+    )
+    assert t.why(0) is None
 
 
 # ---- the pending round, outcomes and the call table ------------------------------------------

@@ -18,6 +18,7 @@ HELD_SHARE = 0.15            # of Hermes' compaction point
 HELD_MAX_TOKENS = 40_000
 TRIP_AFTER = 3               # overlay errors before edits switch themselves off for the session
 KINDS = ("keep", "restore")
+_LIVE_STATES = ("pending", "applied")
 
 
 def held_budget_chars(threshold_tokens: Any) -> int:
@@ -47,17 +48,27 @@ class EditState:
         if kind not in KINDS:
             raise ValueError("kind")
         current = self.entries.get(ref)
-        if current and current["kind"] == "keep" and kind == "restore":
+        if current and current["state"] in _LIVE_STATES and current["kind"] == "keep" and kind == "restore":
             return
+        self.entries.pop(ref, None)
         self.entries[ref] = {"kind": kind, "state": "pending", "reason": "", "delta": max(0, int(delta_chars)),
                              "since": self.turn, "begun": None}
+        self._prune_terminal()
+
+    def _prune_terminal(self) -> None:
+        overflow = len(self.entries) - MAX_ENTRIES
+        if overflow <= 0:
+            return
+        for ref in [ref for ref, entry in self.entries.items() if entry["state"] not in _LIVE_STATES][:overflow]:
+            del self.entries[ref]
 
     def drop(self, ref: str) -> bool:
         return self.entries.pop(ref, None) is not None
 
     def cancel(self) -> int:
         """Drop everything that has not started yet."""
-        gone = [ref for ref, entry in self.entries.items() if entry["begun"] is None]
+        gone = [ref for ref, entry in self.entries.items()
+                if entry["begun"] is None and entry["state"] == "pending"]
         for ref in gone:
             del self.entries[ref]
         return len(gone)
@@ -82,21 +93,30 @@ class EditState:
             entry = self.entries[ref]
             if entry["begun"] is None and entry["state"] == "pending":
                 entry["begun"] = self.turn
-            elif entry["kind"] == "restore" and entry["begun"] is not None and self.turn - entry["begun"] >= RESTORE_TURNS:
+            elif (entry["kind"] == "restore" and entry["state"] in _LIVE_STATES
+                  and entry["begun"] is not None and self.turn - entry["begun"] >= RESTORE_TURNS):
                 entry["state"], entry["reason"] = "expired", "Restore ended"
                 entry["begun"] = None
 
     def active(self) -> dict[str, str]:
         """ref -> kind for the edits that apply to requests of this turn."""
         return {ref: entry["kind"] for ref, entry in self.entries.items()
-                if entry["begun"] is not None and entry["state"] in ("pending", "applied")}
+                if entry["begun"] is not None and entry["state"] in _LIVE_STATES}
 
     def held_chars(self) -> int:
-        return sum(entry["delta"] for entry in self.entries.values() if entry["state"] in ("pending", "applied"))
+        return sum(entry["delta"] for entry in self.entries.values() if entry["state"] in _LIVE_STATES)
+
+    def pending_chars(self) -> int:
+        return sum(entry["delta"] for entry in self.entries.values() if entry["state"] == "pending")
+
+    def set_delta(self, ref: str, delta_chars: int) -> None:
+        entry = self.entries.get(ref)
+        if entry is not None:
+            entry["delta"] = max(0, int(delta_chars))
 
     def live_refs(self) -> frozenset[str]:
         """Refs whose edits may still apply; terminal failed/expired entries do not reserve activity rows."""
-        return frozenset(ref for ref, entry in self.entries.items() if entry["state"] in ("pending", "applied"))
+        return frozenset(ref for ref, entry in self.entries.items() if entry["state"] in _LIVE_STATES)
 
     # ---- outcome --------------------------------------------------------------------------------
     def fail(self, ref: str, reason: str) -> None:

@@ -123,8 +123,11 @@ class Tuner:
 
     def posture(self) -> str:
         """A short plain label for what the tuner is currently leaning toward."""
+        base = self.baseline()
         values = self.tuning()
-        lean = (_BALANCED[0] - values.activation) / _BALANCED[0] - (values.detail - _BALANCED[1]) / _BALANCED[1]
+        lean = (-self._bias
+                + (base.activation - values.activation) / base.activation
+                - (values.detail - base.detail) / base.detail)
         if lean > 0.12:
             return "cleaning up earlier"
         if lean < -0.12:

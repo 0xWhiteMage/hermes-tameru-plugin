@@ -14,7 +14,7 @@ from hermes_tameru_plugin import engine as engine_module
 from hermes_tameru_plugin import engine_edits as edits_module   # the Keep/Restore code lives here
 from hermes_tameru_plugin.activity import SURFACE_REFUSAL
 from hermes_tameru_plugin.config import TameruSettings
-from hermes_tameru_plugin.edits import RESTORE_TURNS, TRIP_AFTER, EditState, held_budget_chars
+from hermes_tameru_plugin.edits import MAX_ENTRIES, RESTORE_TURNS, TRIP_AFTER, EditState, held_budget_chars
 from hermes_tameru_plugin.payload import parse_payload
 from hermes_tameru_plugin.recovery import SECRET_SOURCE
 from hermes_tameru_plugin.session_policy import PolicyError
@@ -192,6 +192,36 @@ def test_a_keep_is_refused_with_its_own_wording_when_the_limit_is_reached():
         engine.edit_change("keep", ref)
 
 
+@pytest.mark.parametrize("prior_state", ["failed", "expired"])
+@pytest.mark.parametrize("verb,expected", [("restore", "Too big"), ("keep", "Keep limit reached")])
+def test_rerequesting_a_failed_or_expired_edit_still_enforces_the_held_budget(prior_state, verb, expected):
+    engine, out, idx, ref, original = _shortened()
+    engine.threshold_tokens = 200_000
+    engine.edit_change("restore", ref)
+    if prior_state == "failed":
+        _turn(engine)
+        engine._edits.fail(ref, "Not sent")
+    else:
+        for _ in range(RESTORE_TURNS + 1):
+            _turn(engine)
+    assert engine.activity_snapshot()["edits"][ref]["state"] == prior_state
+    engine.threshold_tokens = 10
+    with pytest.raises(PolicyError, match=expected):
+        engine.edit_change(verb, ref)
+    assert engine.activity_snapshot()["edits"][ref]["state"] == prior_state
+
+
+def test_upgrading_a_live_restore_to_keep_does_not_double_count_its_own_delta():
+    engine, out, idx, ref, original = _shortened()
+    engine.threshold_tokens = 200_000
+    delta = engine.edit_change("restore", ref)["delta_chars"]
+    # Budget fits one copy of delta, not two: upgrading the live entry must still succeed.
+    exact_threshold = (delta // 4 + 1) * 100 // 15 + 10
+    assert delta <= held_budget_chars(exact_threshold) < delta * 2
+    engine.threshold_tokens = exact_threshold
+    assert engine.edit_change("keep", ref)["message"].startswith("Kept.")
+
+
 # ---- restores let go, keeps stay ---------------------------------------------------------------------------
 def test_a_restore_lasts_a_few_replies_and_then_lets_go():
     engine, out, idx, ref, original = _shortened()
@@ -224,6 +254,124 @@ def test_a_keep_survives_a_restart_and_applies_again_once_the_row_is_back():
     _turn(restarted)
     result = restarted.select_context(out, conversation_messages=out)
     assert result is not None and result[idx]["content"] == original
+
+
+def _two_shortened(db=None, **settings):
+    """An engine, live history with two shortened tool rows, their indexes, refs, originals and deltas."""
+    engine = _build(db, **settings)
+    chat = Chat("why did the gateway time out?")
+    idx1 = chat.tool("terminal", {"command": "pytest -q a"}, pytest_failure_with_passes())
+    idx2 = chat.tool("terminal", {"command": "pytest -q b"}, pytest_failure_with_passes())
+    messages = chat.finish()
+    orig1 = parse_payload(messages[idx1]["content"]).inner
+    orig2 = parse_payload(messages[idx2]["content"]).inner
+    archive_rows = [dict(messages[idx1]), dict(messages[idx2])]
+    changed1, out = demote(engine, messages, idx1)
+    changed2, out = demote(engine, out, idx2)
+    assert changed1 and changed2
+    engine._observe_activity(out)
+    items = engine.activity_snapshot()["items"]
+    refs = [item["ref"] for item in items]
+    assert len(refs) == 2
+    delta1 = len(orig1) - len(out[idx1]["content"])
+    delta2 = len(orig2) - len(out[idx2]["content"])
+    return engine, out, archive_rows, refs[0], refs[1], delta1, delta2
+
+
+def test_a_resumed_keep_records_its_delta_and_enforces_the_held_budget_on_later_edits():
+    db = _MetaDB()
+    engine, out, archive_rows, ref1, ref2, delta1, delta2 = _two_shortened(db)
+    engine.edit_change("keep", ref1)
+    db.get_messages = lambda session_id, include_compacted=False, **kw: list(archive_rows)
+
+    restarted = _build(db)
+    _turn(restarted)
+    assert restarted.select_context(out, conversation_messages=out) is not None
+    assert restarted._edits.held_chars() == delta1 > 0
+
+    # Budget fits either output alone, but not both together.
+    # held_budget_chars(threshold) == int(threshold * 0.15) * 4
+    single_max = max(delta1, delta2)
+    combined = delta1 + delta2
+    threshold = int((single_max + (combined - single_max) // 2) / 0.6)
+    budget = held_budget_chars(threshold)
+    assert single_max <= budget < combined
+    restarted.threshold_tokens = threshold
+
+    with pytest.raises(PolicyError, match="Keep limit reached"):
+        restarted.edit_change("keep", ref2)
+    with pytest.raises(PolicyError, match="Too big"):
+        restarted.edit_change("restore", ref2)
+    assert ref2 not in restarted._edits.entries
+
+
+def test_a_resumed_keep_enforces_held_budget_and_crowding_even_before_first_overlay(monkeypatch):
+    db = _MetaDB()
+    engine, out, archive_rows, ref1, ref2, delta1, delta2 = _two_shortened(db)
+    engine.edit_change("keep", ref1)
+    db.get_messages = lambda session_id, include_compacted=False, **kw: list(archive_rows)
+
+    restarted = _build(db)
+    restarted._observe_activity(out)
+
+    # 1) Held-budget check before any _edits_overlay turn has run.
+    single_max = max(delta1, delta2)
+    combined = delta1 + delta2
+    threshold = int((single_max + (combined - single_max) // 2) / 0.6)
+    assert single_max <= held_budget_chars(threshold) < combined
+    restarted.threshold_tokens = threshold
+    with pytest.raises(PolicyError, match="Keep limit reached"):
+        restarted.edit_change("keep", ref2)
+
+    # 2) Crowding check with pending resumed Keep + new Restore exceeding threshold.
+    monkeypatch.setattr(edits_module, "held_budget_chars", lambda _threshold: 10**9)
+    restarted.threshold_tokens = 100_000
+    restarted.last_real_prompt_tokens = 100_000 - (delta2 // 4) - 10   # ref2 alone fits; ref1 + ref2 crowds
+    assert restarted.last_real_prompt_tokens + ((delta1 + delta2) // 4) > restarted.threshold_tokens
+    with pytest.raises(PolicyError, match="Memory nearly full"):
+        restarted.edit_change("restore", ref2)
+    assert ref2 not in restarted._edits.entries
+
+
+def test_rekeeping_an_applied_resumed_keep_does_not_double_count_its_delta():
+    db = _MetaDB()
+    engine, out, idx, ref, original = _shortened(db)
+    engine.edit_change("keep", ref)
+    delta = len(original) - len(out[idx]["content"])
+    db.get_messages = lambda session_id, include_compacted=False, **kw: [engine._archive_row]
+
+    restarted = _build(db)
+    _turn(restarted)
+    overlaid = restarted.select_context(out, conversation_messages=out)
+    assert overlaid is not None
+    _sent(restarted, overlaid)
+    restarted._activity_registry.observe_response(session_id="s1", api_request_id="t1:api:1")
+    assert restarted.activity_snapshot()["edits"][ref]["state"] == "applied"
+
+    # Budget fits ref once (not twice), and last_real_prompt_tokens already includes ref.
+    threshold = int((delta * 1.2) / 0.6)
+    assert delta <= held_budget_chars(threshold) < delta * 2
+    restarted.threshold_tokens = threshold
+    restarted.last_real_prompt_tokens = threshold - 1
+    assert restarted.edit_change("keep", ref)["message"].startswith("Kept.")
+
+
+def test_re_restoring_an_expired_edit_does_not_subtract_its_delta_from_held_budget():
+    engine, out, _archive_rows, ref1, ref2, delta1, delta2 = _two_shortened()
+    engine.edit_change("restore", ref1)
+    for _ in range(RESTORE_TURNS + 1):
+        _turn(engine)
+    assert engine.activity_snapshot()["edits"][ref1]["state"] == "expired"
+
+    engine.edit_change("keep", ref2)
+    single_max = max(delta1, delta2)
+    combined = delta1 + delta2
+    threshold = int((single_max + (combined - single_max) // 2) / 0.6)
+    assert single_max <= held_budget_chars(threshold) < combined
+    engine.threshold_tokens = threshold
+
+    with pytest.raises(PolicyError, match="Too big"):
+        engine.edit_change("restore", ref1)
 
 
 def test_unkeep_clears_a_failed_edit_after_the_row_leaves_history():
@@ -281,11 +429,110 @@ def test_cancel_drops_what_has_not_started_but_not_what_is_running():
     assert engine._edits_overlay(out) is not None
 
 
+def test_cancel_persists_removal_of_a_pending_keep_across_restart():
+    db = _MetaDB()
+    engine, out, idx, ref, original = _shortened(db)
+    engine.edit_change("keep", ref)
+    assert engine.edit_change("cancel")["message"] == "Cancelled 1 pending change."
+    assert engine._edits.pins() == []
+    db.get_messages = lambda session_id, include_compacted=False, **kw: [engine._archive_row]
+    restarted = _build(db)
+    assert restarted._edits.pins() == []
+    _turn(restarted)
+    assert restarted.select_context(out, conversation_messages=out) is None
+
+
+def test_cancel_preserves_started_keep_and_drops_pending_keep_across_restart():
+    db = _MetaDB()
+    engine = _build(db)
+    engine.threshold_tokens = 1_000_000
+    chat = Chat("two tool outputs")
+    idx1 = chat.tool("terminal", {"command": "pytest -q a"}, pytest_failure_with_passes())
+    idx2 = chat.tool("terminal", {"command": "pytest -q b"}, pytest_failure_with_passes())
+    messages = chat.finish()
+    changed, out = demote(engine, messages, idx1)
+    assert changed
+    changed, out = demote(engine, out, idx2)
+    assert changed
+    engine._observe_activity(out)
+    ref1, ref2 = [item["ref"] for item in engine.activity_snapshot()["items"]]
+
+    engine.edit_change("keep", ref1)
+    _turn(engine)
+    engine.edit_change("keep", ref2)
+    assert engine.edit_change("cancel")["message"] == "Cancelled 1 pending change."
+    assert engine._edits.pins() == [ref1]
+
+    restarted = _build(db)
+    assert restarted._edits.pins() == [ref1]
+
+
+def test_cancel_does_not_delete_or_miscount_expired_restores():
+    engine, out, idx, ref, original = _shortened()
+    engine.edit_change("restore", ref)
+    for _ in range(RESTORE_TURNS + 1):
+        _turn(engine)
+    assert engine.activity_snapshot()["edits"][ref]["state"] == "expired"
+    assert engine.edit_change("cancel")["message"] == "Cancelled 0 pending changes."
+    assert engine.activity_snapshot()["edits"][ref] == {
+        "kind": "restore",
+        "state": "expired",
+        "reason": "Restore ended",
+    }
+
+
+def test_edit_state_cancel_only_drops_unstarted_pending_entries():
+    state = EditState()
+    state.request("a" * 16, "restore", 10)
+    for _ in range(RESTORE_TURNS + 1):
+        state.begin_turn()
+    assert state.entries["a" * 16]["state"] == "expired"
+    assert state.entries["a" * 16]["begun"] is None
+
+    state.request("b" * 16, "restore", 10)
+    state.fail("b" * 16, "Not in this chat's history")
+    state.request("c" * 16, "restore", 10)
+    state.begin_turn()
+    state.request("d" * 16, "keep", 10)
+
+    assert state.cancel() == 1
+    assert set(state.entries) == {"a" * 16, "b" * 16, "c" * 16}
+    assert state.entries["a" * 16]["state"] == "expired"
+    assert state.entries["b" * 16]["state"] == "failed"
+    assert state.entries["c" * 16]["state"] == "pending"
+
+
 def test_a_keep_outranks_a_restore_of_the_same_output():
     state = EditState()
     state.request("a" * 16, "keep", 10)
     state.request("a" * 16, "restore", 10)
     assert state.entries["a" * 16]["kind"] == "keep"
+    state.begin_turn()
+    state.sent(["a" * 16])
+    state.request("a" * 16, "restore", 10)
+    assert state.entries["a" * 16]["kind"] == "keep"
+    assert state.entries["a" * 16]["state"] == "applied"
+
+
+def test_a_restore_replaces_a_failed_keep_and_applies_on_the_next_turn():
+    db = _MetaDB()
+    engine, out, idx, ref, original = _shortened(db)
+    engine.threshold_tokens = 200_000
+    engine.edit_change("keep", ref)
+    _turn(engine)
+    engine.threshold_tokens = 10
+    assert engine._edits_overlay(out) is None
+    assert engine.activity_snapshot()["edits"][ref]["state"] == "failed"
+
+    engine.threshold_tokens = 200_000
+    assert engine.edit_change("restore", ref)["message"].startswith("Restoring.")
+    entry = engine.activity_snapshot()["edits"][ref]
+    assert entry == {"kind": "restore", "state": "pending", "reason": ""}
+
+    _turn(engine)
+    overlaid = engine._edits_overlay(out)
+    assert overlaid is not None and overlaid[idx]["content"] == original
+    assert _build(db)._edits.pins() == []
 
 
 # ---- failing safe ------------------------------------------------------------------------------------------
@@ -411,6 +658,26 @@ def test_the_overlay_applies_again_when_there_is_room(monkeypatch):
     assert engine._edits_overlay(out)[idx]["content"] == original
 
 
+@pytest.mark.parametrize("prior_state", ["failed", "expired"])
+def test_rerequesting_a_failed_or_expired_edit_still_enforces_the_crowding_guard(monkeypatch, prior_state):
+    engine, out, idx, ref, original = _shortened()
+    monkeypatch.setattr(edits_module, "held_budget_chars", lambda _threshold: 10**9)
+    engine.threshold_tokens = 100_000
+    engine.last_real_prompt_tokens = 20_000
+    engine.edit_change("restore", ref)
+    if prior_state == "failed":
+        _turn(engine)
+        engine._edits.fail(ref, "Not sent")
+    else:
+        for _ in range(RESTORE_TURNS + 1):
+            _turn(engine)
+    assert engine.activity_snapshot()["edits"][ref]["state"] == prior_state
+    engine.last_real_prompt_tokens = 99_900
+    with pytest.raises(PolicyError, match="Memory nearly full"):
+        engine.edit_change("restore", ref)
+    assert engine.activity_snapshot()["edits"][ref]["state"] == prior_state
+
+
 # ---- the provider's answer decides: accepted, retried, failed, never answered -------------------------------
 def _sent(engine, out, rid="t1:api:1"):
     engine._activity_registry.observe_request(session_id="s1", started_at=1.0, api_request_id=rid, request_messages=out)
@@ -469,3 +736,83 @@ def test_unconfirmed_edits_are_counted_without_content():
     _sent(engine, engine._edits_overlay(out))
     engine.begin_turn_edits()                                # the turn ended and the provider never answered
     assert UNCONFIRMED["count"] == before + 1
+
+
+# ---- terminal (expired / failed) entries never exhaust MAX_ENTRIES -----------------------------------------
+def test_expired_restores_do_not_exhaust_max_entries():
+    engine, out, idx, ref, original = _shortened()
+    for n in range(MAX_ENTRIES):
+        engine._edits.request(f"{n:016x}", "restore", 10)
+    engine._edits.begin_turn()
+    for _ in range(RESTORE_TURNS):
+        engine._edits.begin_turn()
+    assert len(engine._edits.live_refs()) == 0
+    assert len(engine._edits.entries) == MAX_ENTRIES
+
+    assert engine.edit_change("restore", ref)["message"].startswith("Restoring.")
+    assert ref in engine._edits.live_refs()
+    assert len(engine._edits.entries) <= MAX_ENTRIES
+
+
+def test_failed_edits_do_not_exhaust_max_entries():
+    engine, out, idx, ref, original = _shortened()
+    for n in range(MAX_ENTRIES):
+        r = f"{n:016x}"
+        engine._edits.request(r, "restore", 10)
+        engine._edits.begin_turn()
+        engine._edits.fail(r, "Not sent")
+    assert engine.edit_change("cancel")["message"] == "Cancelled 0 pending changes."
+    assert len(engine._edits.live_refs()) == 0
+
+    assert engine.edit_change("keep", ref)["message"].startswith("Kept.")
+    assert ref in engine._edits.live_refs()
+    assert len(engine._edits.entries) <= MAX_ENTRIES
+
+
+def test_live_edits_still_enforce_max_entries_and_allow_in_place_upgrade():
+    engine, out, idx, ref, original = _shortened()
+    for n in range(MAX_ENTRIES):
+        engine._edits.request(f"{n:016x}", "keep", 1)
+    assert len(engine._edits.live_refs()) == MAX_ENTRIES
+
+    with pytest.raises(PolicyError, match="Too many edits"):
+        engine.edit_change("keep", ref)
+
+    # Reviving an expired ref when MAX_ENTRIES other live edits exist is still refused.
+    engine._edits.entries[ref] = {"kind": "restore", "state": "expired", "reason": "Restore ended",
+                                  "delta": 1, "since": 0, "begun": None}
+    with pytest.raises(PolicyError, match="Too many edits"):
+        engine.edit_change("restore", ref)
+
+    # Updating one of the live entries in place stays within MAX_ENTRIES.
+    engine._edits.drop(f"{MAX_ENTRIES - 1:016x}")
+    assert engine.edit_change("restore", ref)["message"].startswith("Restoring.")
+    assert len(engine._edits.live_refs()) == MAX_ENTRIES
+    assert engine.edit_change("keep", ref)["message"].startswith("Kept.")
+    assert len(engine._edits.live_refs()) == MAX_ENTRIES
+
+
+def test_cancel_does_not_drop_expired_restores():
+    engine, out, idx, ref, original = _shortened()
+    engine.edit_change("restore", ref)
+    for _ in range(RESTORE_TURNS + 1):
+        _turn(engine)
+    assert engine.activity_snapshot()["edits"][ref]["state"] == "expired"
+
+    assert engine.edit_change("cancel")["message"] == "Cancelled 0 pending changes."
+    assert engine.activity_snapshot()["edits"][ref]["state"] == "expired"
+
+
+def test_re_requesting_an_expired_edit_does_not_undercount_crowding(monkeypatch):
+    engine, out, idx, ref, original = _shortened()
+    monkeypatch.setattr(edits_module, "held_budget_chars", lambda _threshold: 10**9)
+    engine.threshold_tokens = 100_000
+    engine.last_real_prompt_tokens = 20_000
+    engine.edit_change("restore", ref)
+    for _ in range(RESTORE_TURNS + 1):
+        _turn(engine)
+    assert engine.activity_snapshot()["edits"][ref]["state"] == "expired"
+
+    engine.last_real_prompt_tokens = 99_999
+    with pytest.raises(PolicyError, match="Memory nearly full"):
+        engine.edit_change("restore", ref)

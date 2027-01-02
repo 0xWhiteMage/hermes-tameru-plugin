@@ -1,8 +1,10 @@
 """The per-turn note about shortened results: structural, sanitised, deterministic, capped and sent only on change."""
 from __future__ import annotations
 
+import copy
 import json
 import re
+from types import SimpleNamespace
 
 import pytest
 from engine_support import Chat, demote, make_engine, pytest_failure_with_passes
@@ -178,3 +180,98 @@ def test_the_parent_directory_is_cleaned_and_capped_like_a_name():
     assert all(re.fullmatch(r"[\w.\- +@/]+", item) for item in shown)
     long = written_files(_writes("d" * 300 + "/x.py", "a/x.py"))
     assert all(len(item) <= 41 + 1 + 80 for item in long)
+
+
+@pytest.mark.parametrize("how", ["copy", "deepcopy"])
+def test_manifest_state_copies_fresh_for_each_agent(how):
+    state = ManifestState()
+    note = build_note(state, 3, ["a.py"])
+    assert note and state.sent_chars == len(note) and state.last == note
+    fresh = copy.copy(state) if how == "copy" else copy.deepcopy(state)
+    assert fresh is not state
+    assert fresh.sent_chars == 0 and fresh.last == "" and fresh.nonce != state.nonce
+    assert state.sent_chars == len(note) and state.last == note
+
+
+@pytest.mark.parametrize("transition", ["on_session_reset", "on_session_end", "bind_new_session", "bind_new_db"])
+def test_session_lifecycle_transitions_reset_manifest_budget_last_and_nonce(transition):
+    engine, out = _engine_with_one_shortened_output()
+    first = engine.manifest_for_turn(out)
+    assert first
+    old_nonce = engine._manifest.nonce
+    engine._manifest.sent_chars = SESSION_MAX_CHARS
+    assert engine.manifest_for_turn(out + [_write_call("/work/a.py")]) is None
+
+    if transition == "on_session_reset":
+        engine.on_session_reset()
+    elif transition == "on_session_end":
+        engine.on_session_end("s1", out)
+    elif transition == "bind_new_session":
+        engine.bind_session_state(None, "s2")
+    else:
+        engine.bind_session_state(object(), "s1")
+
+    assert engine._manifest.sent_chars == 0
+    assert engine._manifest.last == ""
+    assert engine._manifest.nonce != old_nonce
+
+    chat = Chat("why did the gateway time out again?")
+    idx = chat.tool("terminal", {"command": "pytest -q"}, pytest_failure_with_passes())
+    changed, fresh_out = demote(engine, chat.finish(), idx)
+    assert changed
+    engine._observe_activity(fresh_out)
+    note = engine.manifest_for_turn(fresh_out)
+    assert note is not None and f"<tameru_note id={engine._manifest.nonce}>" in note
+
+
+def test_compression_rotation_preserves_manifest_budget_and_nonce():
+    engine, out = _engine_with_one_shortened_output()
+    note = engine.manifest_for_turn(out)
+    assert note
+    old_nonce = engine._manifest.nonce
+    old_sent = engine._manifest.sent_chars
+    engine.on_session_start("s2", boundary_reason="compression", old_session_id="s1")
+    assert engine._manifest.nonce == old_nonce
+    assert engine._manifest.sent_chars == old_sent
+
+
+def test_parallel_tool_calls_reusing_tool_call_id_preserve_all_written_files():
+    same_id = {"role": "assistant", "content": "", "tool_calls": [
+        {"id": "call_0", "type": "function", "function": {"name": "write_file", "arguments": json.dumps({"path": "src/a.py", "content": "1"})}},
+        {"id": "call_0", "type": "function", "function": {"name": "patch", "arguments": json.dumps({"path": "src/b.py"})}},
+        {"id": "call_0", "type": "function", "function": {"name": "write_file", "arguments": json.dumps({"path": "lib/a.py", "content": "2"})}},
+    ]}
+    assert written_files([same_id]) == ["src/a.py", "b.py", "lib/a.py"]
+
+
+def test_non_write_call_reusing_tool_call_id_does_not_erase_write():
+    mixed = {"role": "assistant", "content": "", "tool_calls": [
+        {"id": "call_0", "type": "function", "function": {"name": "write_file", "arguments": json.dumps({"path": "src/keep.py", "content": "x"})}},
+        {"id": "call_0", "type": "function", "function": {"name": "read_file", "arguments": json.dumps({"path": "src/other.py"})}},
+    ]}
+    assert written_files([mixed]) == ["keep.py"]
+
+
+def test_parallel_writes_without_tool_call_id_or_as_objects_are_preserved():
+    missing_ids = {"role": "assistant", "content": "", "tool_calls": [
+        {"type": "function", "function": {"name": "write_file", "arguments": json.dumps({"path": "src/x.py"})}},
+        {"id": "", "type": "function", "function": {"name": "patch", "arguments": json.dumps({"path": "src/y.py"})}},
+    ]}
+    assert written_files([missing_ids]) == ["x.py", "y.py"]
+
+    obj_calls = {"role": "assistant", "content": "", "tool_calls": [
+        SimpleNamespace(id="call_0", function=SimpleNamespace(name="write_file", arguments=json.dumps({"path": "src/one.py"}))),
+        SimpleNamespace(id="call_0", function=SimpleNamespace(name="patch", arguments=json.dumps({"path": "src/two.py"}))),
+    ]}
+    assert written_files([obj_calls]) == ["one.py", "two.py"]
+
+
+def test_manifest_note_keeps_parallel_writes_with_reused_tool_call_id():
+    engine, out = _engine_with_one_shortened_output()
+    parallel = {"role": "assistant", "content": "", "tool_calls": [
+        {"id": "call_0", "type": "function", "function": {"name": "write_file", "arguments": json.dumps({"path": "/work/first.py", "content": "1"})}},
+        {"id": "call_0", "type": "function", "function": {"name": "patch", "arguments": json.dumps({"path": "/work/second.py"})}},
+        {"id": "call_0", "type": "function", "function": {"name": "read_file", "arguments": json.dumps({"path": "/work/ignored.py"})}},
+    ]}
+    note = engine.manifest_for_turn(out + [parallel])
+    assert note and "first.py, second.py" in note and "ignored.py" not in note

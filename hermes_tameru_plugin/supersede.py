@@ -19,8 +19,8 @@ pass stays linear in its rows.
 A row whose own call failed holds the error the agent may need: only a later identical call that
 succeeded supersedes it. The pending tool round (the results the transcript ends with) is never
 superseded. A later row only counts when it actually holds what it replaces: a pruned stub, a
-Hermes duplicate marker, a read that returned no content ("unchanged") or a spilled
-``<persisted-output>`` preview does not.
+Tameru-rendered row, a Hermes duplicate marker, a read that returned no content ("unchanged") or a
+spilled ``<persisted-output>`` preview does not.
 """
 from __future__ import annotations
 
@@ -44,6 +44,7 @@ from .hermes_compat import (
     result_failure_suffix,
     tool_calls_by_id,
 )
+from .render import is_tameru_rendered
 from .tameru.transcript import text_of
 from .tool_pairing import call_key, has_reused_call_ids, lookup_call, pair_tool_results
 
@@ -64,7 +65,6 @@ _PATH_KEYS = ("path", "file_path", "file", "target", "filename")
 _SEARCH_PATH_KEYS = ("path", "file_path", "file", "filename")  # ``search_files`` target: a mode
 _OPEN = float("inf")  # end of a read with no ``limit``
 SCAN_LIMIT = 32  # later rows a lookup considers; keeps a pass linear when many rows share a key
-_MAX_READ_LINES = 2000  # Hermes clamps a ``read_file`` ``limit`` to ``tool_output.max_lines`` (2000)
 _STUB_MAX = 400  # Hermes' stub length bound (``_is_summary_stub``)
 _STEER_DISPLAY_KIND = "steer"  # Hermes' /steer rows trail the pending round without answering it
 
@@ -86,8 +86,34 @@ _RM_RE = re.compile(r"(?<![\w./-])rm(?![\w-])")
 _CD_RE = re.compile(r"(?<![\w./-])(?:cd|pushd|popd)(?![\w-])")   # Hermes' terminal keeps its cwd between calls
 _CWD_BLIND_COMMANDS = frozenset({"env", "ps", "df", "which"})
 _QUOTING_RE = re.compile(r"[\"'\\]")
-_RECURSIVE_RE = re.compile(r"-[A-Za-z]*R[A-Za-z]*|--recursive")
 _FOLLOW_RE = re.compile(r"^(?:-[A-Za-z]*[fF][A-Za-z0-9]*|--follow.*)$")
+
+# Formatting-only snapshot flags: stripped when grouping terminal snapshots so display switches
+# (e.g. ``git status -s``, ``git diff --stat --color``, ``ls -lh``) still supersede, while any
+# flag that changes what is reported (or any unrecognised flag) stays in the family key.
+_LS_FORMAT_SHORT = frozenset("1CFSUXbhmprtvqxN")
+_LS_VALUE_SHORT = frozenset("ITw")
+_LS_FORMAT_LONG = frozenset({
+    "--human-readable", "--si", "--classify", "--file-type", "--reverse",
+    "--group-directories-first", "--color", "--full-time", "--hyperlink",
+})
+_LS_FORMAT_PREFIXES = (
+    "--classify=", "--sort=", "--color=", "--quoting-style=", "--time-style=",
+    "--indicator-style=", "--hyperlink=",
+)
+_GIT_STATUS_FORMAT_SHORT = frozenset("sbz")
+_GIT_STATUS_FORMAT_LONG = frozenset({
+    "--short", "--branch", "--no-branch", "--long", "--porcelain",
+    "--column", "--no-column", "--ahead-behind", "--no-ahead-behind",
+    "--color", "--no-color",
+})
+_GIT_STATUS_FORMAT_PREFIXES = ("--porcelain=", "--column=", "--color=")
+_GIT_DIFF_STAT_FORMAT_LONG = frozenset({
+    "--stat", "--shortstat", "--color", "--no-color",
+})
+_GIT_DIFF_STAT_FORMAT_PREFIXES = (
+    "--stat=", "--stat-width=", "--stat-name-width=", "--stat-graph-width=", "--color=",
+)
 
 _V4A_FILE_RE = re.compile(r"^\*\*\*\s*(?:Update|Add|Delete)\s+File:\s*(.+?)\s*$", re.MULTILINE)
 _V4A_MOVE_RE = re.compile(r"^\*\*\*\s*Move\s+File:\s*(.+?)\s*->\s*(.+?)\s*$", re.MULTILINE)
@@ -107,6 +133,7 @@ class _Outcome(NamedTuple):
     ok: bool  # the call ran and did its job (a patch that changed nothing did not)
     live: bool  # the row still holds the output (not a stub, marker, preview or "unchanged")
     span: tuple[int, float] | None  # lines of the file a ``read_file`` actually returned
+    dedup: bool = False  # a duplicate/"unchanged" pointer to another copy, not independent output
 
 
 @dataclass(slots=True)
@@ -121,6 +148,7 @@ class ToolCall:
     paths: tuple[str, ...] = ()  # normalised paths a ``write_file`` / ``patch`` touches
     span: tuple[int, float] | None = None  # lines a ``read_file`` asks for (inf: no limit)
     family: tuple | None = None  # snapshot family
+    snapshot_detail: frozenset[str] = frozenset()  # directional detail a later snapshot must cover
     outcome: _Outcome | None = None
 
     def assess(self) -> _Outcome:
@@ -230,35 +258,127 @@ def _read_only(command: str, tokens: list[str]) -> bool:
 
 
 def _cwd_free(tokens: list[str]) -> bool:
-    """True when a read-only command's result cannot depend on the shell's working directory: it names
-    only absolute (or ``~``) paths and numbers, or is one of the commands that never look at it."""
+    """True when a read-only command's result cannot depend on the shell's working directory: it
+    names at least one absolute (or ``~``) path with no relative operands, or is one of the commands
+    that never look at it. Search commands (``grep``/``rg``) are excluded because a leading
+    ``/``-prefixed operand can be a search pattern rather than a target path."""
     if tokens[0] in _CWD_BLIND_COMMANDS:
         return True
+    if tokens[0] in ("grep", "rg"):
+        return False
     operands = [t for t in tokens[1:] if not t.startswith("-")]
-    return bool(operands) and all(t.startswith(("/", "~")) or t.isdigit() for t in operands)
+    return any(t.startswith(("/", "~")) for t in operands) and all(
+        t.startswith(("/", "~")) or t.isdigit() for t in operands
+    )
 
 
-def _terminal_family(tokens: list[str], workdir: Any, epoch: int = 0) -> tuple | None:
-    """Snapshot family of ``git status`` / ``git diff --stat`` / ``ls``: command and its targets.
+def _split_options(rest: list[str]) -> tuple[list[str], tuple[str, ...]]:
+    """Split ``rest`` into option tokens (before ``--``) and operand targets."""
+    flags: list[str] = []
+    targets: list[str] = []
+    for i, tok in enumerate(rest):
+        if tok == "--":
+            targets.extend(rest[i:])
+            break
+        if len(tok) > 1 and tok.startswith("-"):
+            flags.append(tok)
+        else:
+            targets.append(tok)
+    return flags, tuple(targets)
+
+
+def _classify_ls_flags(flags: list[str]) -> tuple[tuple[str, ...], frozenset[str]]:
+    exact: set[str] = set()
+    detail: set[str] = set()
+    for tok in flags:
+        if tok.startswith("--"):
+            if tok in _LS_FORMAT_LONG or tok.startswith(_LS_FORMAT_PREFIXES):
+                continue
+            if tok == "--all":
+                detail.update(("almost_all", "all"))
+            elif tok == "--almost-all":
+                detail.add("almost_all")
+            elif tok == "--recursive":
+                exact.add("-R")
+            elif tok == "--directory":
+                exact.add("-d")
+            else:
+                exact.add(tok)
+        elif all(c.isalpha() or c == "1" for c in tok[1:]) and _LS_VALUE_SHORT.isdisjoint(tok[1:]):
+            for ch in tok[1:]:
+                if ch in _LS_FORMAT_SHORT:
+                    continue
+                if ch == "a":
+                    detail.update(("almost_all", "all"))
+                elif ch == "A":
+                    detail.add("almost_all")
+                elif ch == "l":
+                    detail.add("long")
+                else:
+                    exact.add(f"-{ch}")
+        else:
+            exact.add(tok)
+    return tuple(sorted(exact)), frozenset(detail)
+
+
+def _classify_git_status_flags(flags: list[str]) -> tuple[str, ...]:
+    exact: set[str] = set()
+    for tok in flags:
+        if tok in _GIT_STATUS_FORMAT_LONG or tok.startswith(_GIT_STATUS_FORMAT_PREFIXES):
+            continue
+        if not tok.startswith("--") and all(c in _GIT_STATUS_FORMAT_SHORT for c in tok[1:]):
+            continue
+        if tok == "--ignored=no":
+            continue
+        if tok == "--ignored=traditional":
+            exact.add("--ignored")
+        else:
+            exact.add(tok)
+    return tuple(sorted(exact))
+
+
+def _classify_git_diff_stat_flags(flags: list[str]) -> tuple[str, ...]:
+    exact: set[str] = set()
+    for tok in flags:
+        if tok in _GIT_DIFF_STAT_FORMAT_LONG or tok.startswith(_GIT_DIFF_STAT_FORMAT_PREFIXES):
+            continue
+        if tok == "--staged":
+            exact.add("--cached")
+        else:
+            exact.add(tok)
+    return tuple(sorted(exact))
+
+
+def _terminal_family(
+    tokens: list[str], workdir: Any, epoch: int = 0,
+) -> tuple[tuple, frozenset[str]] | None:
+    """Snapshot ``(family, detail)`` of ``git status`` / ``git diff --stat`` / ``ls``.
 
     ``epoch`` counts the earlier calls that changed the shell's working directory: the same relative
-    command asks about a different place after a ``cd``. A recursive ``ls`` is a family of its own (a
-    later shallow listing does not replace it).
+    command asks about a different place after a ``cd``. Formatting-only flags are stripped so
+    display switches still supersede; scope-changing (and unrecognised) flags stay in ``family``,
+    while directional detail flags (such as ``ls -l`` / ``-a``) go in ``detail`` so a broader
+    listing can supersede a narrower one without the reverse.
     """
+    detail: frozenset[str] = frozenset()
     if tokens[0] == "ls":
-        kind, rest = "ls", tokens[1:]
-        if any(_RECURSIVE_RE.fullmatch(t) for t in rest):
-            kind = "ls -R"
+        kind = "ls"
+        flags, targets = _split_options(tokens[1:])
+        exact, detail = _classify_ls_flags(flags)
     elif tokens[0] == "git" and tokens[1:2] == ["status"]:
-        kind, rest = "git status", tokens[2:]
-    elif tokens[0] == "git" and tokens[1:2] == ["diff"] and any(
-        t.startswith("--stat") for t in tokens
-    ):
-        kind, rest = "git diff --stat", tokens[2:]
+        kind = "git status"
+        flags, targets = _split_options(tokens[2:])
+        exact = _classify_git_status_flags(flags)
+    elif tokens[0] == "git" and tokens[1:2] == ["diff"]:
+        flags, targets = _split_options(tokens[2:])
+        if not any(t == "--stat" or t.startswith("--stat=") for t in flags):
+            return None
+        kind = "git diff --stat"
+        exact = _classify_git_diff_stat_flags(flags)
     else:
         return None
-    targets = tuple(t for t in rest if not t.startswith("-"))
-    return "terminal", kind, targets, workdir if isinstance(workdir, str) else "", epoch
+    family = ("terminal", kind, exact, targets, workdir if isinstance(workdir, str) else "", epoch)
+    return family, detail
 
 
 # ---- what a result says ----------------------------------------------------------------------
@@ -317,17 +437,21 @@ def _assess(call: ToolCall) -> _Outcome:
     stub = len(text) < _STUB_MAX and bool(
         is_summary_stub(text) or LEAN_STUB_RE.match(text) or _TOOL_STUB_RE.match(text)
     )
+    dedup = text.startswith(DUPLICATE_PREFIX) or payload.get("content_returned") is False
     live = not (
-        text.startswith(_NOT_LIVE_PREFIXES) or stub or payload.get("content_returned") is False
+        text.startswith(_NOT_LIVE_PREFIXES)
+        or stub
+        or is_tameru_rendered(text)
+        or dedup
     )
     span = call.span
     if span is not None and payload.get("truncated"):
         next_offset = _as_int(payload.get("next_offset"))
         if next_offset is not None:
             span = (span[0], min(span[1], next_offset - 1))
-        elif span[1] == _OPEN or span[1] - span[0] >= _MAX_READ_LINES:
-            span = None  # cut at an unknown line (no limit, or a limit Hermes clamped)
-    return _Outcome(ok=not failed and changed, live=live, span=span)
+        else:
+            span = None  # truncated at an unknown line
+    return _Outcome(ok=not failed and changed, live=live, span=span, dedup=dedup)
 
 
 # ---- index -----------------------------------------------------------------------------------
@@ -363,7 +487,9 @@ def _make_call(idx: int, tool: str, args: dict, content: Any, epoch: int = 0) ->
         if not args.get("background") and _read_only(command, tokens):
             epoch = 0 if _cwd_free(tokens) else epoch
             call.canon = _canonical({**args, "command": command, "_cwd_epoch": epoch})
-            call.family = _terminal_family(tokens, args.get("workdir"), epoch)
+            snapshot = _terminal_family(tokens, args.get("workdir"), epoch)
+            if snapshot is not None:
+                call.family, call.snapshot_detail = snapshot
     else:
         call.canon = _canonical(args)
         if tool == "browser_snapshot":
@@ -458,6 +584,11 @@ def _holds_content(call: ToolCall) -> bool:
     return outcome.ok and outcome.live
 
 
+def _snapshot_replacement(call: ToolCall) -> bool:
+    outcome = call.assess()
+    return outcome.ok and not outcome.dedup
+
+
 def _covering(span: tuple[int, float]) -> Callable[[ToolCall], bool]:
     """Accept a live, successful read whose returned lines include all of ``span``."""
     def accept(call: ToolCall) -> bool:
@@ -465,6 +596,18 @@ def _covering(span: tuple[int, float]) -> Callable[[ToolCall], bool]:
         got = outcome.span
         covers = got is not None and got[0] <= span[0] and got[1] >= span[1]
         return outcome.ok and outcome.live and covers
+
+    return accept
+
+
+def _covers_snapshot(detail: frozenset[str]) -> Callable[[ToolCall], bool]:
+    """Accept a successful, non-dedup snapshot whose reported detail includes all of ``detail``."""
+    if not detail:
+        return _snapshot_replacement
+
+    def accept(call: ToolCall) -> bool:
+        outcome = call.assess()
+        return detail <= call.snapshot_detail and outcome.ok and not outcome.dedup
 
     return accept
 
@@ -489,11 +632,14 @@ def superseded_by(index: SupersessionIndex, idx: int) -> tuple[int, str] | None:
             return later, RE_READ
     if call.canon is not None:
         repeats = index.same_call.get((call.tool, call.canon))
-        later = _nearest_later(index, repeats, idx, _holds_content)
+        accept = _covering(call.span) if ok and call.span is not None else _holds_content
+        later = _nearest_later(index, repeats, idx, accept)
         if later is not None:
             return later, REPEATED_CALL
     if ok and call.family is not None:
-        later = _nearest_later(index, index.families.get(call.family), idx, _succeeded)
+        later = _nearest_later(
+            index, index.families.get(call.family), idx, _covers_snapshot(call.snapshot_detail),
+        )
         if later is not None:
             return later, SNAPSHOT
     return None

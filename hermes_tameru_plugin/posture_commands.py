@@ -9,12 +9,12 @@ POSTURE_HELP = ("Use /tameru bias save|balanced|detail (or a number from -1 to 1
                 "or /tameru resume.")
 
 
-def _split_lifecycle(parts):
+def _split_lifecycle(parts, *, help_text: str = POSTURE_HELP):
     life, rest, index = None, [], 0
     while index < len(parts):
         if parts[index] == "--lifecycle":
             if life is not None or index + 1 >= len(parts) or not parts[index + 1]:
-                raise PolicyError(POSTURE_HELP)
+                raise PolicyError(help_text)
             life = parts[index + 1]
             index += 2
             continue

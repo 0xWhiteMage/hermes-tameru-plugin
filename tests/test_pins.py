@@ -65,6 +65,50 @@ def test_saved_pins_with_hidden_text_stay_inactive_and_unrewritten_until_a_decis
     assert state.held == [hidden] and state.durable_items() == [hidden, "ordinary instruction"]
 
 
+def test_migration_plan_counts_held_pin_duplicating_active_pin_as_dropped():
+    state = PinState()
+    state.load(["Never touch prod\u200b"])
+    state.add("Never touch prod")
+    plan = state.migration_plan()
+    assert plan == {
+        "items": ["Never touch prod"],
+        "migrated": 0,
+        "migrated_items": [],
+        "dropped": 1,
+        "held": 1,
+    }
+    applied = state.migrate_held()
+    assert applied == plan
+    assert state.items == ["Never touch prod"] and state.held == []
+
+
+def test_migration_plan_counts_held_pin_loaded_before_same_active_pin_as_dropped():
+    state = PinState()
+    state.load(["Never touch prod\u200b", "Never touch prod"])
+    plan = state.migration_plan()
+    assert plan == {
+        "items": ["Never touch prod"],
+        "migrated": 0,
+        "migrated_items": [],
+        "dropped": 1,
+        "held": 1,
+    }
+
+
+def test_migration_plan_drops_normalized_duplicate_while_migrating_distinct_held_pin():
+    state = PinState()
+    state.load(["  Never\ttouch\u200b  prod  ", "keep tests\u200b green"])
+    state.add("Never touch prod")
+    plan = state.migration_plan()
+    assert plan == {
+        "items": ["keep tests green", "Never touch prod"],
+        "migrated": 1,
+        "migrated_items": ["keep tests green"],
+        "dropped": 1,
+        "held": 2,
+    }
+
+
 def test_restore_candidate_cap_composes_with_legacy_hidden_pins():
     hidden = "keep tests\u200b green"
     invalid = "x" * (PIN_CHARS + 1)
@@ -313,6 +357,45 @@ def test_a_summary_with_no_pins_is_left_alone():
     assert merge_pins("## Goal\nx\n", None) == "## Goal\nx\n"
 
 
+def test_empty_pins_strip_stale_pinned_section():
+    state = PinState()
+    state.add("never touch production config")
+    base = "## Goal\nship it\n\n## Progress\nhalf done\n"
+    pinned = merge_pins(base, state)
+    assert HEADING in pinned and "never touch production config" in pinned
+
+    state.drop(1)
+    assert merge_pins(pinned, state) == base
+    assert merge_pins(pinned, None) == base
+
+    # Stale section followed by another ## section (e.g. Artifact Trail) preserves surrounding sections
+    middle = (
+        "## Goal\nship it\n\n"
+        f"{HEADING}\n1. old rule\n\n"
+        "## Artifact Trail (Tameru)\n- edited foo.py\n"
+    )
+    assert merge_pins(middle, PinState()) == "## Goal\nship it\n\n## Artifact Trail (Tameru)\n- edited foo.py\n"
+
+    # Duplicate stale sections are all removed
+    duplicated = f"## Goal\nship it\n\n{HEADING}\n1. first\n\n{HEADING}\n1. second\n"
+    assert merge_pins(duplicated, PinState()) == "## Goal\nship it\n"
+
+    # Summary containing only a stale pinned section collapses to empty string
+    only_pins = f"{HEADING}\n1. old rule\n"
+    assert merge_pins(only_pins, PinState()) == ""
+
+
+def test_engine_strips_stale_pinned_section_after_unpinning_all():
+    engine = _engine()
+    assert _run(engine, "pin keep the API stable")["ok"]
+    first = engine._augment_summary_lean("## Goal\nship it\n", [])
+    assert HEADING in first and "keep the API stable" in first
+    assert _run(engine, "unpin 1")["ok"]
+    second = engine._augment_summary_lean(first, [])
+    assert HEADING not in second and "keep the API stable" not in second
+    assert "## Goal\nship it" in second
+
+
 def test_the_engine_puts_the_pins_into_the_lean_summary_and_switch_off_stops_it():
     engine = _engine()
     _run(engine, "pin keep the API stable")
@@ -333,6 +416,23 @@ def test_pin_unpin_and_list_over_the_command():
     assert "1. keep the API stable" in listing and "2. run the tests first" in listing
     assert _run(engine, "unpin 1")["pin"]["items"] == ["run the tests first"]
     assert _run(engine, "unpin 9")["ok"] is False
+
+
+def test_desktop_pin_with_apostrophe_round_trips_on_windows(monkeypatch):
+    from hermes_tameru_plugin import activity
+
+    monkeypatch.setattr(activity, "os", SimpleNamespace(name="nt"))
+    engine = _engine()
+
+    def shell_quote(value: str) -> str:
+        return "'" + str(value).replace("'", "'\\''") + "'"
+
+    text = "Don't touch prod; keep C:\\Users\\x\\state.db safe"
+    life = shell_quote(engine._activity.lifecycle_id)
+    raw = f"--json pin {shell_quote(text)} --lifecycle {life}"
+    result = json.loads(engine._activity_registry.command(raw, session_id="s1", platform="desktop", source=None))
+    assert result["ok"] is True
+    assert result["pin"]["items"] == [text]
 
 
 def test_unpin_rejects_a_non_int_argument():
@@ -357,6 +457,56 @@ def test_a_secret_is_refused_over_the_command():
     engine = _engine()
     result = _run(engine, f"pin token {SECRET}")
     assert result["ok"] is False and SECRET not in json.dumps(result)
+
+
+@pytest.mark.parametrize("text", [
+    "pass --lifecycle foo",
+    "check --lifecycle",
+    "--lifecycle",
+    "a --lifecycle b --lifecycle c",
+])
+def test_pin_text_containing_lifecycle_flag_is_pinned_verbatim_in_cli_mode(text):
+    engine = _engine()
+    out = engine._activity_registry.command(f"pin {text}", session_id="s1", platform="cli", source=None)
+    assert engine._pins.items == [text]
+    assert text in out
+
+
+@pytest.mark.parametrize("raw,expected", [
+    ("pin '--lifecycle'", "--lifecycle"),
+    ("pin 'pass --lifecycle foo'", "pass --lifecycle foo"),
+    ("pin pass --lifecycle foo", "pass --lifecycle foo"),
+    ("pin check --lifecycle", "check --lifecycle"),
+])
+def test_pin_text_containing_lifecycle_flag_works_in_json_mode_with_guard(raw, expected):
+    engine = _engine()
+    result = _run(engine, raw)
+    assert result["ok"] is True
+    assert result["pin"]["items"] == [expected]
+
+
+def test_pin_json_mode_still_enforces_lifecycle_guard_and_pin_help():
+    from hermes_tameru_plugin.pin_commands import PIN_HELP
+
+    engine = _engine()
+    life = engine._activity.lifecycle_id
+    def cmd(raw):
+        return json.loads(
+            engine._activity_registry.command(raw, session_id="s1", platform="desktop", source=None)
+        )
+
+    missing = cmd("--json pin keep the API stable")
+    assert missing["ok"] is False and "Refresh context details" in missing["error"]
+
+    stale = cmd("--json pin keep the API stable --lifecycle stale")
+    assert stale["ok"] is False and "active session changed" in stale["error"]
+
+    empty = cmd(f"--json pin --lifecycle {life}")
+    assert empty["ok"] is False and empty["error"] == PIN_HELP
+
+    malformed_unpin = cmd("--json unpin --lifecycle")
+    assert malformed_unpin["ok"] is False and malformed_unpin["error"] == PIN_HELP
+    assert engine._pins.items == []
 
 
 # ---- they stay with the chat ------------------------------------------------------------------------------

@@ -120,8 +120,10 @@ def test_changes_keeps_the_table():
 
 def test_bias_pause_and_resume_change_the_tuner_through_the_command():
     engine = _bound()
-    assert "Saved. Tameru is" in _cmd(engine, "bias detail")
+    assert "Saved. Tameru is keeping more detail" in _cmd(engine, "bias detail")
     assert engine._policy.tuner.bias == 1.0
+    assert "Saved. Tameru is cleaning up earlier" in _cmd(engine, "bias save")
+    assert engine._policy.tuner.bias == -1.0
     assert "Paused" in _cmd(engine, "pause") and engine._policy.paused is True
     assert build_snapshot(engine)["state"] == "paused"
     assert "Saved" in _cmd(engine, "resume") and engine._policy.paused is False
@@ -166,6 +168,22 @@ def test_posture_events_say_what_the_user_did():
     assert changes == ["bias", "pause", "resume", "bias"]
 
 
+def test_reset_timeline_event_renders_as_reset_not_balanced_bias():
+    engine = _bound()
+    _cmd(engine, "bias detail")
+    _cmd(engine, "pause")
+    _cmd(engine, "reset confirm")
+    text = render_text(build_snapshot(engine), ascii_only=True, timeline=10)
+    assert "you reset Tameru" in text
+    assert "you set the preference to balanced" not in text
+    changes = [e["change"] for e in engine._policy.events if e["kind"] == "posture"]
+    assert changes == ["bias", "pause", "reset"]
+    # Explicit balanced bias still renders as setting the preference to balanced.
+    _cmd(engine, "bias balanced")
+    text_after = render_text(build_snapshot(engine), ascii_only=True, timeline=10)
+    assert "you set the preference to balanced" in text_after
+
+
 def test_the_mode_word_follows_the_bias():
     from hermes_tameru_plugin.autotune import Tuner
     assert [Tuner(b).mode() for b in (-1, -0.34, -0.2, 0, 0.2, 0.34, 1)] == [
@@ -208,6 +226,79 @@ def test_a_commit_without_changes_or_timing_still_records_cleanly():
                              policy_stage_index=0))
     event = engine._policy.events[-1]
     assert event["refs"] == [] and event["tools"] == [] and event["ms"] is None
+
+
+def test_adaptive_prune_resets_pass_started_and_does_not_leak_latency_to_later_events(monkeypatch):
+    from types import SimpleNamespace as NS
+    from hermes_tameru_plugin.policy import plans
+
+    now = [100.0]
+    monkeypatch.setattr("hermes_tameru_plugin.adaptive.time.perf_counter", lambda: now[0])
+
+    engine = _bound()
+    msgs = [{"role": "user", "content": "hi"}]
+    engine.prune_tool_results_only(msgs, current_tokens=100)
+
+    assert engine._policy.pass_started is None
+    assert engine._pass_ms() is None
+
+    # Five minutes later, a non-proactive check and commit must not inherit the old pass_started.
+    now[0] = 400.0
+    planning = engine._planning_input(msgs, 1000, full=True, force=True)
+    plan = plans(engine._policy.controls, planning)[0]
+    scope = engine._new_scope(msgs)
+    engine._record_check("decline", planning, 1000, "paused", scope, plan)
+    engine._record_commit(NS(plan=plan, policy_after_tokens=600, policy_before_tokens=1000,
+                             full=True, full_local=False, policy_stage_index=0))
+
+    decline_event, commit_event = list(engine._policy.events)[-2:]
+    assert decline_event["kind"] == "decline" and decline_event["ms"] is None
+    assert commit_event["kind"] == "commit" and commit_event["ms"] is None
+
+    payload = _json(engine, "")
+    assert payload["ok"] is True
+    assert [e["ms"] for e in payload["progress"]["timeline"]] == [0, None, None]
+    assert payload["progress"]["savings"]["latency_ms"] == 0
+
+
+def test_adaptive_prune_resets_pass_started_even_when_planning_raises(monkeypatch):
+    now = [200.0]
+    monkeypatch.setattr("hermes_tameru_plugin.adaptive.time.perf_counter", lambda: now[0])
+
+    engine = _bound()
+
+    def boom(*_args, **_kwargs):
+        now[0] = 200.005
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(engine, "_planning_input", boom)
+    res = engine.prune_tool_results_only([{"role": "user", "content": "hi"}], current_tokens=100)
+    assert res[1] == 0
+    assert engine._policy.pass_started is None
+    assert engine._pass_ms() is None
+
+
+def test_adaptive_prune_records_pass_duration_while_inside_the_pass(monkeypatch):
+    now = [300.0]
+    monkeypatch.setattr("hermes_tameru_plugin.adaptive.time.perf_counter", lambda: now[0])
+
+    engine = _bound()
+    engine._policy.paused = True
+    orig_record_check = engine._record_check
+
+    def advance_then_record(*args, **kwargs):
+        now[0] = 300.007
+        return orig_record_check(*args, **kwargs)
+
+    monkeypatch.setattr(engine, "_record_check", advance_then_record)
+    engine.prune_tool_results_only([{"role": "user", "content": "hi"}], current_tokens=100)
+
+    assert engine._policy.pass_started is None
+    assert engine._pass_ms() is None
+    assert engine._policy.events[-1]["kind"] == "decline"
+    assert engine._policy.events[-1]["ms"] == 7
+    payload = _json(engine, "")
+    assert payload["progress"]["savings"]["latency_ms"] == 7
 
 
 def test_snapshot_items_carry_token_estimates():

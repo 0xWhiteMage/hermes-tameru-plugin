@@ -119,7 +119,7 @@ def test_garbage_in_a_host_event_is_stored_as_none_not_trusted():
 def test_autotune_off_ignores_signals():
     engine = _bound(autotune=False)
     engine.observe_host_compaction(session_id="s1", kind="auto")
-    assert engine._tuning() is None
+    assert astuple(engine._tuning()) == astuple(Tuner().baseline())
     assert astuple(engine._policy.tuner.tuning()) == astuple(Tuner().tuning())
 
 
@@ -232,12 +232,12 @@ def test_a_reread_of_a_shortened_output_keeps_more_detail():
 
 
 # ---- the lean-mode bias applies with self-tuning off, and a chosen preference sets it (1.10) -----------------
-def test_with_autotune_off_the_bias_row_applies_and_a_zero_bias_keeps_the_preference_row():
+def test_with_autotune_off_the_bias_baseline_applies_and_ignores_signals():
     engine = _bound(autotune=False)
-    assert engine._tuning() is None
+    assert astuple(engine._tuning()) == astuple(Tuner(0.0).baseline())
     engine._policy.tuner.set_bias(-1.0)
     row = engine._tuning()
-    assert row is not None and astuple(row) == astuple(engine._policy.tuner.baseline())
+    assert astuple(row) == astuple(engine._policy.tuner.baseline())
     assert astuple(row) != astuple(Tuner().tuning())             # the save-space row is not the balanced one
     engine.observe_host_compaction(session_id="s1", kind="auto")
     assert astuple(engine._tuning()) == astuple(row)             # off means no signal moves it
@@ -253,3 +253,108 @@ def test_choosing_a_preference_sets_the_bias_with_self_tuning_on_or_off():
         assert engine._policy.tuner.bias == 1.0
         engine.set_policy_controls({}, session_id="s1", lifecycle_id=life, reset=True)
         assert engine._policy.tuner.bias == 0.0
+
+
+@pytest.mark.parametrize(("preference", "expected_bias", "expected_mode"), [
+    ("save_space", -1.0, "save"),
+    ("preserve_detail", 1.0, "detail"),
+])
+def test_saved_policy_preference_persists_tuner_bias_across_restart(preference, expected_bias, expected_mode):
+    db = _MetaDB()
+    engine = _bound(db)
+    engine.set_policy_controls({"preference": preference}, session_id="s1", lifecycle_id=engine._activity.lifecycle_id)
+    assert saved(db)["tuner"]["bias"] == expected_bias
+
+    restarted = _bound(db)
+    assert restarted.get_policy_status()["controls"]["preference"] == preference
+    assert restarted._policy.tuner.bias == expected_bias
+    assert restarted._policy.tuner.mode() == expected_mode
+
+    restarted.set_policy_controls({}, session_id="s1", lifecycle_id=restarted._activity.lifecycle_id, reset=True)
+    after_reset = _bound(db)
+    assert after_reset.get_policy_status()["controls"]["preference"] == "balanced"
+    assert after_reset._policy.tuner.bias == 0.0
+    assert after_reset._policy.tuner.mode() == "balanced"
+
+
+def test_saved_policy_without_tuner_record_seeds_bias_and_later_posture_still_wins():
+    from hermes_tameru_plugin.session_tuner import set_posture
+
+    db = _MetaDB()
+    ChatStore(db.state).write("s1", "policy", {
+        "version": 1,
+        "controls": {"mode": "adaptive", "preference": "save_space", "activation": "auto", "recent": "auto"},
+    })
+    assert saved(db) is None
+
+    engine = _bound(db)
+    assert engine.get_policy_status()["controls"]["preference"] == "save_space"
+    assert engine._policy.tuner.bias == -1.0
+
+    set_posture(engine, session_id="s1", lifecycle_id=engine._activity.lifecycle_id, bias=0.4)
+    restarted = _bound(db)
+    assert restarted.get_policy_status()["controls"]["preference"] == "save_space"
+    assert restarted._policy.tuner.bias == pytest.approx(0.4)
+
+    restarted.set_policy_controls(
+        {"preference": "preserve_detail"}, session_id="s1", lifecycle_id=restarted._activity.lifecycle_id)
+    final = _bound(db)
+    assert final.get_policy_status()["controls"]["preference"] == "preserve_detail"
+    assert final._policy.tuner.bias == 1.0
+
+@pytest.mark.parametrize("preference", ("save_space", "preserve_detail"))
+def test_autotune_off_honors_explicit_balanced_bias_and_reset(preference):
+    from hermes_tameru_plugin.info_commands import reset_command
+    from hermes_tameru_plugin.posture_commands import posture_command
+
+    planning = _planning(400_000)
+    expected_balanced = plans(Controls(preference="balanced"), planning)[0]
+    expected_pref = plans(Controls(preference=preference), planning)[0]
+
+    def _plan_numbers(plan):
+        return (plan.activation_tokens, plan.retention, plan.minimum_reclaim_share, plan.regrowth_tokens)
+
+    # /tameru bias balanced (and /tameru bias 0) must plan with balanced, not fall back to controls.preference
+    db = _MetaDB()
+    engine = _bound(db, autotune=False, preference=preference)
+    life = engine._activity.lifecycle_id
+    assert _plan_numbers(plans(engine._policy.controls, planning, engine._tuning())[0]) == _plan_numbers(expected_pref)
+
+    for arg in ("balanced", "0"):
+        posture_command("bias", engine, [arg], session_id="s1", lifecycle_id=life, json_mode=False)
+        assert engine._policy.tuner.bias == 0.0
+        assert astuple(engine._tuning()) == astuple(Tuner(0.0).baseline())
+        got = plans(engine._policy.controls, planning, engine._tuning())[0]
+        assert _plan_numbers(got) == _plan_numbers(expected_balanced)
+        assert _plan_numbers(got) != _plan_numbers(expected_pref)
+
+    # Persisted bias=0.0 still wins over preference!=balanced after restart
+    restarted = _bound(db, autotune=False, preference=preference)
+    assert restarted._policy.tuner.bias == 0.0
+    assert _plan_numbers(plans(restarted._policy.controls, planning, restarted._tuning())[0]) == _plan_numbers(expected_balanced)
+
+    # /tameru reset confirm must also plan with balanced, not fall back to controls.preference
+    db_reset = _MetaDB()
+    engine_reset = _bound(db_reset, autotune=False, preference=preference)
+    reset_command(engine_reset, ["confirm"], session_id="s1",
+                  lifecycle_id=engine_reset._activity.lifecycle_id, json_mode=False)
+    assert engine_reset._policy.tuner.bias == 0.0
+    assert astuple(engine_reset._tuning()) == astuple(Tuner(0.0).baseline())
+    got_reset = plans(engine_reset._policy.controls, planning, engine_reset._tuning())[0]
+    assert _plan_numbers(got_reset) == _plan_numbers(expected_balanced)
+    assert _plan_numbers(got_reset) != _plan_numbers(expected_pref)
+
+
+def test_autotune_off_saved_policy_without_tuner_record_keeps_saved_preference():
+    db = _MetaDB()
+    ChatStore(db.state).write(
+        "s1", "policy",
+        {"version": 1, "controls": {"mode": "adaptive", "preference": "save_space",
+                                    "activation": "auto", "recent": "auto"}},
+    )
+    engine = _bound(db, autotune=False, preference="balanced")
+    planning = _planning(400_000)
+    assert engine._policy.tuner.bias == -1.0
+    assert plans(engine._policy.controls, planning, engine._tuning()) == plans(
+        Controls(preference="save_space"), planning
+    )

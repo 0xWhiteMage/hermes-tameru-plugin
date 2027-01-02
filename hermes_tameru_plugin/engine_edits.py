@@ -145,13 +145,25 @@ class EditsMixin:
             save(self)
             return {"message": message, "text": line}
 
+    def _sync_resumed_deltas(self) -> None:
+        """Populate actual deltas for resumed Keeps loaded with delta=0 once activity knows their rows."""
+        for ref, entry in self._edits.entries.items():
+            if entry["delta"] == 0 and entry["state"] in ("pending", "applied"):
+                change = self._activity.get(ref)
+                if change is not None and change.live and not change.external:
+                    self._edits.set_delta(ref, change.saved_chars)
+
     def edit_change(self, verb: str, ref: str = "") -> dict:
         """keep / unkeep / restore / cancel. Returns {"message": ...} or raises PolicyError with one short reason."""
         if not self.edits_enabled():
             raise PolicyError("Keep and Restore are off for this chat.")
         with self._activity.lifecycle_lock:
             if verb == "cancel":
+                pins_before = self._edits.pins()
                 gone = self._edits.cancel()
+                if gone and self._edits.pins() != pins_before:
+                    from .session_edits import save
+                    save(self)
                 return {"message": f"Cancelled {gone} pending change{'' if gone == 1 else 's'}."}
             matches = [c for c in self._activity.rows() if len(ref) >= 8 and c.ref.startswith(ref)]
             if len(matches) > 1:
@@ -182,18 +194,25 @@ class EditsMixin:
                 raise PolicyError("Use keep, unkeep, restore or cancel.")
             if change.external:
                 raise PolicyError("Web output: use Re-Read instead.")
+            self._sync_resumed_deltas()
             delta = max(0, len(self._edit_original(change)) - change.after_chars)
             entry = self._edits.entries.get(change.ref)
-            held = self._edits.held_chars() - (entry["delta"] if entry else 0)
+            live = self._edits.live_refs()
+            in_held = entry["delta"] if entry and change.ref in live else 0
+            held = self._edits.held_chars() - in_held
             if held + delta > held_budget_chars(getattr(self, "threshold_tokens", 0)):
                 raise PolicyError("Keep limit reached. Unkeep something first." if verb == "keep"
                                   else "Too big to restore right now.")
-            if self._edit_would_crowd(delta // 4 - (entry["delta"] // 4 if entry else 0)):
+            pending_other = self._edits.pending_chars() - (entry["delta"] if entry and entry["state"] == "pending" else 0)
+            applied_self = entry["delta"] if entry and entry["state"] == "applied" else 0
+            extra_chars = pending_other + max(0, delta - applied_self)
+            if self._edit_would_crowd(extra_chars // 4):
                 raise PolicyError("Memory nearly full. Restoring would make Hermes summarise this chat.")
-            if change.ref not in self._edits.entries and len(self._edits.entries) >= _EDIT_MAX:
+            if change.ref not in live and len(live) >= _EDIT_MAX:
                 raise PolicyError("Too many edits. Cancel or unkeep some first.")
+            was_keep = entry is not None and entry["kind"] == "keep"
             self._edits.request(change.ref, verb, delta)
-            if verb == "keep":
+            if verb == "keep" or (was_keep and self._edits.entries[change.ref]["kind"] != "keep"):
                 from .session_edits import save
                 save(self)
             window = max(1, getattr(self, "threshold_tokens", 0) or 1)
@@ -248,6 +267,7 @@ class EditsMixin:
                 for _priority, _newest, ref, index, original in sorted(found):
                     row = messages[index]
                     delta = max(0, len(original) - len(row["content"]))
+                    self._edits.set_delta(ref, delta)
                     if used + delta > budget:
                         self._edits.fail(ref, "Too big")
                         continue

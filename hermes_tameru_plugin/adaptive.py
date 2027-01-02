@@ -265,12 +265,10 @@ class AdaptiveMixin:
                 self._signal("host_summarized")
         return passive
 
-    def _tuning(self) -> Tuning | None:
-        """The self-tuner's live numbers; with autotune off, the bias's fixed row (None while the bias is 0, where the preference's row applies)."""
+    def _tuning(self) -> Tuning:
+        """The self-tuner's live numbers, or its fixed bias baseline when autotune is off."""
         tuner = self._policy.tuner
-        if self._settings.autotune:
-            return tuner.tuning()
-        return tuner.baseline() if tuner.bias else None
+        return tuner.tuning() if self._settings.autotune else tuner.baseline()
 
     def _clear_policy_observations(self) -> None:
         """Model/window change: drop estimates, never an in-flight plan's validity."""
@@ -409,6 +407,7 @@ class AdaptiveMixin:
             self._arm_regrowth(res[0], getattr(committed, "regrowth_tokens", 0))
             return res
         finally:
+            self._policy.pass_started = None
             self._close_pass(scope)
             _SCOPE.reset(token)
             elapsed = time.perf_counter() - started

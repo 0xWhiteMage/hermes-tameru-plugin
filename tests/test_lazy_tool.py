@@ -203,3 +203,44 @@ def test_stats_say_nothing_about_the_tool_when_the_setting_is_off():
     engine = make_engine(TameruSettings(small_window_threshold_tokens=0, policy_mode="adaptive"))
     bind_meta(engine, None, "s1")
     assert "Recovery tool" not in _stats(engine)
+
+
+@pytest.mark.parametrize("transition", ["on_session_reset", "on_session_end", "bind_new_session", "bind_new_db"])
+def test_session_lifecycle_transitions_reset_tool_revealed(transition):
+    from test_edits import _shortened
+    engine, *_ = _shortened(lazy_tool=True)
+    sid = getattr(engine, "_session_id", "") or "s1"
+    assert reveal_needed(engine) is True
+    assert engine._activity_registry.llm_request_middleware(
+        request=chat_request(), session_id=sid, api_mode="chat_completions",
+    ) is None
+
+    if transition == "on_session_reset":
+        engine.on_session_reset()
+        active_sid = sid
+    elif transition == "on_session_end":
+        engine.on_session_end(sid, [])
+        assert reveal_needed(engine) is False
+        engine.bind_session_state(None, "s2")
+        active_sid = "s2"
+    elif transition == "bind_new_session":
+        engine.bind_session_state(None, "s2")
+        active_sid = "s2"
+    else:
+        engine.bind_session_state(object(), sid)
+        active_sid = sid
+
+    assert reveal_needed(engine) is False
+    hidden = engine._activity_registry.llm_request_middleware(
+        request=chat_request(), session_id=active_sid, api_mode="chat_completions",
+    )
+    assert hidden is not None and READ_ORIGINAL_TOOL_NAME not in names(hidden["request"])
+
+
+def test_compression_rotation_keeps_tool_revealed():
+    from test_edits import _shortened
+    engine, *_ = _shortened(lazy_tool=True)
+    sid = getattr(engine, "_session_id", "") or "s1"
+    assert reveal_needed(engine) is True
+    engine.on_session_start("s2", boundary_reason="compression", old_session_id=sid)
+    assert reveal_needed(engine) is True
