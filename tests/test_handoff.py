@@ -67,7 +67,7 @@ def test_export_writes_a_layered_read_only_handoff(tmp_path):
     manifest = json.loads(result.manifest_path.read_text(encoding="utf-8"))
 
     assert "Fix the checkout regression" in handoff
-    assert "detail\n" * 100 in digest          # user messages are not truncated
+    assert "| detail\n" * 100 in digest          # user messages are not truncated
     assert "thinking " + "x" * 3_000 not in digest
     assert "[truncated" in digest              # assistant/tool rows are bounded
     assert "API_KEY=***" in handoff and "Authorization: ***" in handoff
@@ -480,22 +480,22 @@ def test_curl_inline_user_passwords_are_redacted_without_touching_other_units():
     assert _redact("curl -u user https://x") == "curl -u user https://x"
 
 
-def test_handoff_command_exports_paths_without_putting_the_ledger_in_chat(tmp_path):
-    db = make_db(tmp_path / "state.db")
+def test_handoff_command_exports_paths_without_putting_the_ledger_in_chat(hermes_home):
+    db = make_db(hermes_home / "state.db")
     engine = _live()
     engine._session_db = SimpleNamespace(db_path=db)
-    out = _cmd(engine, f"handoff old-session --out {tmp_path / 'exports'}")
+    out = _cmd(engine, f"handoff old-session --out {hermes_home / 'exports'}")
     assert "Tameru handoff exported" in out and "handoff.md" in out and "digest.txt" in out
     assert "Fix the checkout regression" not in out and "thinking" not in out
 
-    payload = json.loads(_cmd(engine, f"--json handoff old-session --out {tmp_path / 'json-exports'}"))
+    payload = json.loads(_cmd(engine, f"--json handoff old-session --out {hermes_home / 'json-exports'}"))
     assert payload["ok"] and payload["rows"] == 5 and Path(payload["handoff_path"]).is_file()
 
 
-def test_handoff_with_explicit_database_does_not_require_a_live_chat(tmp_path):
-    db = make_db(tmp_path / "state.db")
+def test_handoff_with_explicit_database_does_not_require_a_live_chat(hermes_home):
+    db = make_db(hermes_home / "state.db")
     out = SessionRegistry().command(
-        f"handoff old-session --db {db} --out {tmp_path / 'restart-exports'}",
+        f"handoff old-session --db {db} --out {hermes_home / 'restart-exports'}",
         session_id="new-session", platform="desktop", source=None,
     )
     assert "Tameru handoff exported" in out
@@ -555,3 +555,29 @@ def test_empty_username_curl_credential_is_redacted():
     from hermes_tameru_plugin.handoff import _redact
     out = _redact("curl -u :pass12345 https://x")
     assert "pass12345" not in out and ":***" in out
+
+
+def test_handoff_artifact_trail_redacts_error_line_credentials():
+    from hermes_tameru_plugin.handoff import HandoffOptions, render_handoff
+
+    output = (
+        "starting deploy...\n"
+        + "checking step...\n" * 10
+        + "ERROR: failed auth header Authorization: Digest username=admin, response=deadbeef0123456789abcdef\n"
+        + 'ERROR: failed login password: "my secret passphrase" rejected\n'
+    )
+    rows = [
+        {"i": 0, "id": 1, "role": "user", "content": "run deploy", "timestamp": 1700000000, "active": True},
+        {"i": 1, "id": 2, "role": "assistant", "content": "",
+         "tool_calls": [{"id": "c1", "function": {"name": "terminal", "arguments": '{"command": "./deploy.sh"}'}}],
+         "timestamp": 1700000001, "active": True},
+        {"i": 2, "id": 3, "role": "tool", "tool_call_id": "c1", "tool_name": "terminal",
+         "content": json.dumps({"output": output, "exit_code": 1}),
+         "timestamp": 1700000002, "active": True},
+    ]
+    handoff = render_handoff({"id": "s1"}, rows, rows, 0, HandoffOptions(), "digest.txt")
+    trail = handoff.split("## Artifact Trail")[1].split("## Recent Tail")[0]
+    assert "deadbeef0123456789abcdef" not in trail
+    assert "my secret passphrase" not in trail
+    assert "Authorization: ***" in trail
+    assert 'password: "***"' in trail

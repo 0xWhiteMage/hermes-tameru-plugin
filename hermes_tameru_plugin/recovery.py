@@ -356,6 +356,7 @@ class StoredOriginal:
     tool: str = ""
     meta: Mapping[str, Any] = field(default_factory=dict)
     _accounted_chars: int = field(default=0, repr=False, compare=False)
+    external: bool = False
 
 
 def _stored_meta(meta: dict | None, max_chars: int) -> tuple[Mapping[str, Any], int] | None:
@@ -417,7 +418,7 @@ class OriginalStore:
         with self._lock:
             return self._chars
 
-    def put(self, ref: str, original: str, *, tool: str = "", meta: dict | None = None) -> bool:
+    def put(self, ref: str, original: str, *, tool: str = "", meta: dict | None = None, external: bool = False) -> bool:
         """Keep ``original`` under ``ref``, evicting the least recently used entries to fit.
 
         False (nothing stored, nothing evicted) when ``original`` holds a probable credential, is
@@ -435,8 +436,11 @@ class OriginalStore:
         stored_meta, meta_chars = prepared
         with self._lock:
             old = self._entries.get(ref)
-            if old is not None and is_untrusted_tool(old.tool):
-                tool = old.tool
+            if old is not None:
+                if is_untrusted_tool(old.tool):
+                    tool = old.tool
+                external = bool(external or old.external)
+            external = bool(external or is_untrusted_tool(tool) or has_untrusted_wrapper(original))
             size = len(original) + len(tool) + meta_chars
             if size > self._max_chars:
                 return False
@@ -447,7 +451,7 @@ class OriginalStore:
                 len(self._entries) >= self._max_entries or self._chars + size > self._max_chars
             ):
                 self._chars -= self._entries.popitem(last=False)[1]._accounted_chars
-            self._entries[ref] = StoredOriginal(original, tool, stored_meta, size)
+            self._entries[ref] = StoredOriginal(original, tool, stored_meta, size, external=external)
             self._chars += size
         return True
 
@@ -611,39 +615,63 @@ def lookup_original(
         memory = store.matches(ref)
         if len(memory) > 1:
             return None, "memory"
-        archived = session_lookup.candidates(ref)
+        if (type(session_lookup).candidates is not _SessionLookup.candidates
+                and type(session_lookup).candidate_entries is _SessionLookup.candidate_entries):
+            raw_candidates = session_lookup.candidates(ref)
+            archived = (
+                {key: (text, "", has_untrusted_wrapper(text)) for key, text in raw_candidates.items()}
+                if raw_candidates is not None else None
+            )
+        else:
+            archived = session_lookup.candidate_entries(ref)
         if archived is None:
             return None, "archive"
-        merged: dict[str, tuple[str, StoredOriginal | None]] = {}
+        merged: dict[str, tuple[str, StoredOriginal | None, str, bool]] = {}
         for key, entry in memory.items():
-            merged[key] = (entry.text, entry)
-        for key, text in archived.items():
+            merged[key] = (entry.text, entry, entry.tool, entry.external)
+        for key, (text, tool, external) in archived.items():
             if key in merged:
                 if merged[key][0] != text:
                     return None, "archive"
+                mem_text, mem_entry, mem_tool, mem_ext = merged[key]
+                best_tool = mem_tool if is_untrusted_tool(mem_tool) else (tool if is_untrusted_tool(tool) else (mem_tool or tool))
+                merged[key] = (mem_text, mem_entry, best_tool, bool(mem_ext or external))
             else:
-                merged[key] = (text, None)
+                merged[key] = (text, None, tool, external)
         if len(merged) != 1:
             return None, "archive"
         key = next(iter(merged))
-        text, entry = merged[key]
+        text, entry, tool, external = merged[key]
         if entry is not None:
-            if cache:
+            if external and not (entry.external or is_untrusted_tool(entry.tool)):
+                entry = StoredOriginal(entry.text, tool or entry.tool, entry.meta, entry._accounted_chars, external=True)
+                if cache:
+                    store.put(key, entry.text, tool=entry.tool, meta=dict(entry.meta), external=True)
+            elif cache:
                 store.entry(key)
             return entry, "memory"
         if screen_original(text) is None:
             return None, SECRET_SOURCE
         if cache:
-            store.put(key, text)
-        return StoredOriginal(text), "archive"
+            store.put(key, text, tool=tool, external=external)
+        return StoredOriginal(text, tool=tool, external=external), "archive"
     entry = store.entry(ref) if cache else store.peek(ref)
     if len(ref) == 8 and len(store.matches(ref)) > 1:
         return None, "memory"
     if entry is not None:
         return entry, "memory"
     if session_lookup is not None:
+        tool = ""
+        external = False
         try:
-            text = session_lookup(ref)
+            if (isinstance(session_lookup, _SessionLookup)
+                    and (type(session_lookup).__call__ is _SessionLookup.__call__
+                         or type(session_lookup).resolve_entry is not _SessionLookup.resolve_entry)):
+                resolved = session_lookup.resolve_entry(ref)
+                text, tool, external = resolved if resolved is not None else (None, "", False)
+            else:
+                text = session_lookup(ref)
+                external = has_untrusted_wrapper(text) if isinstance(text, str) else False
         except (_RecoveryTimeout, _ArchiveUnavailable):
             raise
         except Exception:
@@ -652,8 +680,8 @@ def lookup_original(
             if screen_original(text) is None:
                 return None, SECRET_SOURCE
             if cache and len(ref) == 16:
-                store.put(ref, text)
-            return StoredOriginal(text), "archive"
+                store.put(ref, text, tool=tool, external=external)
+            return StoredOriginal(text, tool=tool, external=external), "archive"
     return None, "archive"
 
 
@@ -779,7 +807,7 @@ def _expand(
         if capped:
             result["lines_capped"] = capped
     answer = json.dumps(result, ensure_ascii=False)
-    if is_untrusted_tool(tool) or has_untrusted_wrapper(original):
+    if (entry is not None and entry.external) or is_untrusted_tool(tool) or has_untrusted_wrapper(original):
         return wrap_untrusted(tool if is_untrusted_tool(tool) else EXPAND_TOOL_NAME, answer)
     return answer
 
@@ -817,21 +845,49 @@ def _resolve_ref(keys: Any, ref: str) -> str | None:
     return hits[0] if len(hits) == 1 else None
 
 
+def _row_tool(row: dict) -> str:
+    tool = row.get("tool_name") or row.get("name") or ""
+    return tool if isinstance(tool, str) else ""
+
+
+def _safe_archive_tool(tool: str) -> str:
+    if not isinstance(tool, str) or not tool:
+        return ""
+    try:
+        return "" if contains_secret(tool) else tool
+    except Exception:
+        return ""
+
+
+def _ref_entry_index(
+    rows: list[tuple[dict, str]], make_ref: Callable[[dict, str], str], *, fallback: bool,
+    deadline: _Deadline | None = None,
+) -> dict[str, tuple[str, str]]:
+    """``ref -> (original, tool_name)`` over ``rows``, from each row's likeliest identity (or its fallbacks)."""
+    index: dict[str, tuple[str, str]] = {}
+    for position, (row, content) in enumerate(rows):
+        if deadline is not None and position % 64 == 0:
+            deadline.check()
+        tool = _row_tool(row)
+        views = _identity_views(row)
+        for view in views[1:] if fallback else views[:1]:
+            key = make_ref(view, content)
+            existing = index.get(key)
+            if existing is None:
+                index[key] = (content, tool)
+            elif existing[0] == content and is_untrusted_tool(tool) and not is_untrusted_tool(existing[1]):
+                index[key] = (content, tool)
+    if deadline is not None:
+        deadline.check()
+    return index
+
+
 def _ref_index(
     rows: list[tuple[dict, str]], make_ref: Callable[[dict, str], str], *, fallback: bool,
     deadline: _Deadline | None = None,
 ) -> dict[str, str]:
     """``ref -> original`` over ``rows``, from each row's likeliest identity (or its fallbacks)."""
-    index: dict[str, str] = {}
-    for position, (row, content) in enumerate(rows):
-        if deadline is not None and position % 64 == 0:
-            deadline.check()
-        views = _identity_views(row)
-        for view in views[1:] if fallback else views[:1]:
-            index.setdefault(make_ref(view, content), content)
-    if deadline is not None:
-        deadline.check()
-    return index
+    return {key: content for key, (content, _) in _ref_entry_index(rows, make_ref, fallback=fallback, deadline=deadline).items()}
 
 
 def _archive_deadline_parameters(session_db: Any) -> set[str]:
@@ -929,6 +985,7 @@ class _SessionLookup:
         self._page_iterator = None
         self._pages_complete = False
         self.indexes: list[dict[str, str]] = []
+        self._entry_indexes: list[dict[str, tuple[str, str]]] = []
         self._digests: dict[str, str] | None = None
 
     def _page_iter(self):
@@ -967,18 +1024,28 @@ class _SessionLookup:
                 rows.append((row, row["content"]))
         return rows
 
-    def _exact_archive_text(self, ref: str) -> str | None:
-        """An exact 16-hex hit, scanning newest pages first and stopping as soon as it is proved."""
+    def _project_entry(self, raw: str, tool: str) -> tuple[str, str, bool]:
+        projected = self.project(raw) if self.project is not None else raw
+        external = bool(is_untrusted_tool(tool) or has_untrusted_wrapper(raw) or has_untrusted_wrapper(projected))
+        return projected, _safe_archive_tool(tool), external
+
+    def _exact_archive_row(self, ref: str) -> tuple[str, str] | None:
+        """An exact 16-hex hit ``(raw_content, tool_name)``, scanning newest pages first."""
         for fallback in (False, True):
             for page in self._page_iter():
                 rows = self._tool_rows(page, self.deadline)
-                index = _ref_index(rows, self.maker, fallback=fallback, deadline=self.deadline)
-                content = index.get(ref)
-                if content is not None:
-                    return content
+                index = _ref_entry_index(rows, self.maker, fallback=fallback, deadline=self.deadline)
+                hit = index.get(ref)
+                if hit is not None:
+                    return hit
         return None
 
-    def _index(self, position: int) -> dict[str, str] | None:
+    def _exact_archive_text(self, ref: str) -> str | None:
+        """An exact 16-hex hit, scanning newest pages first and stopping as soon as it is proved."""
+        hit = self._exact_archive_row(ref)
+        return hit[0] if hit is not None else None
+
+    def _entry_index(self, position: int) -> dict[str, tuple[str, str]] | None:
         try:
             if self.rows is None:
                 pages = list(self._page_iter())
@@ -989,14 +1056,21 @@ class _SessionLookup:
                         self.deadline.check()
                     if isinstance(row, dict) and row.get("role") == "tool" and isinstance(row.get("content"), str):
                         self.rows.append((row, row["content"]))
-            while len(self.indexes) <= position and len(self.indexes) < 2:
-                self.indexes.append(
-                    _ref_index(self.rows, self.maker, fallback=bool(self.indexes), deadline=self.deadline))
-            return self.indexes[position] if position < len(self.indexes) else None
+            while len(self._entry_indexes) <= position and len(self._entry_indexes) < 2:
+                entry_idx = _ref_entry_index(
+                    self.rows, self.maker, fallback=bool(self._entry_indexes), deadline=self.deadline)
+                self._entry_indexes.append(entry_idx)
+                self.indexes.append({key: content for key, (content, _) in entry_idx.items()})
+            return self._entry_indexes[position] if position < len(self._entry_indexes) else None
         except (_RecoveryTimeout, _ArchiveUnavailable):
             raise
         except Exception:
             return None
+
+    def _index(self, position: int) -> dict[str, str] | None:
+        if self._entry_index(position) is None:
+            return None
+        return self.indexes[position] if position < len(self.indexes) else None
 
     def vouch(self, ref: str, live_row: dict, from_digest: Callable[[dict, str], str]) -> str | None:
         """The projected original that an archived row proves for ``live_row``, else None.
@@ -1033,39 +1107,51 @@ class _SessionLookup:
         except Exception:
             return None
 
-    def candidates(self, ref: str) -> dict[str, str] | None:
-        found: dict[str, str] = {}
+    def candidate_entries(self, ref: str) -> dict[str, tuple[str, str, bool]] | None:
+        found: dict[str, tuple[str, str]] = {}
         for position in (0, 1):
-            index = self._index(position)
+            index = self._entry_index(position)
             if index is None:
                 return None
             for key in _matching_refs(index, ref):
-                value = index[key]
-                if key in found and found[key] != value:
-                    return None
-                found[key] = value
-        if self.project is not None:
-            try:
-                return {key: self.project(value) for key, value in found.items()}
-            except Exception:
-                return None
-        return found
+                value, tool = index[key]
+                if key in found:
+                    if found[key][0] != value:
+                        return None
+                    if is_untrusted_tool(tool) and not is_untrusted_tool(found[key][1]):
+                        found[key] = (value, tool)
+                else:
+                    found[key] = (value, tool)
+        try:
+            return {key: self._project_entry(value, tool) for key, (value, tool) in found.items()}
+        except Exception:
+            return None
 
-    def __call__(self, ref: str) -> str | None:
+    def candidates(self, ref: str) -> dict[str, str] | None:
+        entries = self.candidate_entries(ref)
+        if entries is None:
+            return None
+        return {key: text for key, (text, _, _) in entries.items()}
+
+    def resolve_entry(self, ref: str) -> tuple[str, str, bool] | None:
         try:
             if len(ref) != 16:
-                found = self.candidates(ref)
+                found = self.candidate_entries(ref)
                 if not found or len(found) != 1:
                     return None
                 return next(iter(found.values()))
-            content = self._exact_archive_text(ref)
-            if content is None:
+            hit = self._exact_archive_row(ref)
+            if hit is None:
                 return None
-            return self.project(content) if self.project is not None else content
+            return self._project_entry(*hit)
         except (_RecoveryTimeout, _ArchiveUnavailable):
             raise
         except Exception:
             return None
+
+    def __call__(self, ref: str) -> str | None:
+        entry = self.resolve_entry(ref)
+        return entry[0] if entry is not None else None
 
 
 def session_lookup_factory(

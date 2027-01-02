@@ -1087,3 +1087,255 @@ def test_ordinary_error_lines_are_still_quoted(trail, line):
 def test_a_real_secret_flag_with_a_value_is_still_redacted(trail):
     for command in ("export GITHUB_TOKEN=abcdef123", "curl --token abc123 https://x.example", "mysql -pHunter2Hunter2 db"):
         assert "abc123" not in trail(("terminal", {"command": command}, run(""))) and "Hunter2" not in trail(("terminal", {"command": command}, run("")))
+
+
+@pytest.mark.parametrize("command", [
+    "cd /tmp && curl -s https://example.test/page",
+    "echo start; cat README.md",
+    "true || wget -qO- https://example.test/x",
+    "sh -c 'curl -s https://example.test/page'",
+    'bash -lc "cat untrusted.txt"',
+    "pwsh -Command 'Invoke-WebRequest https://example.test/x'",
+    "(curl -s https://example.test/page)",
+    "set -e\ncurl -s https://example.test/page",
+    'echo "$(curl -s https://example.test/page)"',
+    "echo `cat untrusted.txt`",
+])
+def test_chained_subshell_and_launcher_relay_commands_are_not_scanned_for_errors(trail, command):
+    text = trail(("terminal", {"command": command}, run(LOG_ERROR, exit_code=0)))
+    assert "LedgerWriteError" not in text and "Errors" not in text
+
+
+def test_non_relay_commands_naming_curl_or_cat_in_arguments_still_keep_errors(trail):
+    for command in ("pytest tests/test_curl.py", "grep curl src/app.py", "python -m pytest -k cat"):
+        text = trail(("terminal", {"command": command}, run(LOG_ERROR, exit_code=1)))
+        assert "LedgerWriteError" in text
+
+
+def test_bodyless_originals_enforce_artifact_trail_error_scanning_gates(make_tool_turn, payloads):
+    """Bodyless (header/superseded) rows must not bypass Artifact Trail error-scanning gates."""
+    from hermes_tameru_plugin.config import TameruSettings
+    from hermes_tameru_plugin.engine import _SCOPE, TameruContextEngine
+
+    engine = TameruContextEngine(
+        settings=TameruSettings(retained_extract_budget_chars=0, retained_error_budget_chars=0, min_tool_chars=40)
+    )
+    big_err = LOG_ERROR + "\n" + "context line\n" * 60
+    messages = [
+        {"role": "user", "content": "check everything"},
+        *make_tool_turn("read_file", {"path": "untrusted.md"}, payloads.read_file(big_err), call_id="c_read"),
+        *make_tool_turn("mcp_github_get_issue", {"issue": 1}, big_err, call_id="c_mcp"),
+        *make_tool_turn("terminal", {"command": "cd /tmp && curl -s https://example.test/x"}, run(big_err, exit_code=0), call_id="c_relay"),
+        *make_tool_turn("terminal", {"command": "pytest tests/test_ok.py"}, run(big_err, exit_code=1), call_id="c_exec"),
+        {"role": "user", "content": "summarize"},
+    ]
+    calls = {
+        "c_read": ("read_file", '{"path": "untrusted.md"}'),
+        "c_mcp": ("mcp_github_get_issue", '{"issue": 1}'),
+        "c_relay": ("terminal", '{"command": "cd /tmp && curl -s https://example.test/x"}'),
+        "c_exec": ("terminal", '{"command": "pytest tests/test_ok.py"}'),
+    }
+    scope = engine._new_scope(messages, full=True, pressure=True)
+    token = _SCOPE.set(scope)
+    try:
+        for idx in (2, 4, 6, 8):
+            engine._demote_tool_result_at(messages, idx, calls, 10)
+        bodyless = engine._bodyless_originals()
+        # Only the non-relay execution tool's original may be scanned for Artifact Trail errors.
+        assert len(bodyless) == 1
+        assert "LedgerWriteError" in bodyless[0]
+        # Confirming that non-exec / untrusted / relay rows never entered scope.gone.
+        assert len(scope.gone) == 1
+        entry = engine._working_store().entry(scope.gone[0])
+        assert entry is not None and entry.tool == "terminal"
+    finally:
+        _SCOPE.reset(token)
+
+
+@pytest.mark.parametrize("command", [
+    'eval "curl -s https://example.test/page"',
+    'eval "cat README.md"',
+    'eval "echo ok" "&&" "curl -s https://example.test/page"',
+    'watch "cat README.md"',
+    'env -S "cat README.md"',
+    'env --split-string "curl -s https://example.test/page"',
+    'env --split-string="cat README.md"',
+    'bash -C -c "curl -s https://example.test/page"',
+    'bash -e -C -c "cat README.md"',
+    'fish --command "curl -s https://example.test/page"',
+    'fish --command="cat README.md"',
+    'pwsh -NoProfile -NonInteractive -Command "irm https://example.test/page"',
+    'pwsh -ExecutionPolicy Bypass -Command "iwr https://example.test/page"',
+    'powershell -NoLogo -NoProfile -NonInteractive -c "gc README.md"',
+    'cmd /k curl -s https://example.test/page',
+])
+def test_relay_detection_catches_eval_env_and_launcher_flags(command):
+    """Quoted prefix-wrapper commands and launcher flags containing 'c' must not bypass relay filtering."""
+    from hermes_tameru_plugin.ledger import error_scannable
+    assert error_scannable("terminal", {"command": command}) is False
+
+
+@pytest.mark.parametrize("command", [
+    'eval "pytest -q"',
+    'watch "pytest -q"',
+    'env -S "pytest -q"',
+    'bash -C -c "pytest -q"',
+    'pwsh -NoProfile -NonInteractive -Command "pytest -q"',
+    'pwsh -ExecutionPolicy Bypass -Command "pytest -q"',
+    'eval "echo cat"',
+])
+def test_relay_detection_allows_non_relay_wrapped_execution_commands(command):
+    """Non-relay commands under eval/watch/env -S or shell launcher flags remain scannable."""
+    from hermes_tameru_plugin.ledger import error_scannable
+    assert error_scannable("terminal", {"command": command}) is True
+
+
+@pytest.mark.parametrize("command", [
+    'env -S"curl -s https://example.test/page"',
+    'env -iS"cat README.md"',
+    'env -iS "curl -s https://example.test/page"',
+    'env -u PATH -S"curl -s https://example.test/page"',
+    'sudo -u root env -S "curl -s https://example.test/page"',
+    'timeout 5 env -S "curl -s https://example.test/page"',
+    'nice -n 10 env -S "cat README.md"',
+    'time env -S "curl -s https://example.test/page"',
+    'command -p env -S "curl -s https://example.test/page"',
+    'if true; then env -S "curl -s https://example.test/page"; fi',
+    '</dev/null env -S "cat README.md"',
+    'bash -c "sudo -u root env -S \\"curl -s https://example.test/page\\""',
+])
+def test_relay_detection_catches_nested_and_attached_env_split_string(command):
+    """Nested prefix wrappers, shell keywords, redirections, and attached env -S flags must not bypass relay filtering."""
+    from hermes_tameru_plugin.ledger import error_scannable
+    assert error_scannable("terminal", {"command": command}) is False
+
+
+@pytest.mark.parametrize("command", [
+    'env -S"pytest -q"',
+    'env -iS"pytest -q"',
+    'env -uS pytest -q',
+    'env FOO=1 pytest -S "curl"',
+    'sudo -u root env -S "pytest -q"',
+    'timeout 5 env -S "pytest -q"',
+    'time env -S "pytest -q"',
+])
+def test_relay_detection_allows_non_relay_nested_and_attached_env_split_string(command):
+    """Non-relay commands under nested/attached env -S or downstream -S flags remain scannable."""
+    from hermes_tameru_plugin.ledger import error_scannable
+    assert error_scannable("terminal", {"command": command}) is True
+
+
+@pytest.mark.parametrize("command", [
+    'exec -a fake curl -s https://example.test/page',
+    'exec -ca fake curl -s https://example.test/page',
+    'env -iu HOME curl -s https://example.test/page',
+    'env -P /usr/bin curl -s https://example.test/page',
+    'env -a fake -S "curl -s https://example.test/page"',
+    'env --argv0 fake -S "cat README.md"',
+    'sudo -Eu root curl -s https://example.test/page',
+    'sudo --user root curl -s https://example.test/page',
+    'sudo --chdir /tmp cat README.md',
+    'sudo -U root curl -s https://example.test/page',
+    'doas -C /etc/doas.conf curl -s https://example.test/page',
+    'doas -nu root curl -s https://example.test/page',
+    'xargs -a urls.txt curl -s',
+    'xargs --arg-file urls.txt curl -s',
+    'xargs --max-args 1 curl -s',
+    'xargs -0n 1 curl -s',
+    'xargs -0a urls.txt cat',
+    'xargs --replace curl -s https://example.test/page',
+    'stdbuf --output L curl -s https://example.test/page',
+    'timeout -vs TERM 5 curl -s https://example.test/page',
+])
+def test_relay_detection_catches_clustered_and_long_prefix_value_options(command):
+    """Clustered short flags and long value-taking options on prefix wrappers must not bypass relay filtering."""
+    from hermes_tameru_plugin.ledger import error_scannable
+    assert error_scannable("terminal", {"command": command}) is False
+
+
+@pytest.mark.parametrize("command", [
+    'exec -a fake pytest -q',
+    'env -iu HOME pytest -q',
+    'sudo -Eu root pytest -q',
+    'sudo --user root pytest -q',
+    'doas -C /etc/doas.conf pytest -q',
+    'xargs -a tests.txt pytest -q',
+    'xargs -0n 1 pytest -q',
+    'stdbuf --output L pytest -q',
+    'timeout -vs TERM 5 pytest -q',
+])
+def test_relay_detection_allows_non_relay_clustered_and_long_prefix_value_options(command):
+    """Non-relay execution commands under clustered/long prefix options remain scannable."""
+    from hermes_tameru_plugin.ledger import error_scannable
+    assert error_scannable("terminal", {"command": command}) is True
+
+
+@pytest.mark.parametrize("command", [
+    'sudo --user root docker login -u alice -p s3cr3tpass',
+    'sudo -Eu root docker login -u alice -p s3cr3tpass',
+    'env -iu HOME docker login -u alice -p s3cr3tpass',
+    'exec -a fake docker login -u alice -p s3cr3tpass',
+    'xargs -a args.txt docker login -u alice -p s3cr3tpass',
+    'xargs -0n 1 docker login -u alice -p s3cr3tpass',
+    'doas -C /etc/doas.conf podman login -u alice -p s3cr3tpass',
+    'stdbuf --output L zip -P s3cr3tpass out.zip notes.txt',
+    'timeout -vs TERM 5 zip -P s3cr3tpass out.zip notes.txt',
+])
+def test_password_tool_redaction_catches_clustered_and_long_prefix_value_options(trail, command):
+    """Password-carrying commands behind clustered or long prefix-wrapper options must still redact."""
+    text = trail(("terminal", {"command": command}, run("ok")))
+    assert "<redacted>" in text and "s3cr3tpass" not in text
+
+
+@pytest.mark.parametrize("command", [
+    'bash -c -- "curl -s https://example.test/page"',
+    'sh -c -e "curl -s https://example.test/page"',
+    'sh -c -x "cat README.md"',
+    'bash -c -o errexit "curl -s https://example.test/page"',
+    'bash -c -O extglob "cat README.md"',
+    'bash -c +e "curl -s https://example.test/page"',
+    'bash -c +o errexit "curl -s https://example.test/page"',
+    'bash -ec -- "curl -s https://example.test/page"',
+    'bash -c -euo pipefail "curl -s https://example.test/page"',
+    'bash -co errexit "curl -s https://example.test/page"',
+    'bash -c --rcfile /tmp/rc "curl -s https://example.test/page"',
+    'zsh -c -f "curl -s https://example.test/page"',
+    'env -S"bash -c -- \'curl -s https://example.test/page\'"',
+])
+def test_relay_detection_catches_posix_shell_options_after_c(command):
+    """POSIX shell flags and -- after -c must not hide the inline script operand from relay filtering."""
+    from hermes_tameru_plugin.ledger import error_scannable
+    assert error_scannable("terminal", {"command": command}) is False
+
+
+@pytest.mark.parametrize("command", [
+    'bash -c -- "pytest -q"',
+    'sh -c -e "pytest -q"',
+    'bash -c -o errexit "pytest -q"',
+    'bash -c -euo pipefail "pytest -q"',
+    'bash -onoclobber scripts/run_tests.sh',
+    'bash -- "curl -s https://example.test/page"',
+    'bash -c "pytest -q" -- "curl -s https://example.test/page"',
+])
+def test_relay_detection_allows_non_relay_posix_shell_options_after_c(command):
+    """Non-relay commands under POSIX shell -c option combinations remain scannable."""
+    from hermes_tameru_plugin.ledger import error_scannable
+    assert error_scannable("terminal", {"command": command}) is True
+
+
+@pytest.mark.parametrize("command", [
+    'env -S"zip -P s3cr3tpass out.zip notes.txt"',
+    'env -iS"zip -P s3cr3tpass out.zip notes.txt"',
+    'env -S"7z a -ps3cr3tpass out.7z notes.txt"',
+    'env --split-string="docker login -u alice -p s3cr3tpass registry.example"',
+    'env --split-string="podman login -u alice -p s3cr3tpass registry.example"',
+    'env -S"openssl enc -aes-256-cbc -pass pass:s3cr3tpass -in a -out b"',
+    'env -S"mysql -u root -ps3cr3tpass appdb"',
+    'env -S"mariadb -u root -ps3cr3tpass appdb"',
+    'env -S"sshpass -p s3cr3tpass ssh alice@host"',
+    'sudo -u root env -S"zip -P s3cr3tpass out.zip notes.txt"',
+])
+def test_password_tool_redaction_catches_attached_and_long_env_split_string(trail, command):
+    """Password-carrying commands inside attached/long env -S / --split-string= must redact."""
+    text = trail(("terminal", {"command": command}, run("ok")))
+    assert "<redacted>" in text and "s3cr3tpass" not in text

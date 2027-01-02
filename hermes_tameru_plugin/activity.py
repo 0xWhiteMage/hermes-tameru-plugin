@@ -40,14 +40,14 @@ _KEPT_CAP = 3000
 
 # Verbs that show raw tool output or change how Tameru behaves. They run only where one person owns the chat.
 # Hermes passes no sender id to a command, so any member of a shared messaging chat could otherwise use them.
-LOCAL_PLATFORMS = frozenset({"local", "cli", "tui", "desktop", "acp", "webui"})
+LOCAL_PLATFORMS = frozenset({"local", "cli", "tui", "desktop", "acp", "webui", "oneshot"})
 MESSAGING_PLATFORMS = frozenset({
     "telegram", "discord", "slack", "whatsapp", "signal", "matrix", "mattermost", "sms", "email", "teams",
     "line", "wechat", "wecom", "feishu", "dingtalk", "api_server", "webhook", "homeassistant", "bluebubbles",
     "imessage", "irc", "twitter", "weixin", "qq", "rocketchat", "zulip", "twilio", "googlechat",
 })
-GATED_VERBS = frozenset({"view", "show", "policy", "bias", "pause", "resume", "keep", "unkeep", "restore", "cancel",
-                         "pin", "unpin", "pins", "reset", "handoff"})
+GATED_VERBS = frozenset({"view", "show", "changes", "ask", "policy", "bias", "pause", "resume", "keep", "unkeep",
+                         "restore", "cancel", "pin", "unpin", "pins", "reset", "handoff"})
 SURFACE_REFUSAL = "This command works in the Desktop app, CLI or TUI, not in a shared chat."
 
 
@@ -56,12 +56,12 @@ def is_interactive_surface(platform: Any = None, source: Any = None) -> bool:
 
     The Desktop app reaches a command through the gateway path with a ``SessionSource`` whose platform is
     ``local`` (observed live); the CLI and TUI pass ``source=None`` with ``cli``/``tui``. Those names mean "this
-    machine's own client". A messaging platform name is refused whatever else is passed. For any other label, a
-    gateway ``source`` means messaging and is refused; only a bare call without one is allowed."""
+    machine's own client". Any messaging platform or unrecognized non-empty platform name is refused (fail
+    closed); only a bare call with no platform name and no gateway ``source`` is allowed."""
     name = str(platform or "").strip().lower()
     if name in LOCAL_PLATFORMS:
         return True
-    if name in MESSAGING_PLATFORMS:
+    if name in MESSAGING_PLATFORMS or name:
         return False
     return source is None
 
@@ -350,8 +350,8 @@ class SessionRegistry:
 
     @staticmethod
     def _env_session_id() -> str:
-        """HERMES_SESSION_ID bound by Hermes' command dispatch (_set_session_context);
-        kwargs are empty when the handler is invoked as handler(arg)."""
+        """The ambient chat id, for a host that calls ``handler(arg)`` and names no chat. Hermes also writes it to
+        ``os.environ`` for the whole process, so it can name another chat: never use it when the host named one."""
         try:
             from gateway.session_context import get_session_env
             return get_session_env("HERMES_SESSION_ID", "") or get_session_env("HERMES_SESSION_KEY", "")
@@ -498,10 +498,12 @@ class SessionRegistry:
         result["ok"] = "error" not in result
         return result
 
-    def command(self, raw_args: str, *, session_id: str = "", session_key: str = "", **context) -> str:
+    def command(self, raw_args: str, *, session_id: str | None = None, session_key: str | None = None, **context) -> str:
         json_mode = isinstance(raw_args, str) and raw_args.lstrip().startswith("--json")
-        sid = session_id or session_key or self._env_session_id()
+        host_named_chat = bool(context) or session_id is not None or session_key is not None     # "" means "no live chat"
+        sid = (session_id or session_key or "") if host_named_chat else self._env_session_id()
         parts: list[str] = []
+        interactive = is_interactive_surface(context.get("platform"), context.get("source"))
         try:
             if not isinstance(raw_args, str) or len(raw_args) > 2048:
                 raise ValueError("Invalid command arguments.")
@@ -509,12 +511,8 @@ class SessionRegistry:
             if parts[:1] == ["--json"]:
                 parts = parts[1:]
             engine = self.resolve(sid)
-            if engine is None:
-                env_sid = self._env_session_id()
-                if env_sid and env_sid != sid:
-                    sid, engine = env_sid, self.resolve(env_sid)
             if engine is None and parts and parts[0] == "handoff" and "--db" in parts:
-                if not is_interactive_surface(context.get("platform"), context.get("source")):
+                if not interactive:
                     self.refused_verbs = getattr(self, "refused_verbs", 0) + 1
                     raise PolicyError(SURFACE_REFUSAL)
                 result = handoff_command(None, parts[1:], session_id=sid, lifecycle_id="", json_mode=json_mode)
@@ -545,13 +543,19 @@ class SessionRegistry:
                         "handoff": handoff_command,
                         "help": help_command, "stats": stats_command, "reset": reset_command}
             verb = parts[0] if parts and parts[0] in handlers else ""
-            if verb in GATED_VERBS and not is_interactive_surface(context.get("platform"), context.get("source")):
+            if verb in GATED_VERBS and not interactive:
                 self.refused_verbs = getattr(self, "refused_verbs", 0) + 1
                 raise PolicyError(SURFACE_REFUSAL)
             result = handlers[verb](engine, parts[1:] if verb else parts,
                                     session_id=sid, lifecycle_id=lifecycle_id,
                                     json_mode=json_mode)
-            result["lifecycle_id"] = lifecycle_id
+            if interactive:
+                result["lifecycle_id"] = lifecycle_id
+            else:
+                if result.get("kind") == "activity":
+                    result = _summary_only_activity(result)
+                result.pop("lifecycle_id", None)
+                result.pop("session_id", None)
             if self.resolve(sid) is not engine or engine._activity.lifecycle_id != lifecycle_id:
                 result = {"ok": False, "error": "The active session changed. Open context details again.",
                           "session_id": sid}
@@ -561,6 +565,9 @@ class SessionRegistry:
             result = {"ok": False, "error": HELP, "session_id": sid}
             if self.resolve(sid) is None and not (parts and parts[0] == "handoff"):
                 result["error"] = "No live Tameru context is available for this chat. Start a turn with Tameru enabled."
+        if not interactive:
+            result.pop("lifecycle_id", None)
+            result.pop("session_id", None)
         if json_mode:
             return json.dumps(result, ensure_ascii=True)
         if not result["ok"]:
@@ -594,6 +601,28 @@ class SessionRegistry:
             lines.append("No Tameru changes recorded for this live session.")
         lines.extend(["", "View an original: /tameru view REF", "Viewing is read-only. This table covers Tameru's tool-output changes."])
         return "\n".join(lines)
+
+
+def _summary_only_activity(result: dict) -> dict:
+    """Strip gated detail (changes, pins, policy, edits, refs, tool names) for non-interactive surfaces."""
+    progress = result.get("progress")
+    safe_progress: dict[str, Any] = {}
+    if isinstance(progress, dict):
+        safe_progress = dict(progress)
+        timeline = progress.get("timeline")
+        if isinstance(timeline, list):
+            safe_progress["timeline"] = [
+                {key: value for key, value in event.items() if key not in ("tools", "refs")}
+                if isinstance(event, dict) else event
+                for event in timeline
+            ]
+    return {
+        "ok": bool(result.get("ok")),
+        "kind": result.get("kind", "activity"),
+        "schema": result.get("schema"),
+        "enabled": bool(result.get("enabled", True)),
+        "progress": safe_progress,
+    }
 
 
 def _progress_text(result: dict) -> str:

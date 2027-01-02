@@ -7,6 +7,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **`/tameru` answers only for the chat it was run in.** When Hermes named a chat that was not live, or said there was none, the command could
+  answer for, or change, another open chat in the same process. It now reports that no live Tameru context is available.
+- **Stored text can no longer pose as structure or user mandates in a handoff export.** Message bodies in `handoff.md` are fenced and digest body lines start with `| `, session metadata and call ids stay on one line, and role=user rows Hermes wrote itself (background results, switch markers) are counted under Open Ends instead of being listed in User Mandate History.
 - **`/tameru policy mode=plan` takes effect in the running session.** The command changed the reported mode, but
   pruning and compaction still followed the mode Hermes started with, so switching into `plan` never planned and
   switching out of a configured `plan` kept planning. Both now follow the session's selected mode, including after

@@ -484,17 +484,25 @@ _COMMAND_PREFIX_TOOLS = frozenset({"sudo", "doas", "env", "command", "xargs", "n
 _PASSWORD_TOOL_MARKERS = ("sshpass", "7z", "zip", "openssl", "mysql", "mariadb", "docker", "podman")
 _ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 _PREFIX_VALUE_OPTIONS = {
-    "sudo": frozenset({"-u", "-g", "-h", "-p", "-C", "-T", "-R"}),
-    "doas": frozenset({"-u"}),
-    "env": frozenset({"-u", "-C", "-S"}),
+    "sudo": frozenset({
+        "-u", "--user", "-g", "--group", "-h", "--host", "-p", "--prompt",
+        "-C", "--close-from", "-T", "--command-timeout", "-R", "--chroot",
+        "-D", "--chdir", "-U", "--other-user", "-r", "--role", "-t", "--type",
+        "-c", "--login-class",
+    }),
+    "doas": frozenset({"-u", "-C"}),
+    "env": frozenset({"-u", "--unset", "-C", "--chdir", "-S", "--split-string", "-a", "--argv0", "-P"}),
     "command": frozenset(),
-    "xargs": frozenset({"-I", "-L", "-n", "-P", "-s", "-d", "-E"}),
+    "xargs": frozenset({
+        "-I", "-L", "-n", "--max-args", "-P", "--max-procs", "-s", "--max-chars",
+        "-d", "--delimiter", "-E", "-a", "--arg-file", "--process-slot-var",
+    }),
     "nohup": frozenset(),
     "eval": frozenset(),
-    "exec": frozenset(),
+    "exec": frozenset({"-a"}),
     "timeout": frozenset({"-s", "--signal", "-k", "--kill-after"}),
     "nice": frozenset({"-n", "--adjustment"}),
-    "stdbuf": frozenset({"-i", "-o", "-e"}),
+    "stdbuf": frozenset({"-i", "--input", "-o", "--output", "-e", "--error"}),
     "watch": frozenset({"-n", "--interval"}),
 }
 _PREFIX_POSITIONAL_SKIPS = {"timeout": 1}
@@ -555,9 +563,22 @@ def _exec_args(args: list[str]) -> list[str]:
     return out
 
 
-def _command_indexes(tokens: list[str]) -> list[int]:
-    """Best-effort simple-command executable positions in a shell token stream."""
-    positions = []
+def _prefix_option_consumes_next(token: str, value_options: frozenset[str]) -> bool:
+    """True when ``token`` is a prefix-tool option whose value is the next token."""
+    if token in value_options:
+        return True
+    if len(token) > 2 and token.startswith("-") and not token.startswith("--"):
+        short_value_chars = {opt[1] for opt in value_options if len(opt) == 2 and opt.startswith("-")}
+        for pos, ch in enumerate(token[1:], 1):
+            if ch in short_value_chars:
+                return pos == len(token) - 1
+    return False
+
+
+def _command_and_prefixes(tokens: list[str]) -> tuple[list[int], list[tuple[int, str]]]:
+    """Best-effort simple-command executable and prefix-tool positions in a shell token stream."""
+    positions: list[int] = []
+    prefixes: list[tuple[int, str]] = []
     expect_command = True
     for index, token in enumerate(tokens):
         if _is_command_separator(token):
@@ -580,10 +601,14 @@ def _command_indexes(tokens: list[str]) -> list[int]:
             name = _exe_name(current)
             if name not in _COMMAND_PREFIX_TOOLS:
                 break
+            prefixes.append((cursor, name))
             cursor += 1
             value_options = _PREFIX_VALUE_OPTIONS[name]
             while cursor < len(tokens) and not _is_command_separator(tokens[cursor]):
-                if tokens[cursor] in value_options:
+                if tokens[cursor] == "--":
+                    cursor += 1
+                    break
+                if _prefix_option_consumes_next(tokens[cursor], value_options):
                     cursor += 2
                 elif tokens[cursor].startswith("-"):
                     cursor += 1
@@ -593,7 +618,12 @@ def _command_indexes(tokens: list[str]) -> list[int]:
         if cursor < len(tokens) and not _is_command_separator(tokens[cursor]):
             positions.append(cursor)
         expect_command = False
-    return positions
+    return positions, prefixes
+
+
+def _command_indexes(tokens: list[str]) -> list[int]:
+    """Best-effort simple-command executable positions in a shell token stream."""
+    return _command_and_prefixes(tokens)[0]
 
 
 def _near_args(tokens: list[str], index: int) -> list[str]:
@@ -631,7 +661,8 @@ def _first_container_subcommand(args: list[str]) -> str:
 
 
 def _tokens_hold_password_flag(tokens: list[str], depth: int = 0, scan_comments: bool = True) -> bool:
-    for index in _command_indexes(tokens):
+    command_positions, prefix_positions = _command_and_prefixes(tokens)
+    for index in command_positions:
         name = _exe_name(tokens[index])
         if not name:
             continue
@@ -649,6 +680,11 @@ def _tokens_hold_password_flag(tokens: list[str], depth: int = 0, scan_comments:
         if (name.startswith("mysql") or name.startswith("mariadb")) and any(arg.startswith("-p") and len(arg) > 2 for arg in args):
             return True
     if depth < 2:
+        for index, prefix in prefix_positions:
+            if prefix == "env":
+                for split_str in _env_split_strings(_exec_args(_near_args(tokens, index))):
+                    if _tokens_hold_password_flag(_shell_tokens(split_str), depth + 1):
+                        return True
         for token_index, token in enumerate(tokens):
             if scan_comments and token.startswith("#"):
                 first = token[1:]
@@ -808,6 +844,165 @@ def _original_text(content: str, store: OriginalStore | None, *, rendered: bool 
     return kept if kept is not None else content
 
 
+_SHELL_LAUNCHERS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "ash", "fish", "pwsh", "powershell", "cmd"})
+_PWSH_LAUNCHERS = frozenset({"pwsh", "powershell"})
+_PWSH_SCRIPT_FLAGS = frozenset({"-c", "-command", "-encodedcommand", "-ec", "-enc"})
+_CMD_SCRIPT_FLAGS = frozenset({"/c", "/k"})
+_POSIX_SCRIPT_FLAGS = frozenset({"-c", "-lc", "-cl"})
+
+
+_POSIX_SHELL_VALUE_SHORT = frozenset({"o", "O"})
+_POSIX_SHELL_VALUE_LONG = frozenset({"--rcfile", "--init-file"})
+
+
+def _shell_launcher_script(args: list[str], launcher: str = "") -> str | None:
+    """The inline script passed to a shell launcher (``sh -c ...``, ``pwsh -Command ...``), if any."""
+    if launcher == "cmd":
+        for index, arg in enumerate(args):
+            if arg.lower() in _CMD_SCRIPT_FLAGS and index + 1 < len(args):
+                return " ".join(args[index + 1:])
+        return None
+    if launcher in _PWSH_LAUNCHERS:
+        for index, arg in enumerate(args):
+            if arg.lower() in _PWSH_SCRIPT_FLAGS and index + 1 < len(args):
+                return " ".join(args[index + 1:])
+        return None
+    if launcher == "fish":
+        for index, arg in enumerate(args):
+            if arg == "--":
+                break
+            if arg == "--command" and index + 1 < len(args):
+                return args[index + 1]
+            if arg.startswith("--command="):
+                return arg.split("=", 1)[1]
+            if len(arg) >= 2 and arg.startswith("-") and not arg.startswith("--") and "c" in arg[1:]:
+                if index + 1 < len(args):
+                    return args[index + 1]
+        return None
+    # POSIX-family shells (sh, bash, zsh, dash, ksh, ash): -c is a boolean flag; the command string is the
+    # first non-option operand after all shell options (including +o/-o/-O/--rcfile and optional --).
+    has_c = False
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        if arg in ("--", "-"):
+            index += 1
+            break
+        if arg == "--command" and index + 1 < len(args):
+            return args[index + 1]
+        if arg.startswith("--command="):
+            return arg.split("=", 1)[1]
+        if arg in _POSIX_SHELL_VALUE_LONG:
+            index += 2
+            continue
+        if arg.startswith("--"):
+            index += 1
+            continue
+        if len(arg) >= 2 and arg[0] in ("-", "+"):
+            consumed_next = False
+            for pos, ch in enumerate(arg[1:], 1):
+                if arg[0] == "-" and ch == "c":
+                    has_c = True
+                if ch in _POSIX_SHELL_VALUE_SHORT:
+                    if pos == len(arg) - 1:
+                        consumed_next = True
+                    break
+            index += 2 if consumed_next else 1
+            continue
+        break
+    if has_c and index < len(args):
+        return args[index]
+    return None
+
+
+_ENV_VALUE_SHORT = frozenset({"u", "C", "a", "P"})
+_ENV_VALUE_LONG = frozenset({"--unset", "--chdir", "--argv0"})
+
+
+def _env_split_strings(args: list[str]) -> list[str]:
+    """Inline command strings passed to ``env -S`` / ``env --split-string``."""
+    strings: list[str] = []
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        if arg == "--":
+            break
+        if _ASSIGNMENT_RE.match(arg):
+            index += 1
+            continue
+        if not arg.startswith("-") or arg == "-":
+            break
+        if arg == "--split-string":
+            if index + 1 < len(args):
+                strings.append(args[index + 1])
+                index += 2
+                continue
+            break
+        if arg.startswith("--split-string="):
+            strings.append(arg.split("=", 1)[1])
+            index += 1
+            continue
+        if arg in _ENV_VALUE_LONG:
+            index += 2
+            continue
+        if arg.startswith("--"):
+            index += 1
+            continue
+        consumed_next = False
+        for pos, ch in enumerate(arg[1:], 1):
+            if ch == "S":
+                rest = arg[pos + 1:]
+                if rest:
+                    strings.append(rest)
+                elif index + 1 < len(args):
+                    strings.append(args[index + 1])
+                    consumed_next = True
+                break
+            if ch in _ENV_VALUE_SHORT:
+                if pos == len(arg) - 1:
+                    consumed_next = True
+                break
+        index += 2 if consumed_next else 1
+    return strings
+
+
+def _tokens_have_relay_command(tokens: list[str], depth: int = 0) -> bool:
+    command_positions, prefix_positions = _command_and_prefixes(tokens)
+    for index in command_positions:
+        name = _exe_name(tokens[index])
+        if name in _RELAY_COMMANDS:
+            return True
+        if depth < 2 and any(ch.isspace() for ch in tokens[index]) and _is_relay_command_text(tokens[index], depth + 1):
+            return True
+        if depth < 2 and name in _SHELL_LAUNCHERS:
+            script = _shell_launcher_script(_exec_args(_near_args(tokens, index)), name)
+            if script and _is_relay_command_text(script, depth + 1):
+                return True
+    if depth < 2:
+        for index, prefix in prefix_positions:
+            if prefix == "eval":
+                args = _near_args(tokens, index)
+                if args and _is_relay_command_text(" ".join(args), depth + 1):
+                    return True
+            elif prefix == "env":
+                for split_str in _env_split_strings(_exec_args(_near_args(tokens, index))):
+                    if _is_relay_command_text(split_str, depth + 1):
+                        return True
+        for token in tokens:
+            if "$(" in token or "`" in token:
+                inner = token.replace("$(", " ; ").replace(")", " ; ").replace("`", " ; ")
+                if _is_relay_command_text(inner, depth + 1):
+                    return True
+    return False
+
+
+def _is_relay_command_text(command: str, depth: int = 0) -> bool:
+    scan_text = re.sub(r"\\(?:\r\n|\n|\r)", " ", command)
+    scan_text = re.sub(r"\r\n?|\n", " ; ", scan_text)
+    scan_text = scan_text.replace("`", " ; ")
+    return _tokens_have_relay_command(_shell_tokens(scan_text), depth)
+
+
 _POSIX_SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ash", "ksh", "mksh", "fish"})
 _POWERSHELL_SHELLS = frozenset({"powershell", "pwsh"})
 _POSIX_CMD_FLAG_RE = re.compile(r"^-[A-Za-z]*c[A-Za-z]*$")
@@ -930,9 +1125,11 @@ def _has_relay_executable(text: str, depth: int = 0) -> bool:
 
 
 def _is_relay_command(command: Any, *, _depth: int = 0) -> bool:
-    """True when any command segment (including chained commands, substitutions, or shell wrappers) relays external/file content."""
+    """True when any command segment (including chained commands, subshells, or shell launchers) relays web or file content."""
     if not isinstance(command, str) or not command.strip():
         return False
+    if _is_relay_command_text(command, _depth):
+        return True
     bounded = command[:_RELAY_MAX_PAYLOAD_CHARS]
     if _has_relay_executable(bounded, depth=_depth):
         return True
@@ -957,6 +1154,13 @@ def is_error_scannable_tool(
         and not (tool == "terminal" and _is_relay_command(_args(raw_args).get("command")))
         and not external
     )
+
+
+def error_scannable(
+    tool: str, raw_args: Any = None, *, skip_tools: frozenset[str] = frozenset(), external: bool = False,
+) -> bool:
+    """True when ``tool``'s output may be scanned for Artifact Trail error lines."""
+    return is_error_scannable_tool(tool, raw_args, skip_tools=skip_tools, external=external)
 
 
 def _error_line(line: str) -> str:
@@ -1231,10 +1435,8 @@ def build_ledger(
             tool, raw_args = paired_calls.get(row_index, ("", None))
             content = text_of(msg.get("content"))
             rendered = is_rendered is not None and is_rendered(msg)
-            if (is_error_scannable_tool(
-                    tool, raw_args, skip_tools=skip_tools,
-                    external=bool(is_external is not None and is_external(msg)),
-                )
+            if (error_scannable(tool, raw_args, skip_tools=skip_tools,
+                                external=bool(is_external is not None and is_external(msg)))
                     and len(content) >= _ERROR_SCAN_MIN_CHARS):
                 scan(_original_text(content, store, rendered=rendered))
             if tool != "terminal" and tool not in _FILE_OPS:
